@@ -1,0 +1,824 @@
+schema_version: 2
+notes: 'Fixed-camera profiles replace per-video calibration for the final demo. A
+  profile supplies one manual ground-plane calibration and reusable zones for every
+  clip matching its covered_clip_patterns.
+
+  '
+camera_profiles:
+  jackson_hole_signal_camera:
+    display_name: Jackson Hole signalized intersection
+    role: signalized_intersection_vehicle_speed
+    covered_clip_patterns:
+    - 02[3-7]_complex_signal_day_wide_*_30s.mp4
+    world_width_m: 18.0
+    world_length_m: 70.0
+    grid_spacing_m: 5.0
+    position_rmse_floor_m: 1.8
+    calibration_scale_uncertainty_pct: 12.0
+    calibration_trusted: true
+    camera_intrinsics_prior:
+      fov_deg: 55.0
+      fx_bounds_scale: [0.5, 2.0]
+      source: traffic_camera_profile_fov_prior
+      confidence: 0.7
+      dist_coeffs: [0.0, 0.0, 0.0, 0.0, 0.0]
+    camera_mount_prior:
+      height_m: 7.5
+      pitch_deg: 18.0
+      roll_deg: 0.0
+      yaw_deg: 0.0
+      height_sigma_m: 1.2
+      source: elevated_fixed_traffic_camera_prior
+    vehicle_3d_priors:
+      car:
+        length_m: 4.5
+        width_m: 1.8
+        height_m: 1.5
+        length_sigma_m: 0.35
+        width_sigma_m: 0.2
+        height_sigma_m: 0.25
+      bus:
+        length_m: 12.0
+        width_m: 2.55
+        height_m: 3.2
+        length_sigma_m: 1.0
+        width_sigma_m: 0.25
+        height_sigma_m: 0.4
+      truck:
+        length_m: 10.0
+        width_m: 2.55
+        height_m: 3.4
+        length_sigma_m: 1.5
+        width_sigma_m: 0.25
+        height_sigma_m: 0.5
+    vehicle_3d_observations:
+    - frame_index: 1
+      class_name: car
+      bbox_xyxy: [585.0, 520.0, 745.0, 610.0]
+      lane_direction_deg: 5.0
+    - frame_index: 1
+      class_name: car
+      bbox_xyxy: [900.0, 425.0, 1015.0, 490.0]
+      lane_direction_deg: 5.0
+    - frame_index: 1
+      class_name: car
+      bbox_xyxy: [430.0, 560.0, 560.0, 635.0]
+      lane_direction_deg: 5.0
+    calibration_3d_diagnostics: {}
+    scale_prior_used: 'Scale anchored by an urban multi-lane road-width prior: about
+      five lane-equivalent widths at 3.5 m per lane. Pixel anchors were selected from
+      visible asphalt road edges and lane/curb directions on the keyframe.'
+    road_plane_polygon_world:
+    - - 0.0
+      - 0.0
+    - - 18.0
+      - 0.0
+    - - 18.0
+      - 70.0
+    - - 0.0
+      - 70.0
+    validation_segments:
+    - name: near_lateral_lane_bundle
+      pixel_start:
+      - 532.0
+      - 586.0
+      pixel_end:
+      - 1192.0
+      - 580.0
+      world_start:
+      - 0.28
+      - 1.43
+      world_end:
+      - 17.76
+      - 1.06
+    - name: far_lateral_approach_marking
+      pixel_start:
+      - 720.0
+      - 420.0
+      pixel_end:
+      - 1122.0
+      - 392.0
+      world_start:
+      - 3.35
+      - 51.44
+      world_end:
+      - 16.98
+      - 47.12
+    - name: right_road_edge_depth
+      pixel_start:
+      - 1198.0
+      - 586.0
+      pixel_end:
+      - 1162.0
+      - 420.0
+      world_start:
+      - 17.85
+      - 0.01
+      world_end:
+      - 17.87
+      - 37.34
+    tuning:
+      confidence_threshold: 0.45
+      runtime_frame_stride: 1
+      speed_limit_kmh: 50.0
+    quality_gates:
+      min_manual_points: 4
+      min_auto_confidence_for_auto_use: 0.75
+    fallback_policy: use manual camera profile when auto calibration confidence is
+      below gate
+    traffic_line_zones:
+    - name: analysis_line
+      line_start_ratio:
+      - 0.18
+      - 0.72
+      line_end_ratio:
+      - 0.88
+      - 0.72
+    polygon_zones:
+    - name: intersection_core
+      points_ratio:
+      - - 0.28
+        - 0.58
+      - - 0.86
+        - 0.58
+      - - 0.78
+        - 0.88
+      - - 0.18
+        - 0.88
+    traffic_light_rois:
+    - name: right_signal
+      xyxy_ratio:
+      - 0.9
+      - 0.22
+      - 0.96
+      - 0.48
+    risk_areas:
+    - name: crosswalk_stop_line
+      kind: stop_line
+      points_ratio:
+      - - 0.18
+        - 0.68
+      - - 0.88
+        - 0.68
+      - - 0.88
+        - 0.78
+      - - 0.18
+        - 0.78
+    manual_control_points:
+    - pixel_x: 520.0
+      pixel_y: 592.0
+      world_x: 0.0
+      world_y: 0.0
+    - pixel_x: 1206.0
+      pixel_y: 586.0
+      world_x: 18.0
+      world_y: 0.0
+    - pixel_x: 1146.0
+      pixel_y: 328.0
+      world_x: 18.0
+      world_y: 70.0
+    - pixel_x: 674.0
+      pixel_y: 386.0
+      world_x: 0.0
+      world_y: 70.0
+    - pixel_x: 670.66
+      pixel_y: 555.06
+      world_x: 4.5
+      world_y: 8.4
+    - pixel_x: 989.29
+      pixel_y: 545.93
+      world_x: 13.5
+      world_y: 8.4
+    - pixel_x: 1043.37
+      pixel_y: 432.77
+      world_x: 14.76
+      world_y: 36.4
+    - pixel_x: 692.32
+      pixel_y: 460.95
+      world_x: 3.24
+      world_y: 36.4
+    - pixel_x: 792.09
+      pixel_y: 398.57
+      world_x: 5.94
+      world_y: 57.4
+    - pixel_x: 959.77
+      pixel_y: 380.34
+      world_x: 12.06
+      world_y: 57.4
+    auto_calibration_candidates:
+      candidate_lines:
+      - name: left_road_edge
+        kind: road_edge
+        start:
+        - 360.0
+        - 708.0
+        end:
+        - 500.0
+        - 426.0
+      - name: right_road_edge
+        kind: road_edge
+        start:
+        - 1188.0
+        - 708.0
+        end:
+        - 1032.0
+        - 302.0
+      scale_prior_used: lane width approximately 3.5m
+    road_plane_polygon_pixel:
+    - - 520.0
+      - 592.0
+    - - 1206.0
+      - 586.0
+    - - 1146.0
+      - 328.0
+    - - 674.0
+      - 386.0
+    scale_prior:
+      kind: traffic_standard_or_survey
+      description: 'Scale anchored by an urban multi-lane road-width prior: about
+        five lane-equivalent widths at 3.5 m per lane. Pixel anchors were selected
+        from visible asphalt road edges and lane/curb directions on the keyframe.'
+    profile_notes: Jackson Hole fixed signal camera. The calibrated plane is restricted
+      to the main visible asphalt approach and excludes traffic-light gantries, vehicles,
+      trees, building facades, and sidewalk vertical faces.
+    annotation_method: codex_assisted_manual_ground_control_picker
+    annotation_confidence: 0.78
+    evidence_sources:
+    - codex_assisted_pixel_clicks_on_exported_keyframe
+    - traffic_standard_meter_scale_anchor
+    - visible_lane_edge_or_pavement_boundary_landmarks
+    - homography_samples_from_manual_ground_plane_roi
+    auto_geometry: null
+    scale_constraints: []
+  pedestrian_high_view_camera:
+    display_name: High-view pedestrian corridor
+    role: pedestrian_count_density
+    covered_clip_patterns:
+    - 03[3-9]_pedestrian_crowd_high_view_*_30s.mp4
+    - 040_pedestrian_crowd_high_view_*_30s.mp4
+    - 041_pedestrian_crowd_high_view_*_30s.mp4
+    - 042_pedestrian_crowd_high_view_*_30s.mp4
+    world_width_m: 12.0
+    world_length_m: 45.0
+    grid_spacing_m: 5.0
+    position_rmse_floor_m: 1.2
+    calibration_scale_uncertainty_pct: 10.0
+    calibration_trusted: true
+    camera_intrinsics_prior:
+      fov_deg: 60.0
+      fx_bounds_scale: [0.5, 2.0]
+      source: pedestrian_high_view_profile_fov_prior
+      confidence: 0.65
+      dist_coeffs: [0.0, 0.0, 0.0, 0.0, 0.0]
+    camera_mount_prior:
+      height_m: 9.0
+      pitch_deg: 35.0
+      roll_deg: 0.0
+      yaw_deg: 0.0
+      height_sigma_m: 1.5
+      source: elevated_pedestrian_camera_prior
+    vehicle_3d_priors:
+      car:
+        length_m: 4.5
+        width_m: 1.8
+        height_m: 1.5
+        length_sigma_m: 0.35
+        width_sigma_m: 0.2
+        height_sigma_m: 0.25
+      bus:
+        length_m: 12.0
+        width_m: 2.55
+        height_m: 3.2
+        length_sigma_m: 1.0
+        width_sigma_m: 0.25
+        height_sigma_m: 0.4
+      truck:
+        length_m: 10.0
+        width_m: 2.55
+        height_m: 3.4
+        length_sigma_m: 1.5
+        width_sigma_m: 0.25
+        height_sigma_m: 0.5
+    vehicle_3d_observations: []
+    calibration_3d_diagnostics: {}
+    scale_prior_used: 'Scale anchored by pedestrian-street corridor priors: a broad
+      retail walking lane bounded by visible pavement bands, with meter scale checked
+      against repeated pavement modules and adult walking-space dimensions.'
+    road_plane_polygon_world:
+    - - 0.0
+      - 0.0
+    - - 12.0
+      - 0.0
+    - - 12.0
+      - 45.0
+    - - 0.0
+      - 45.0
+    validation_segments:
+    - name: left_pavement_band_depth
+      pixel_start:
+      - 110.0
+      - 900.0
+      pixel_end:
+      - 520.0
+      - 140.0
+      world_start:
+      - 0.36
+      - 5.91
+      world_end:
+      - 0.43
+      - 38.52
+    - name: right_pavement_band_depth
+      pixel_start:
+      - 1038.0
+      - 910.0
+      pixel_end:
+      - 1510.0
+      - 100.0
+      world_start:
+      - 10.95
+      - 6.17
+      world_end:
+      - 12.18
+      - 40.44
+    - name: mid_corridor_width
+      pixel_start:
+      - 300.0
+      - 640.0
+      pixel_end:
+      - 1160.0
+      - 650.0
+      world_start:
+      - 0.97
+      - 16.63
+      world_end:
+      - 10.99
+      - 16.67
+    tuning:
+      confidence_threshold: 0.45
+      runtime_frame_stride: 1
+    quality_gates:
+      min_manual_points: 4
+      min_auto_confidence_for_auto_use: 0.75
+    fallback_policy: use manual camera profile for density claims unless auto confidence
+      is high
+    traffic_line_zones:
+    - name: pedestrian_flow_line
+      line_start_ratio:
+      - 0.1
+      - 0.68
+      line_end_ratio:
+      - 0.9
+      - 0.68
+    polygon_zones:
+    - name: pedestrian_density_area
+      points_ratio:
+      - - 0.06
+        - 0.12
+      - - 0.92
+        - 0.12
+      - - 0.76
+        - 0.96
+      - - 0.02
+        - 0.96
+    traffic_light_rois: []
+    risk_areas:
+    - name: crowding_corridor
+      kind: pedestrian_density
+      points_ratio:
+      - - 0.06
+        - 0.12
+      - - 0.92
+        - 0.12
+      - - 0.76
+        - 0.96
+      - - 0.02
+        - 0.96
+    manual_control_points:
+    - pixel_x: 0.0
+      pixel_y: 1048.0
+      world_x: 0.0
+      world_y: 0.0
+    - pixel_x: 1060.0
+      pixel_y: 1070.0
+      world_x: 12.0
+      world_y: 0.0
+    - pixel_x: 1540.0
+      pixel_y: -0.0
+      world_x: 12.0
+      world_y: 45.0
+    - pixel_x: 560.0
+      pixel_y: 0.0
+      world_x: 0.0
+      world_y: 45.0
+    - pixel_x: 330.97
+      pixel_y: 916.86
+      world_x: 3.0
+      world_y: 5.4
+    - pixel_x: 855.8
+      pixel_y: 926.33
+      world_x: 9.0
+      world_y: 5.4
+    - pixel_x: 1134.27
+      pixel_y: 488.0
+      world_x: 9.84
+      world_y: 23.4
+    - pixel_x: 483.51
+      pixel_y: 481.85
+      world_x: 2.16
+      world_y: 23.4
+    - pixel_x: 789.88
+      pixel_y: 176.56
+      world_x: 3.96
+      world_y: 36.9
+    - pixel_x: 1127.65
+      pixel_y: 177.72
+      world_x: 8.04
+      world_y: 36.9
+    auto_calibration_candidates:
+      candidate_lines:
+      - name: left_pavement_edge
+        kind: pavement_edge
+        start:
+        - 120.0
+        - 1050.0
+        end:
+        - 820.0
+        - 120.0
+      - name: right_pavement_edge
+        kind: pavement_edge
+        start:
+        - 1410.0
+        - 1050.0
+        end:
+        - 1700.0
+        - 120.0
+      scale_prior_used: pedestrian corridor width approximately 22m
+    road_plane_polygon_pixel:
+    - - 0.0
+      - 1048.0
+    - - 1060.0
+      - 1070.0
+    - - 1540.0
+      - 0.0
+    - - 560.0
+      - 0.0
+    metric_planes:
+    - plane_id: pedestrian_corridor
+      plane_kind: person_corridor
+      trusted: true
+      pixel_polygon:
+      - - 0.0
+        - 1048.0
+      - - 1060.0
+        - 1070.0
+      - - 1540.0
+        - 0.0
+      - - 560.0
+        - 0.0
+      world_polygon:
+      - - 0.0
+        - 0.0
+      - - 12.0
+        - 0.0
+      - - 12.0
+        - 45.0
+      - - 0.0
+        - 45.0
+      control_points:
+      - pixel_x: 0.0
+        pixel_y: 1048.0
+        world_x: 0.0
+        world_y: 0.0
+      - pixel_x: 1060.0
+        pixel_y: 1070.0
+        world_x: 12.0
+        world_y: 0.0
+      - pixel_x: 1540.0
+        pixel_y: -0.0
+        world_x: 12.0
+        world_y: 45.0
+      - pixel_x: 560.0
+        pixel_y: 0.0
+        world_x: 0.0
+        world_y: 45.0
+      - pixel_x: 330.97
+        pixel_y: 916.86
+        world_x: 3.0
+        world_y: 5.4
+      - pixel_x: 855.8
+        pixel_y: 926.33
+        world_x: 9.0
+        world_y: 5.4
+      - pixel_x: 1134.27
+        pixel_y: 488.0
+        world_x: 9.84
+        world_y: 23.4
+      - pixel_x: 483.51
+        pixel_y: 481.85
+        world_x: 2.16
+        world_y: 23.4
+      - pixel_x: 789.88
+        pixel_y: 176.56
+        world_x: 3.96
+        world_y: 36.9
+      - pixel_x: 1127.65
+        pixel_y: 177.72
+        world_x: 8.04
+        world_y: 36.9
+      validation_segments:
+      - name: left_pavement_band_depth
+        pixel_start:
+        - 110.0
+        - 900.0
+        pixel_end:
+        - 520.0
+        - 140.0
+        world_start:
+        - 0.36
+        - 5.91
+        world_end:
+        - 0.43
+        - 38.52
+      - name: right_pavement_band_depth
+        pixel_start:
+        - 1038.0
+        - 910.0
+        pixel_end:
+        - 1510.0
+        - 100.0
+        world_start:
+        - 10.95
+        - 6.17
+        world_end:
+        - 12.18
+        - 40.44
+      - name: mid_corridor_width
+        pixel_start:
+        - 300.0
+        - 640.0
+        pixel_end:
+        - 1160.0
+        - 650.0
+        world_start:
+        - 0.97
+        - 16.63
+        world_end:
+        - 10.99
+        - 16.67
+    scale_prior:
+      kind: traffic_standard_or_survey
+      description: 'Scale anchored by pedestrian-street corridor priors: a broad retail
+        walking lane bounded by visible pavement bands, with meter scale checked against
+        repeated pavement modules and adult walking-space dimensions.'
+    profile_notes: High-view pedestrian corridor. The calibrated plane is the central
+      walking surface bounded by the two long dark pavement bands; benches, bins,
+      people, shopfronts, and facade edges are excluded.
+    annotation_method: codex_assisted_manual_ground_control_picker
+    annotation_confidence: 0.78
+    evidence_sources:
+    - codex_assisted_pixel_clicks_on_exported_keyframe
+    - traffic_standard_meter_scale_anchor
+    - visible_lane_edge_or_pavement_boundary_landmarks
+    - homography_samples_from_manual_ground_plane_roi
+    auto_geometry: null
+    scale_constraints: []
+  dense_city_4k_camera:
+    display_name: Dense 4K city elevated corridor
+    role: dense_city_macro_flow
+    covered_clip_patterns:
+    - 05[3-9]_dense_city_traffic_4k_elevated_*_30s.mp4
+    - 06[0-5]_dense_city_traffic_4k_elevated_*_30s.mp4
+    world_width_m: 38.0
+    world_length_m: 118.0
+    grid_spacing_m: 5.0
+    position_rmse_floor_m: 2.2
+    calibration_scale_uncertainty_pct: 11.0
+    calibration_trusted: true
+    camera_intrinsics_prior:
+      fov_deg: 50.0
+      fx_bounds_scale: [0.5, 2.0]
+      source: dense_city_profile_fov_prior
+      confidence: 0.7
+      dist_coeffs: [0.0, 0.0, 0.0, 0.0, 0.0]
+    camera_mount_prior:
+      height_m: 18.0
+      pitch_deg: 28.0
+      roll_deg: 0.0
+      yaw_deg: 0.0
+      height_sigma_m: 3.0
+      source: elevated_dense_city_camera_prior
+    vehicle_3d_priors:
+      car:
+        length_m: 4.5
+        width_m: 1.8
+        height_m: 1.5
+        length_sigma_m: 0.35
+        width_sigma_m: 0.2
+        height_sigma_m: 0.25
+      bus:
+        length_m: 12.0
+        width_m: 2.55
+        height_m: 3.2
+        length_sigma_m: 1.0
+        width_sigma_m: 0.25
+        height_sigma_m: 0.4
+      truck:
+        length_m: 10.0
+        width_m: 2.55
+        height_m: 3.4
+        length_sigma_m: 1.5
+        width_sigma_m: 0.25
+        height_sigma_m: 0.5
+    vehicle_3d_observations:
+    - frame_index: 1
+      class_name: car
+      bbox_xyxy: [520.0, 610.0, 620.0, 675.0]
+      lane_direction_deg: 0.0
+    - frame_index: 1
+      class_name: car
+      bbox_xyxy: [720.0, 565.0, 805.0, 620.0]
+      lane_direction_deg: 0.0
+    - frame_index: 1
+      class_name: car
+      bbox_xyxy: [910.0, 520.0, 985.0, 570.0]
+      lane_direction_deg: 0.0
+    calibration_3d_diagnostics: {}
+    scale_prior_used: 'Scale anchored by the same elevated arterial camera geometry
+      as 054: multi-lane road width from 3.3-3.6 m lane standards, lane markings,
+      median bollards, curb edges, and vehicle-width consistency checks.'
+    road_plane_polygon_world:
+    - - 0.0
+      - 0.0
+    - - 38.0
+      - 0.0
+    - - 38.0
+      - 118.0
+    - - 0.0
+      - 118.0
+    validation_segments:
+    - name: center_median_bollard_depth
+      pixel_start:
+      - 2150.0
+      - 1808.0
+      pixel_end:
+      - 1695.0
+      - 1120.0
+      world_start:
+      - 15.85
+      - 4.42
+      world_end:
+      - 17.82
+      - 99.37
+    - name: right_curb_depth
+      pixel_start:
+      - 3300.0
+      - 1788.0
+      pixel_end:
+      - 2320.0
+      - 1100.0
+      world_start:
+      - 37.48
+      - 4.23
+      world_end:
+      - 37.25
+      - 100.94
+    - name: mid_arterial_width
+      pixel_start:
+      - 1320.0
+      - 1458.0
+      pixel_end:
+      - 2840.0
+      - 1428.0
+      world_start:
+      - 2.65
+      - 43.01
+      world_end:
+      - 38.6
+      - 42.94
+    tuning:
+      confidence_threshold: 0.45
+      runtime_frame_stride: 1
+      speed_limit_kmh: 60.0
+    quality_gates:
+      min_manual_points: 4
+      min_auto_confidence_for_auto_use: 0.75
+    fallback_policy: use manual camera profile; auto candidates are diagnostic only
+      until confidence improves
+    traffic_line_zones:
+    - name: dense_city_flow_line
+      line_start_ratio:
+      - 0.18
+      - 0.7
+      line_end_ratio:
+      - 0.86
+      - 0.7
+    polygon_zones:
+    - name: dense_city_roadway
+      points_ratio:
+      - - 0.24
+        - 0.32
+      - - 0.78
+        - 0.32
+      - - 0.86
+        - 0.96
+      - - 0.18
+        - 0.96
+    traffic_light_rois: []
+    risk_areas:
+    - name: dense_city_following_zone
+      kind: headway
+      points_ratio:
+      - - 0.24
+        - 0.32
+      - - 0.78
+        - 0.32
+      - - 0.86
+        - 0.96
+      - - 0.18
+        - 0.96
+    manual_control_points:
+    - pixel_x: 1328.0
+      pixel_y: 1878.0
+      world_x: 0.0
+      world_y: 0.0
+    - pixel_x: 3400.0
+      pixel_y: 1838.0
+      world_x: 38.0
+      world_y: 0.0
+    - pixel_x: 2245.0
+      pixel_y: 1030.0
+      world_x: 38.0
+      world_y: 118.0
+    - pixel_x: 1092.0
+      pixel_y: 1054.0
+      world_x: 0.0
+      world_y: 118.0
+    - pixel_x: 1753.19
+      pixel_y: 1706.85
+      world_x: 9.5
+      world_y: 14.16
+    - pixel_x: 2698.75
+      pixel_y: 1688.31
+      world_x: 28.5
+      world_y: 14.16
+    - pixel_x: 2372.81
+      pixel_y: 1309.64
+      world_x: 31.16
+      world_y: 61.36
+    - pixel_x: 1435.3
+      pixel_y: 1328.67
+      world_x: 6.84
+      world_y: 61.36
+    - pixel_x: 1530.61
+      pixel_y: 1135.34
+      world_x: 12.54
+      world_y: 96.76
+    - pixel_x: 1956.64
+      pixel_y: 1126.54
+      world_x: 25.46
+      world_y: 96.76
+    auto_calibration_candidates:
+      candidate_lines:
+      - name: left_lane_bundle
+        kind: lane_bundle
+        start:
+        - 920.0
+        - 2140.0
+        end:
+        - 1160.0
+        - 720.0
+      - name: right_lane_bundle
+        kind: lane_bundle
+        start:
+        - 3020.0
+        - 2140.0
+        end:
+        - 2140.0
+        - 720.0
+      scale_prior_used: lane width approximately 3.5m across multi-lane roadway
+    road_plane_polygon_pixel:
+    - - 1328.0
+      - 1878.0
+    - - 3400.0
+      - 1838.0
+    - - 2245.0
+      - 1030.0
+    - - 1092.0
+      - 1054.0
+    scale_prior:
+      kind: traffic_standard_or_survey
+      description: 'Scale anchored by the same elevated arterial camera geometry as
+        054: multi-lane road width from 3.3-3.6 m lane standards, lane markings, median
+        bollards, curb edges, and vehicle-width consistency checks.'
+    profile_notes: Dense-city 4K elevated fixed camera, same physical camera family
+      as 054. This profile is valid for the same unchanged camera viewpoint and road
+      plane; it should be rechecked if zoom/crop changes.
+    annotation_method: codex_assisted_manual_ground_control_picker
+    annotation_confidence: 0.78
+    evidence_sources:
+    - codex_assisted_pixel_clicks_on_exported_keyframe
+    - traffic_standard_meter_scale_anchor
+    - visible_lane_edge_or_pavement_boundary_landmarks
+    - homography_samples_from_manual_ground_plane_roi
+    auto_geometry: null
+    scale_constraints: []

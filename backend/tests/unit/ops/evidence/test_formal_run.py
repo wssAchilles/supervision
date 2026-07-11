@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -28,6 +29,7 @@ _LOCK_HASH = "d" * 64
 _MODEL_HASH = "e" * 64
 _STATISTICS_HASH = hashlib.sha256(b"statistics").hexdigest()
 _TRUTH_HASH = "1" * 64
+_SCHEMA_VERSION = 1
 
 
 def _policy() -> EvidenceAcceptancePolicy:
@@ -42,6 +44,7 @@ def _policy() -> EvidenceAcceptancePolicy:
 
 def _protocol(**changes: object) -> FormalRunProtocol:
     values: dict[str, object] = {
+        "schema_version": _SCHEMA_VERSION,
         "protocol_id": "utfpr_test_v1",
         "dataset_split": "test",
         "configuration_hash": _CONFIGURATION_HASH,
@@ -85,6 +88,7 @@ def test_formal_protocol_loads_yaml_and_anchors_acceptance_policy(tmp_path: Path
     path = tmp_path / "protocol.yaml"
     path.write_text(
         f"""
+schema_version: {_SCHEMA_VERSION}
 protocol_id: utfpr_test_v1
 dataset_split: test
 configuration_hash: {_CONFIGURATION_HASH}
@@ -119,6 +123,30 @@ acceptance_policy:
     assert fields["formal_protocol_hash"]
     assert protocol.source_hash == fields["formal_protocol_hash"]
     assert fields["acceptance_policy_hash"]
+
+
+def test_formal_protocol_rejects_unsupported_schema_and_unknown_fields(tmp_path: Path) -> None:
+    paths = _formal_cli_fixture(tmp_path)
+    protocol_path = paths["protocol_path"]
+    source = protocol_path.read_text(encoding="utf-8")
+
+    protocol_path.write_text(
+        source.replace("schema_version: 1", "schema_version: 2"),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="unsupported formal protocol schema_version: 2"):
+        FormalRunProtocol.from_yaml(protocol_path)
+
+    protocol_path.write_text(
+        source.replace("schema_version: 1", "schema_version: 1.0"),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="unsupported formal protocol schema_version: 1.0"):
+        FormalRunProtocol.from_yaml(protocol_path)
+
+    protocol_path.write_text(source + "\nunexpected: true\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="formal protocol has unexpected fields: unexpected"):
+        FormalRunProtocol.from_yaml(protocol_path)
 
 
 def test_repository_provenance_records_model_name(tmp_path: Path) -> None:
@@ -222,8 +250,17 @@ def test_finalize_evidence_run_hashes_nested_exports_and_detects_changes(
         "metrics.json",
         "tables/result.tex",
     }
+    assert "manifest.json" not in manifest["output_file_hashes"]
     assert verify_run(run_dir) == []
 
+    late_output = run_dir / "nested" / "late.txt"
+    late_output.parent.mkdir()
+    late_output.write_text("late", encoding="utf-8")
+
+    assert verify_run(run_dir) == ["unexpected output: nested/late.txt"]
+
+    late_output.unlink()
+    late_output.parent.rmdir()
     (run_dir / "tables" / "result.tex").write_text("2.000", encoding="utf-8")
 
     assert verify_run(run_dir) == ["hash mismatch: tables/result.tex"]
@@ -234,31 +271,325 @@ def test_formal_benchmark_finalizes_exports_with_frozen_protocol(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     paths = _formal_cli_fixture(tmp_path)
+    captured_config: dict[str, object] = {}
+
+    def provenance(*args: object, **kwargs: object) -> dict[str, object]:
+        captured_config.update(kwargs["config"])
+        return _provenance(configuration_hash=paths["configuration_hash"])
+
+    monkeypatch.setattr(
+        run_speed_benchmark,
+        "repository_provenance",
+        provenance,
+    )
+
+    assert run_speed_benchmark.main(paths["argv"]) is None
+    run_dirs = list(paths["output_root"].iterdir())
+    assert len(run_dirs) == 1
+    run_dir = run_dirs[0]
+
+    manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+    assert captured_config == {
+        "profile": "full",
+        "max_time_diff_s": 0.5,
+        "ambiguity_margin_s": 0.05,
+        "input_mode": "predictions",
+        "clip": None,
+        "camera_id": None,
+        "line_id": "exit",
+        "measurement_line": None,
+        "random_seed": 0,
+    }
+    assert manifest["formal_finalized"] is True
+    assert manifest["formal_status"] == "verified"
+    assert "tables/speed_results.tex" in manifest["output_file_hashes"]
+    assert "figures/speed_error_summary.png" in manifest["output_file_hashes"]
+    assert verify_run_command.main(_formal_verify_argv(paths, run_dir)) is None
+
+
+def test_verify_cli_requires_external_anchors_for_formal_run(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paths = _formal_cli_fixture(tmp_path)
+    run_dir = _run_formal_fixture(paths, monkeypatch)
+
+    with pytest.raises(
+        SystemExit,
+        match=(
+            "formal run verification requires --formal-protocol, "
+            "--association-file and --statistical-protocol"
+        ),
+    ):
+        verify_run_command.main(["--run-dir", str(run_dir)])
+
+
+@pytest.mark.parametrize(
+    ("path_key", "message"),
+    [
+        ("association_path", "formal association_hash differs from frozen protocol"),
+        (
+            "statistics_path",
+            "formal statistical_protocol_hash differs from frozen protocol",
+        ),
+    ],
+)
+def test_verify_cli_rehashes_external_formal_inputs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    path_key: str,
+    message: str,
+) -> None:
+    paths = _formal_cli_fixture(tmp_path)
+    run_dir = _run_formal_fixture(paths, monkeypatch)
+    paths[path_key].write_bytes(b"changed")
+
+    with pytest.raises(SystemExit, match=message):
+        verify_run_command.main(_formal_verify_argv(paths, run_dir))
+
+
+@pytest.mark.parametrize(
+    ("manifest_changes", "message"),
+    [
+        ({"formal_finalized": False}, "formal run is not finalized"),
+        ({"formal_status": "invalid"}, "formal run status is not verified"),
+        (
+            {"formal_verification_errors": ["forced failure"]},
+            "formal run has verification errors",
+        ),
+    ],
+)
+def test_verify_cli_rejects_invalid_or_partial_formal_run(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    manifest_changes: dict[str, object],
+    message: str,
+) -> None:
+    paths = _formal_cli_fixture(tmp_path)
+    run_dir = _run_formal_fixture(paths, monkeypatch)
+    manifest_path = run_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest.update(manifest_changes)
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    with pytest.raises(SystemExit, match=message):
+        verify_run_command.main(_formal_verify_argv(paths, run_dir, require_final=False))
+
+
+def test_failed_test_run_is_finalized_as_invalid_and_retained(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paths = _formal_cli_fixture(tmp_path)
+    protocol_path = paths["protocol_path"]
+    protocol_path.write_text(
+        protocol_path.read_text(encoding="utf-8").replace(
+            "minimum_matches: 1",
+            "minimum_matches: 2",
+        ),
+        encoding="utf-8",
+    )
     monkeypatch.setattr(
         run_speed_benchmark,
         "repository_provenance",
         lambda *args, **kwargs: _provenance(configuration_hash=paths["configuration_hash"]),
     )
 
-    run_dir = run_speed_benchmark.main(paths["argv"])
+    with pytest.raises(SystemExit):
+        run_speed_benchmark.main(paths["argv"])
 
-    manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+    run_dirs = list(paths["output_root"].iterdir())
+    assert len(run_dirs) == 1
+    manifest = json.loads((run_dirs[0] / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["formal_finalized"] is True
-    assert manifest["formal_status"] == "verified"
-    assert "tables/speed_results.tex" in manifest["output_file_hashes"]
-    assert "figures/speed_error_summary.png" in manifest["output_file_hashes"]
-    assert (
-        verify_run_command.main(
-            [
-                "--run-dir",
-                str(run_dir),
-                "--require-final",
-                "--formal-protocol",
-                str(paths["protocol_path"]),
-            ]
+    assert manifest["formal_status"] == "invalid"
+    assert manifest["formal_verification_errors"]
+
+
+@pytest.mark.parametrize(
+    ("provenance_changes", "protocol_replacement", "message"),
+    [
+        ({"git_dirty": True}, None, "formal run requires git_dirty=false"),
+        (
+            {"configuration_hash": "2" * 64},
+            None,
+            "formal configuration_hash differs from frozen protocol",
+        ),
+        (
+            {},
+            ("parameters_frozen: true", "parameters_frozen: false"),
+            "formal run requires frozen parameters",
+        ),
+        (
+            {},
+            ("test_access_authorized: true", "test_access_authorized: false"),
+            "formal test split is not authorized",
+        ),
+    ],
+)
+def test_formal_gate_rejects_before_reading_inputs_or_matching(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    provenance_changes: dict[str, object],
+    protocol_replacement: tuple[str, str] | None,
+    message: str,
+) -> None:
+    paths = _formal_cli_fixture(tmp_path)
+    if protocol_replacement is not None:
+        protocol_path = paths["protocol_path"]
+        protocol_path.write_text(
+            protocol_path.read_text(encoding="utf-8").replace(*protocol_replacement),
+            encoding="utf-8",
         )
-        == 0
+    calls: Counter[str] = Counter()
+
+    def counted(name: str, result: object):
+        def call(*args: object, **kwargs: object) -> object:
+            calls[name] += 1
+            return result
+
+        return call
+
+    monkeypatch.setattr(
+        run_speed_benchmark,
+        "repository_provenance",
+        lambda *args, **kwargs: _provenance(
+            **{
+                "configuration_hash": paths["configuration_hash"],
+                **provenance_changes,
+            }
+        ),
     )
+    monkeypatch.setattr(
+        run_speed_benchmark,
+        "load_observation_cache",
+        counted("observation_cache", ([], _CACHE_HASH)),
+    )
+    monkeypatch.setattr(
+        run_speed_benchmark,
+        "load_prediction_events_csv",
+        counted("predictions", []),
+    )
+    monkeypatch.setattr(
+        run_speed_benchmark,
+        "load_truth_events_csv",
+        counted("truth", []),
+    )
+    monkeypatch.setattr(
+        run_speed_benchmark.SpeedGroundTruthMatcher,
+        "match",
+        counted("match", []),
+    )
+
+    with pytest.raises(SystemExit, match=message):
+        run_speed_benchmark.main(paths["argv"])
+
+    assert calls == Counter()
+    assert not paths["output_root"].exists()
+
+
+def test_formal_cache_configuration_is_frozen_before_loading_or_replay(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paths = _formal_cli_fixture(tmp_path)
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    (cache_dir / "cache_manifest.json").write_text(
+        json.dumps({"observation_cache_hash": _CACHE_HASH}),
+        encoding="utf-8",
+    )
+    argv = list(paths["argv"])
+    predictions_index = argv.index("--predictions")
+    argv[predictions_index : predictions_index + 2] = [
+        "--observation-cache",
+        str(cache_dir),
+    ]
+    manifest_index = argv.index("--observation-cache-manifest")
+    del argv[manifest_index : manifest_index + 2]
+    argv.extend(
+        [
+            "--clip",
+            "cache.mp4",
+            "--camera-id",
+            "camera-cache",
+            "--line-id",
+            "entry",
+            "--measurement-line",
+            "1",
+            "2",
+            "3",
+            "4",
+            "--seed",
+            "7",
+        ]
+    )
+    expected_config = {
+        "profile": "full",
+        "max_time_diff_s": 0.5,
+        "ambiguity_margin_s": 0.05,
+        "input_mode": "observation_cache",
+        "clip": "cache.mp4",
+        "camera_id": "camera-cache",
+        "line_id": "entry",
+        "measurement_line": [1.0, 2.0, 3.0, 4.0],
+        "random_seed": 7,
+    }
+    configuration_hash = canonical_hash(expected_config)
+    protocol_path = paths["protocol_path"]
+    protocol_path.write_text(
+        protocol_path.read_text(encoding="utf-8").replace(
+            str(paths["configuration_hash"]),
+            configuration_hash,
+        ),
+        encoding="utf-8",
+    )
+    captured_config: dict[str, object] = {}
+    calls: Counter[str] = Counter()
+
+    def provenance(*args: object, **kwargs: object) -> dict[str, object]:
+        captured_config.update(kwargs["config"])
+        return _provenance(configuration_hash=configuration_hash, git_dirty=True)
+
+    def counted(name: str, result: object):
+        def call(*args: object, **kwargs: object) -> object:
+            calls[name] += 1
+            return result
+
+        return call
+
+    monkeypatch.setattr(run_speed_benchmark, "repository_provenance", provenance)
+    monkeypatch.setattr(
+        run_speed_benchmark,
+        "load_observation_cache",
+        counted("observation_cache", ([], _CACHE_HASH)),
+    )
+    monkeypatch.setattr(
+        run_speed_benchmark,
+        "replay_observations",
+        counted("replay", ([], [])),
+    )
+    monkeypatch.setattr(
+        run_speed_benchmark,
+        "load_prediction_events_csv",
+        counted("predictions", []),
+    )
+    monkeypatch.setattr(
+        run_speed_benchmark,
+        "load_truth_events_csv",
+        counted("truth", []),
+    )
+    monkeypatch.setattr(
+        run_speed_benchmark.SpeedGroundTruthMatcher,
+        "match",
+        counted("match", []),
+    )
+
+    with pytest.raises(SystemExit, match="formal run requires git_dirty=false"):
+        run_speed_benchmark.main(argv)
+
+    assert captured_config == expected_config
+    assert calls == Counter()
 
 
 def test_formal_benchmark_rejects_dirty_provenance_before_writing_run(
@@ -346,10 +677,17 @@ def _formal_cli_fixture(tmp_path: Path) -> dict[str, object]:
             "profile": "full",
             "max_time_diff_s": 0.5,
             "ambiguity_margin_s": 0.05,
+            "input_mode": "predictions",
+            "clip": None,
+            "camera_id": None,
+            "line_id": "exit",
+            "measurement_line": None,
+            "random_seed": 0,
         }
     )
     protocol_path.write_text(
         f"""
+schema_version: {_SCHEMA_VERSION}
 protocol_id: fixture_test_v1
 dataset_split: test
 configuration_hash: {configuration_hash}
@@ -396,4 +734,41 @@ acceptance_policy:
         "output_root": output_root,
         "protocol_path": protocol_path,
         "association_path": association_path,
+        "statistics_path": statistics_path,
     }
+
+
+def _run_formal_fixture(
+    paths: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> Path:
+    monkeypatch.setattr(
+        run_speed_benchmark,
+        "repository_provenance",
+        lambda *args, **kwargs: _provenance(configuration_hash=paths["configuration_hash"]),
+    )
+    assert run_speed_benchmark.main(paths["argv"]) is None
+    run_dirs = list(paths["output_root"].iterdir())
+    assert len(run_dirs) == 1
+    return run_dirs[0]
+
+
+def _formal_verify_argv(
+    paths: dict[str, object],
+    run_dir: Path,
+    *,
+    require_final: bool = True,
+) -> list[str]:
+    argv = [
+        "--run-dir",
+        str(run_dir),
+        "--formal-protocol",
+        str(paths["protocol_path"]),
+        "--association-file",
+        str(paths["association_path"]),
+        "--statistical-protocol",
+        str(paths["statistics_path"]),
+    ]
+    if require_final:
+        argv.append("--require-final")
+    return argv

@@ -16,10 +16,12 @@ from ops.evidence.core import (
 )
 
 _ALLOWED_SPLITS = {"dev", "validation", "test", "external_test"}
+_SCHEMA_VERSION = 1
 
 
 @dataclass(frozen=True)
 class FormalRunProtocol:
+    schema_version: int
     protocol_id: str
     dataset_split: str
     configuration_hash: str
@@ -31,6 +33,8 @@ class FormalRunProtocol:
     source_hash: str | None = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
+        if type(self.schema_version) is not int or self.schema_version != _SCHEMA_VERSION:
+            raise ValueError(f"unsupported formal protocol schema_version: {self.schema_version}")
         object.__setattr__(self, "protocol_id", _nonempty(self.protocol_id, "protocol_id"))
         split = _nonempty(self.dataset_split, "dataset_split")
         if split not in _ALLOWED_SPLITS:
@@ -60,6 +64,7 @@ class FormalRunProtocol:
         if not isinstance(payload, dict):
             raise ValueError("formal protocol must be a YAML object")
         required = {
+            "schema_version",
             "protocol_id",
             "dataset_split",
             "configuration_hash",
@@ -76,6 +81,7 @@ class FormalRunProtocol:
         if unexpected:
             raise ValueError("formal protocol has unexpected fields: " + ", ".join(unexpected))
         return cls(
+            schema_version=payload["schema_version"],
             protocol_id=payload["protocol_id"],
             dataset_split=payload["dataset_split"],
             configuration_hash=payload["configuration_hash"],
@@ -191,18 +197,20 @@ def finalize_evidence_run(
         raise ValueError("cannot finalize a non-formal evidence run")
 
     output_hashes: dict[str, str] = {}
+    temporary = run_dir / ".manifest.json.part"
     for path in sorted(run_dir.rglob("*")):
-        if path == manifest_path or not path.is_file():
+        if path in {manifest_path, temporary}:
             continue
         if path.is_symlink():
             raise ValueError(f"formal run output must not be a symlink: {path}")
+        if not path.is_file():
+            continue
         output_hashes[path.relative_to(run_dir).as_posix()] = sha256_file(path)
     manifest["output_file_hashes"] = output_hashes
     manifest["formal_finalized"] = True
     manifest["formal_status"] = "invalid" if verification_errors else "verified"
     manifest["formal_verification_errors"] = list(verification_errors)
     manifest["finalized_at"] = datetime.now(UTC).isoformat()
-    temporary = run_dir / ".manifest.json.part"
     temporary.write_text(
         json.dumps(manifest, indent=2, sort_keys=True, ensure_ascii=False) + "\n",
         encoding="utf-8",

@@ -445,12 +445,34 @@ def verify_run(
     hashes = manifest.get("output_file_hashes")
     if not isinstance(hashes, dict):
         return errors + ["manifest has no output_file_hashes"]
-    for name, expected in sorted(hashes.items()):
-        path = run_dir / name
-        if not path.exists():
+    if manifest.get("formal_finalized") is True:
+        actual_paths: dict[str, Path] = {}
+        for path in sorted(run_dir.rglob("*")):
+            if path == manifest_path:
+                continue
+            name = path.relative_to(run_dir).as_posix()
+            if path.is_symlink():
+                errors.append(f"formal run output must not be a symlink: {name}")
+            elif path.is_file():
+                actual_paths[name] = path
+        declared_names = set(hashes)
+        if "manifest.json" in declared_names:
+            errors.append("output_file_hashes must not include manifest.json")
+            declared_names.remove("manifest.json")
+        for name in sorted(actual_paths.keys() - declared_names):
+            errors.append(f"unexpected output: {name}")
+        for name in sorted(declared_names - actual_paths.keys()):
             errors.append(f"missing output: {name}")
-        elif sha256_file(path) != expected:
-            errors.append(f"hash mismatch: {name}")
+        for name in sorted(actual_paths.keys() & declared_names):
+            if sha256_file(actual_paths[name]) != hashes[name]:
+                errors.append(f"hash mismatch: {name}")
+    else:
+        for name, expected in sorted(hashes.items()):
+            path = run_dir / name
+            if not path.exists():
+                errors.append(f"missing output: {name}")
+            elif sha256_file(path) != expected:
+                errors.append(f"hash mismatch: {name}")
     if require_final and policy is not None:
         errors.extend(_verify_acceptance_policy(run_dir, policy))
     return errors

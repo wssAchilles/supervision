@@ -32,7 +32,11 @@ from ops.evidence.formal import (
 from ops.evidence.replay import replay_observations
 
 
-def main(argv: Sequence[str] | None = None) -> Path:
+def main(argv: Sequence[str] | None = None) -> None:
+    print(_run(argv))
+
+
+def _run(argv: Sequence[str] | None = None) -> Path:
     parser = argparse.ArgumentParser(description="Match speed events and build an auditable run")
     parser.add_argument("--truth-events", type=Path, required=True)
     source = parser.add_mutually_exclusive_group(required=True)
@@ -66,29 +70,41 @@ def main(argv: Sequence[str] | None = None) -> Path:
         args.association_file is not None or args.statistical_protocol is not None
     ):
         parser.error("association/statistical protocol files are only valid with --formal")
+    if args.observation_cache and (
+        not args.clip or not args.camera_id or not args.measurement_line
+    ):
+        parser.error("--observation-cache requires --clip, --camera-id and --measurement-line")
+
+    formal_protocol = (
+        FormalRunProtocol.from_yaml(args.formal_protocol)
+        if args.formal_protocol is not None
+        else None
+    )
+    formal_fields = (
+        formal_protocol.provenance_fields(args.formal_protocol)
+        if formal_protocol is not None
+        else {}
+    )
+    if args.formal:
+        if not args.association_file.is_file():
+            raise SystemExit("formal run requires an existing association file")
+        if not args.statistical_protocol.is_file():
+            raise SystemExit("formal run requires an existing statistical protocol file")
 
     repo_root = Path(__file__).resolve().parents[3]
     profile = SpeedExperimentProfile.named(args.profile)
     timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     run_id = f"{timestamp}-{profile.name}"
     cache_hash = None
-    predictions = None
     dataset_paths = [args.truth_events]
     if args.observation_cache:
-        if not args.clip or not args.camera_id or not args.measurement_line:
-            parser.error("--observation-cache requires --clip, --camera-id and --measurement-line")
-        observations, cache_hash = load_observation_cache(args.observation_cache)
-        x1, y1, x2, y2 = args.measurement_line
-        predictions, _ = replay_observations(
-            observations,
-            profile=profile,
-            clip=args.clip,
-            camera_id=args.camera_id,
-            measurement_line=(args.line_id, (x1, y1), (x2, y2)),
-        )
+        cache_manifest = args.observation_cache / "cache_manifest.json"
+        cache_hash = json.loads(cache_manifest.read_text(encoding="utf-8"))[
+            "observation_cache_hash"
+        ]
         dataset_paths.extend(
             [
-                args.observation_cache / "cache_manifest.json",
+                cache_manifest,
                 args.observation_cache / "observations.jsonl",
             ]
         )
@@ -97,20 +113,22 @@ def main(argv: Sequence[str] | None = None) -> Path:
             "observation_cache_hash"
         ]
         dataset_paths.append(args.observation_cache_manifest)
-    if predictions is None:
-        predictions = load_prediction_events_csv(args.predictions)
+    if args.predictions is not None:
         dataset_paths.append(args.predictions)
     if args.association_file is not None:
         dataset_paths.append(args.association_file)
     if args.statistical_protocol is not None:
         dataset_paths.append(args.statistical_protocol)
-    matcher = SpeedGroundTruthMatcher(args.max_time_diff, args.ambiguity_margin)
-    truths = load_truth_events_csv(args.truth_events)
-    matches = matcher.match(truths, predictions, run_id=run_id)
     config = {
         "profile": profile.name,
         "max_time_diff_s": args.max_time_diff,
         "ambiguity_margin_s": args.ambiguity_margin,
+        "input_mode": "observation_cache" if args.observation_cache else "predictions",
+        "clip": args.clip,
+        "camera_id": args.camera_id,
+        "line_id": args.line_id,
+        "measurement_line": args.measurement_line,
+        "random_seed": args.seed,
     }
     command_values = (
         sys.argv if argv is None else ["python", "-m", "ops.evidence.run_speed_benchmark", *argv]
@@ -126,19 +144,30 @@ def main(argv: Sequence[str] | None = None) -> Path:
         random_seed=args.seed,
     )
     provenance["run_id"] = run_id
-    formal_protocol = None
-    if args.formal_protocol is not None:
-        formal_protocol = FormalRunProtocol.from_yaml(args.formal_protocol)
-        provenance.update(formal_protocol.provenance_fields(args.formal_protocol))
-        if not args.association_file.is_file():
-            raise SystemExit("formal run requires an existing association file")
-        if not args.statistical_protocol.is_file():
-            raise SystemExit("formal run requires an existing statistical protocol file")
+    if formal_protocol is not None:
+        provenance.update(formal_fields)
         provenance["association_hash"] = sha256_file(args.association_file)
         provenance["statistical_protocol_hash"] = sha256_file(args.statistical_protocol)
         formal_errors = validate_formal_provenance(provenance, formal_protocol)
         if formal_errors:
             raise SystemExit("\n".join(formal_errors))
+
+    predictions = None
+    if args.observation_cache:
+        observations, _ = load_observation_cache(args.observation_cache)
+        x1, y1, x2, y2 = args.measurement_line
+        predictions, _ = replay_observations(
+            observations,
+            profile=profile,
+            clip=args.clip,
+            camera_id=args.camera_id,
+            measurement_line=(args.line_id, (x1, y1), (x2, y2)),
+        )
+    if predictions is None:
+        predictions = load_prediction_events_csv(args.predictions)
+    matcher = SpeedGroundTruthMatcher(args.max_time_diff, args.ambiguity_margin)
+    truths = load_truth_events_csv(args.truth_events)
+    matches = matcher.match(truths, predictions, run_id=run_id)
     run_dir = args.output_root / run_id
     write_evidence_run(
         run_dir,
@@ -167,7 +196,6 @@ def main(argv: Sequence[str] | None = None) -> Path:
         finalize_evidence_run(run_dir, verification_errors=verification_errors)
         if verification_errors:
             raise SystemExit("\n".join(verification_errors))
-    print(run_dir)
     return run_dir
 
 

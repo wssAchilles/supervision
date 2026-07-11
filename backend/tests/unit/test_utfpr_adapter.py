@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from infrastructure.benchmarks.utfpr import UTFPRSpeedAdapter
+from infrastructure.benchmarks.utfpr import UTFPRSpeedAdapter, canonicalize_utfpr_clip
 
 FIXTURE = Path(__file__).parents[1] / "fixtures" / "benchmarks" / "utfpr" / "set01_minimal.xml"
 
@@ -26,7 +26,7 @@ def test_load_ground_truth_maps_official_radar_events() -> None:
     assert event.camera_id == "utfpr_set01"
     assert event.measurement_line == "radar_window"
     assert event.frame_index == 71
-    assert event.timestamp_s == pytest.approx(71 / 30.15)
+    assert event.timestamp_s is None
     assert event.frame_start == 71
     assert event.frame_end == 111
     assert event.anchor_bbox_xyxy == (1632.0, 930.0, 1738.0, 965.0)
@@ -44,7 +44,33 @@ def test_load_ground_truth_skips_noneligible_vehicles() -> None:
         fps=30.15,
     )
 
-    assert all(event.frame_index != 80 for event in events)
+    assert len(events) == 2
+
+
+@pytest.mark.parametrize(
+    "attributes",
+    [
+        'plate="False"',
+        'plate="True" radar="False"',
+    ],
+)
+def test_load_ground_truth_short_circuits_noneligible_flags(
+    tmp_path: Path,
+    attributes: str,
+) -> None:
+    xml = _write_xml(
+        tmp_path,
+        f"<GroundTruthRoot><gtruth><vehicle {attributes} /></gtruth></GroundTruthRoot>",
+    )
+
+    events = UTFPRSpeedAdapter().load_ground_truth(
+        xml,
+        set_id="Set01",
+        clip="set01.mp4",
+        fps=30.15,
+    )
+
+    assert events == []
 
 
 def test_load_ground_truth_maps_motorcycle_class() -> None:
@@ -78,16 +104,70 @@ def test_load_ground_truth_is_deterministic() -> None:
     assert len({event.measurement_id for event in first}) == len(first)
 
 
+def test_load_ground_truth_canonicalizes_explicit_cloud_copy_suffix() -> None:
+    events = UTFPRSpeedAdapter().load_ground_truth(
+        FIXTURE,
+        set_id="Set01",
+        clip="set01（副本）.mp4",
+        fps=30.15,
+    )
+
+    assert {event.clip for event in events} == {"set01.mp4"}
+    assert events[0].measurement_id == "Set01:set01.mp4:000003"
+
+
 @pytest.mark.parametrize(
-    "radar_xml, error",
+    ("clip", "expected"),
     [
-        ("", "radar element"),
-        ('<radar frame_start="71" frame_end="111" speed="NaN" />', "speed"),
-        ('<radar frame_start="bad" frame_end="111" speed="56.65" />', "frame_start"),
-        ('<radar frame_start="112" frame_end="111" speed="56.65" />', "frame_end"),
+        ("set01（副本）.mp4", "set01.mp4"),
+        ("set01 (副本 2).mp4", "set01.mp4"),
+        ("set01(near).mp4", "set01(near).mp4"),
+        ("set01（雨天）.mp4", "set01（雨天）.mp4"),
     ],
 )
-def test_load_ground_truth_rejects_invalid_eligible_radar(
+def test_canonicalize_utfpr_clip_only_removes_explicit_copy_suffix(
+    clip: str,
+    expected: str,
+) -> None:
+    assert canonicalize_utfpr_clip(clip) == expected
+
+
+@pytest.mark.parametrize(
+    "radar_xml",
+    [
+        "",
+        '<radar frame_start="71" frame_end="111" />',
+        '<radar frame_start="71" frame_end="111" speed="bad" />',
+        '<radar frame_start="71" frame_end="111" speed="NaN" />',
+        '<radar frame_start="71" frame_end="111" speed="Inf" />',
+        '<radar frame_start="71" frame_end="111" speed="-1" />',
+    ],
+)
+def test_load_ground_truth_skips_candidates_without_legal_radar_speed(
+    tmp_path: Path,
+    radar_xml: str,
+) -> None:
+    xml = _write_xml(tmp_path, _vehicle_xml(radar_xml=radar_xml))
+
+    events = UTFPRSpeedAdapter().load_ground_truth(
+        xml,
+        set_id="Set01",
+        clip="set01.mp4",
+        fps=30.15,
+    )
+
+    assert events == []
+
+
+@pytest.mark.parametrize(
+    ("radar_xml", "error"),
+    [
+        ('<radar frame_start="bad" frame_end="111" speed="56.65" />', "frame_start"),
+        ('<radar frame_start="112" frame_end="111" speed="56.65" />', "frame_end"),
+        ('<radar frame_start="111" frame_end="111" speed="56.65" />', "window"),
+    ],
+)
+def test_load_ground_truth_rejects_invalid_eligible_interval(
     tmp_path: Path,
     radar_xml: str,
     error: str,
@@ -121,6 +201,25 @@ def test_load_ground_truth_rejects_missing_eligible_region(tmp_path: Path) -> No
         )
 
 
+def test_load_ground_truth_rejects_duplicate_raw_measurement(tmp_path: Path) -> None:
+    vehicle = _vehicle_xml(
+        radar_xml='<radar frame_start="71" frame_end="111" speed="56.65" />',
+        include_root=False,
+    )
+    xml = _write_xml(
+        tmp_path,
+        f"<GroundTruthRoot><gtruth>{vehicle}{vehicle}</gtruth></GroundTruthRoot>",
+    )
+
+    with pytest.raises(ValueError, match="duplicate UTFPR raw measurement"):
+        UTFPRSpeedAdapter().load_ground_truth(
+            xml,
+            set_id="Set01",
+            clip="set01.mp4",
+            fps=30.15,
+        )
+
+
 @pytest.mark.parametrize(
     "payload, error",
     [
@@ -129,7 +228,7 @@ def test_load_ground_truth_rejects_missing_eligible_region(tmp_path: Path) -> No
         (
             """<GroundTruthRoot><gtruth>
             <vehicle iframe="71" lane="3" moto="False" plate="yes"
-                     radar="True" sema="False" />
+                     radar="True" />
             </gtruth></GroundTruthRoot>""",
             "plate",
         ),
@@ -155,13 +254,15 @@ def _vehicle_xml(
     *,
     region_xml: str = '<region x="1632" y="930" w="106" h="35" />',
     radar_xml: str,
+    include_root: bool = True,
 ) -> str:
-    return f"""<GroundTruthRoot><gtruth>
-    <vehicle iframe="71" lane="3" moto="False" plate="True" radar="True" sema="False">
+    vehicle = f"""<vehicle iframe="71" lane="3" moto="False" plate="True" radar="True">
       {region_xml}
       {radar_xml}
-    </vehicle>
-    </gtruth></GroundTruthRoot>"""
+    </vehicle>"""
+    if not include_root:
+        return vehicle
+    return f"<GroundTruthRoot><gtruth>{vehicle}</gtruth></GroundTruthRoot>"
 
 
 def _write_xml(tmp_path: Path, payload: str) -> Path:

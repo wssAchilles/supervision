@@ -1,10 +1,21 @@
 from __future__ import annotations
 
 import math
+import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from domain.speed.evidence import SpeedGroundTruthEvent
+
+_CLOUD_COPY_SUFFIX = re.compile(r"\s*[（(]\s*副本(?:\s*\d+)?\s*[）)]\s*$")
+
+
+def canonicalize_utfpr_clip(clip: str) -> str:
+    """Remove explicit cloud-copy suffixes without rewriting ordinary parentheses."""
+    clip = _nonempty(clip, "clip")
+    suffix = Path(clip).suffix
+    stem = clip[: -len(suffix)] if suffix else clip
+    return f"{_CLOUD_COPY_SUFFIX.sub('', stem)}{suffix}"
 
 
 class UTFPRSpeedAdapter:
@@ -19,8 +30,8 @@ class UTFPRSpeedAdapter:
         fps: float,
     ) -> list[SpeedGroundTruthEvent]:
         set_id = _nonempty(set_id, "set_id")
-        clip = _nonempty(clip, "clip")
-        fps = _positive_float(fps, "fps")
+        clip = canonicalize_utfpr_clip(clip)
+        _positive_float(fps, "fps")
         root = _parse_root(path)
         gtruth = root.find("gtruth")
         if gtruth is None:
@@ -28,32 +39,61 @@ class UTFPRSpeedAdapter:
 
         events: list[SpeedGroundTruthEvent] = []
         measurement_ids: set[str] = set()
+        raw_identities: set[
+            tuple[
+                str,
+                int,
+                int,
+                int,
+                str,
+                tuple[float, float, float, float],
+                float,
+                str,
+            ]
+        ] = set()
         for ordinal, vehicle in enumerate(gtruth.findall("vehicle"), start=1):
+            has_plate = _boolean(_attribute(vehicle, "plate"), "plate")
+            if not has_plate:
+                continue
+            if not _boolean(_attribute(vehicle, "radar"), "radar"):
+                continue
+
+            radar = vehicle.find("radar")
+            if radar is None:
+                continue
+            speed = _legal_radar_speed(radar)
+            if speed is None:
+                continue
+
             iframe = _nonnegative_int(_attribute(vehicle, "iframe"), "iframe")
             lane = _nonempty(_attribute(vehicle, "lane"), "lane")
             motorcycle = _boolean(_attribute(vehicle, "moto"), "moto")
-            has_plate = _boolean(_attribute(vehicle, "plate"), "plate")
-            has_radar = _boolean(_attribute(vehicle, "radar"), "radar")
-            _boolean(_attribute(vehicle, "sema"), "sema")
-            if not (has_plate and has_radar):
-                continue
-
             region = vehicle.find("region")
             if region is None:
                 raise ValueError(f"eligible vehicle {ordinal} has no region element")
-            radar = vehicle.find("radar")
-            if radar is None:
-                raise ValueError(f"eligible vehicle {ordinal} has no radar element")
-
             frame_start = _nonnegative_int(
                 _attribute(radar, "frame_start"),
                 "frame_start",
             )
             frame_end = _nonnegative_int(_attribute(radar, "frame_end"), "frame_end")
-            if frame_end < frame_start:
-                raise ValueError("frame_end must be greater than or equal to frame_start")
-            speed = _nonnegative_float(_attribute(radar, "speed"), "speed")
+            if frame_end <= frame_start:
+                raise ValueError("frame_end must be greater than frame_start for a radar window")
             anchor_bbox = _region_bbox(region)
+            class_name = "motorcycle" if motorcycle else "vehicle"
+            raw_identity = (
+                clip,
+                iframe,
+                frame_start,
+                frame_end,
+                lane,
+                anchor_bbox,
+                speed,
+                class_name,
+            )
+            if raw_identity in raw_identities:
+                raise ValueError(f"duplicate UTFPR raw measurement at vehicle {ordinal}")
+            raw_identities.add(raw_identity)
+
             measurement_id = f"{set_id}:{clip}:{ordinal:06d}"
             if measurement_id in measurement_ids:
                 raise ValueError(f"duplicate UTFPR measurement_id: {measurement_id}")
@@ -69,10 +109,9 @@ class UTFPRSpeedAdapter:
                     gt_speed_kmh=speed,
                     source="utfpr_official_radar",
                     confidence=1.0,
-                    timestamp_s=iframe / fps,
                     frame_index=iframe,
                     lane_id=lane,
-                    class_name="motorcycle" if motorcycle else "vehicle",
+                    class_name=class_name,
                     frame_start=frame_start,
                     frame_end=frame_end,
                     anchor_bbox_xyxy=anchor_bbox,
@@ -134,11 +173,15 @@ def _positive_float(value: float, field: str) -> float:
     return number
 
 
-def _nonnegative_float(value: str, field: str) -> float:
-    number = _finite_float(value, field)
-    if number < 0:
-        raise ValueError(f"{field} must be non-negative")
-    return number
+def _legal_radar_speed(radar: ET.Element) -> float | None:
+    value = radar.get("speed")
+    if value is None:
+        return None
+    try:
+        speed = float(value)
+    except ValueError:
+        return None
+    return speed if math.isfinite(speed) and speed >= 0 else None
 
 
 def _finite_float(value: str | float | int, field: str) -> float:

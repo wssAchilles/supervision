@@ -118,6 +118,141 @@ def test_upload_keeps_state_until_completed_remote_file_is_verified(
     assert state_file.exists()
 
 
+def test_upload_raises_after_eight_unauthorized_chunk_attempts(
+    tmp_path: Path, monkeypatch
+) -> None:
+    source = tmp_path / "asset.zip"
+    source.write_bytes(b"x")
+    state_file = tmp_path / "upload-state.json"
+    chunk_attempts = 0
+    existing_lookups = 0
+
+    def existing_file(*_args):
+        nonlocal existing_lookups
+        existing_lookups += 1
+        return None
+
+    def request(*_args, **_kwargs):
+        nonlocal chunk_attempts
+        chunk_attempts += 1
+        return 401, {}, b"unauthorized"
+
+    monkeypatch.setattr(upload_to_drive, "_token", lambda: "token")
+    monkeypatch.setattr(upload_to_drive, "_existing_file", existing_file)
+    monkeypatch.setattr(upload_to_drive, "_start_session", lambda *_args: "session-url")
+    monkeypatch.setattr(upload_to_drive, "_uploaded_bytes", lambda *_args: 0)
+    monkeypatch.setattr(upload_to_drive, "_request", request)
+
+    with pytest.raises(RuntimeError, match="authentication retries exhausted"):
+        upload_to_drive.upload(source, "folder-id", state_file)
+
+    assert chunk_attempts == 8
+    assert existing_lookups == 1
+    assert state_file.exists()
+
+
+@pytest.mark.parametrize("status", [200, 201])
+def test_upload_rejects_completion_status_before_final_chunk(
+    tmp_path: Path, monkeypatch, status: int
+) -> None:
+    source = tmp_path / "asset.zip"
+    source.write_bytes(b"abc")
+    chunk_attempts = 0
+    monkeypatch.setattr(upload_to_drive, "CHUNK_SIZE", 2)
+    monkeypatch.setattr(upload_to_drive, "_token", lambda: "token")
+    monkeypatch.setattr(upload_to_drive, "_existing_file", lambda *_args: None)
+    monkeypatch.setattr(upload_to_drive, "_start_session", lambda *_args: "session-url")
+    monkeypatch.setattr(upload_to_drive, "_uploaded_bytes", lambda *_args: 0)
+
+    def request(*_args, **_kwargs):
+        nonlocal chunk_attempts
+        chunk_attempts += 1
+        return status, {}, b"{}"
+
+    monkeypatch.setattr(upload_to_drive, "_request", request)
+
+    with pytest.raises(RuntimeError, match="before final chunk"):
+        upload_to_drive.upload(
+            source,
+            "folder-id",
+            tmp_path / "upload-state.json",
+        )
+
+    assert chunk_attempts == 1
+
+
+def test_upload_rejects_uncommitted_final_chunk_after_308(
+    tmp_path: Path, monkeypatch
+) -> None:
+    source = tmp_path / "asset.zip"
+    source.write_bytes(b"x")
+    checks = iter([0, 0])
+    md5 = hashlib.md5(b"x", usedforsecurity=False).hexdigest()
+    remote_files = iter(
+        [
+            None,
+            {
+                "id": "drive-file-id",
+                "name": source.name,
+                "size": "1",
+                "md5Checksum": md5,
+            },
+        ]
+    )
+    monkeypatch.setattr(upload_to_drive, "_token", lambda: "token")
+    monkeypatch.setattr(upload_to_drive, "_existing_file", lambda *_args: next(remote_files))
+    monkeypatch.setattr(upload_to_drive, "_start_session", lambda *_args: "session-url")
+    monkeypatch.setattr(upload_to_drive, "_uploaded_bytes", lambda *_args: next(checks))
+    monkeypatch.setattr(upload_to_drive, "_request", lambda *_args, **_kwargs: (308, {}, b""))
+
+    with pytest.raises(RuntimeError, match="final chunk was not committed"):
+        upload_to_drive.upload(
+            source,
+            "folder-id",
+            tmp_path / "upload-state.json",
+        )
+
+
+def test_upload_confirms_final_308_before_remote_verification(
+    tmp_path: Path, monkeypatch
+) -> None:
+    source = tmp_path / "asset.zip"
+    source.write_bytes(b"x")
+    status_checks = 0
+    md5 = hashlib.md5(b"x", usedforsecurity=False).hexdigest()
+    remote_files = iter(
+        [
+            None,
+            {
+                "id": "drive-file-id",
+                "name": source.name,
+                "size": "1",
+                "md5Checksum": md5,
+            },
+        ]
+    )
+
+    def uploaded_bytes(*_args) -> int:
+        nonlocal status_checks
+        status_checks += 1
+        return 0 if status_checks == 1 else 1
+
+    monkeypatch.setattr(upload_to_drive, "_token", lambda: "token")
+    monkeypatch.setattr(upload_to_drive, "_existing_file", lambda *_args: next(remote_files))
+    monkeypatch.setattr(upload_to_drive, "_start_session", lambda *_args: "session-url")
+    monkeypatch.setattr(upload_to_drive, "_uploaded_bytes", uploaded_bytes)
+    monkeypatch.setattr(upload_to_drive, "_request", lambda *_args, **_kwargs: (308, {}, b""))
+
+    remote_id = upload_to_drive.upload(
+        source,
+        "folder-id",
+        tmp_path / "upload-state.json",
+    )
+
+    assert remote_id == "drive-file-id"
+    assert status_checks == 2
+
+
 def test_write_sha256_sidecar_uses_standard_checksum_format(tmp_path: Path) -> None:
     source = tmp_path / "asset.zip"
     source.write_bytes(b"evidence")

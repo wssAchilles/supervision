@@ -260,6 +260,7 @@ def upload(file: Path, folder_id: str, state_file: Path) -> str:
                 token_created = time.monotonic()
             chunk = source.read(min(CHUNK_SIZE, total - offset))
             end = offset + len(chunk) - 1
+            uploaded = False
             for attempt in range(8):
                 try:
                     status, _, body = _request(
@@ -273,12 +274,26 @@ def upload(file: Path, folder_id: str, state_file: Path) -> str:
                             "Content-Range": f"bytes {offset}-{end}/{total}",
                         },
                     )
-                    if status in {200, 201, 308}:
-                        break
                     if status == 401:
                         token = _token()
                         token_created = time.monotonic()
                         continue
+                    if status in {200, 201}:
+                        if end != total - 1:
+                            raise RuntimeError(
+                                "Drive reported upload completion before final chunk"
+                            )
+                        uploaded = True
+                        break
+                    if status == 308:
+                        if end == total - 1 and _uploaded_bytes(
+                            token,
+                            session_url,
+                            total,
+                        ) != total:
+                            raise RuntimeError("final chunk was not committed")
+                        uploaded = True
+                        break
                     raise RuntimeError(
                         f"chunk upload failed with HTTP {status}: "
                         f"{body.decode(errors='replace')}"
@@ -287,6 +302,8 @@ def upload(file: Path, folder_id: str, state_file: Path) -> str:
                     if attempt == 7:
                         raise
                     time.sleep(min(2**attempt, 30))
+            if not uploaded:
+                raise RuntimeError("chunk upload authentication retries exhausted")
             offset = end + 1
             elapsed = max(time.monotonic() - started, 0.001)
             speed = ((offset - initial_offset) / 1024**2) / elapsed

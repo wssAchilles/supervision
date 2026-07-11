@@ -1,0 +1,239 @@
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from ops.evidence.core import (
+    EvidenceAcceptancePolicy,
+    canonical_hash,
+    sha256_file,
+)
+
+_ALLOWED_SPLITS = {"dev", "validation", "test", "external_test"}
+
+
+@dataclass(frozen=True)
+class FormalRunProtocol:
+    protocol_id: str
+    dataset_split: str
+    configuration_hash: str
+    association_hash: str | None
+    statistical_protocol_hash: str | None
+    parameters_frozen: bool
+    test_access_authorized: bool
+    acceptance_policy: EvidenceAcceptancePolicy
+    source_hash: str | None = field(default=None, compare=False, repr=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "protocol_id", _nonempty(self.protocol_id, "protocol_id"))
+        split = _nonempty(self.dataset_split, "dataset_split")
+        if split not in _ALLOWED_SPLITS:
+            raise ValueError(f"unsupported dataset_split: {split}")
+        object.__setattr__(self, "dataset_split", split)
+        _require_sha256(self.configuration_hash, "configuration_hash")
+        if self.association_hash is not None:
+            _require_sha256(self.association_hash, "association_hash")
+        if self.statistical_protocol_hash is not None:
+            _require_sha256(
+                self.statistical_protocol_hash,
+                "statistical_protocol_hash",
+            )
+        if not isinstance(self.parameters_frozen, bool):
+            raise ValueError("parameters_frozen must be a boolean")
+        if not isinstance(self.test_access_authorized, bool):
+            raise ValueError("test_access_authorized must be a boolean")
+        if self.source_hash is not None:
+            _require_sha256(self.source_hash, "source_hash")
+
+    @classmethod
+    def from_yaml(cls, path: Path) -> FormalRunProtocol:
+        try:
+            payload = yaml.safe_load(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, yaml.YAMLError) as exc:
+            raise ValueError(f"invalid formal protocol YAML: {path}") from exc
+        if not isinstance(payload, dict):
+            raise ValueError("formal protocol must be a YAML object")
+        required = {
+            "protocol_id",
+            "dataset_split",
+            "configuration_hash",
+            "association_hash",
+            "statistical_protocol_hash",
+            "parameters_frozen",
+            "test_access_authorized",
+            "acceptance_policy",
+        }
+        missing = sorted(required - payload.keys())
+        unexpected = sorted(payload.keys() - required)
+        if missing:
+            raise ValueError("formal protocol is missing: " + ", ".join(missing))
+        if unexpected:
+            raise ValueError("formal protocol has unexpected fields: " + ", ".join(unexpected))
+        return cls(
+            protocol_id=payload["protocol_id"],
+            dataset_split=payload["dataset_split"],
+            configuration_hash=payload["configuration_hash"],
+            association_hash=_optional_text(payload["association_hash"]),
+            statistical_protocol_hash=_optional_text(payload["statistical_protocol_hash"]),
+            parameters_frozen=payload["parameters_frozen"],
+            test_access_authorized=payload["test_access_authorized"],
+            acceptance_policy=EvidenceAcceptancePolicy.from_manifest(payload["acceptance_policy"]),
+            source_hash=sha256_file(path),
+        )
+
+    def provenance_fields(self, path: Path) -> dict[str, Any]:
+        policy_payload = self.acceptance_policy.to_manifest()
+        protocol_hash = sha256_file(path)
+        if self.source_hash is not None and protocol_hash != self.source_hash:
+            raise ValueError("formal protocol file changed after loading")
+        return {
+            "formal": True,
+            "formal_protocol_id": self.protocol_id,
+            "formal_protocol_hash": protocol_hash,
+            "dataset_split": self.dataset_split,
+            "association_hash": self.association_hash,
+            "statistical_protocol_hash": self.statistical_protocol_hash,
+            "parameters_frozen": self.parameters_frozen,
+            "test_access_authorized": self.test_access_authorized,
+            "acceptance_policy_hash": canonical_hash(policy_payload),
+        }
+
+
+def validate_formal_provenance(
+    provenance: Mapping[str, object],
+    protocol: FormalRunProtocol,
+) -> list[str]:
+    errors: list[str] = []
+    if provenance.get("formal") is not True:
+        errors.append("formal run requires formal=true")
+    if provenance.get("git_dirty") is not False:
+        errors.append("formal run requires git_dirty=false")
+    for field_name in (
+        "git_commit",
+        "dependency_lock_hash",
+        "model_name",
+        "model_weights_hash",
+        "configuration_hash",
+        "observation_cache_hash",
+        "command",
+        "formal_protocol_hash",
+    ):
+        if not _has_value(provenance.get(field_name)):
+            errors.append(f"formal run requires {field_name}")
+    for field_name in (
+        "dependency_lock_hash",
+        "model_weights_hash",
+        "configuration_hash",
+        "observation_cache_hash",
+        "formal_protocol_hash",
+    ):
+        value = provenance.get(field_name)
+        if _has_value(value) and not _is_sha256(value):
+            errors.append(f"formal run requires SHA256 {field_name}")
+
+    dataset_hashes = provenance.get("dataset_file_hashes")
+    if not isinstance(dataset_hashes, Mapping) or not dataset_hashes:
+        errors.append("formal run requires non-empty dataset_file_hashes")
+    elif any(not _is_sha256(value) for value in dataset_hashes.values()):
+        errors.append("formal run requires SHA256 dataset_file_hashes")
+
+    if provenance.get("dataset_split") != protocol.dataset_split:
+        errors.append("formal dataset_split differs from frozen protocol")
+    if provenance.get("formal_protocol_id") != protocol.protocol_id:
+        errors.append("formal protocol_id differs from frozen protocol")
+    if (
+        protocol.source_hash is not None
+        and provenance.get("formal_protocol_hash") != protocol.source_hash
+    ):
+        errors.append("formal protocol_hash differs from frozen protocol")
+    if provenance.get("configuration_hash") != protocol.configuration_hash:
+        errors.append("formal configuration_hash differs from frozen protocol")
+    if provenance.get("association_hash") != protocol.association_hash:
+        errors.append("formal association_hash differs from frozen protocol")
+    if provenance.get("statistical_protocol_hash") != protocol.statistical_protocol_hash:
+        errors.append("formal statistical_protocol_hash differs from frozen protocol")
+    if provenance.get("parameters_frozen") is not True or not protocol.parameters_frozen:
+        errors.append("formal run requires frozen parameters")
+    if provenance.get("acceptance_policy_hash") != canonical_hash(
+        protocol.acceptance_policy.to_manifest()
+    ):
+        errors.append("formal acceptance policy differs from frozen protocol")
+    if protocol.dataset_split == "test" and (
+        provenance.get("test_access_authorized") is not True or not protocol.test_access_authorized
+    ):
+        errors.append("formal test split is not authorized")
+    if protocol.dataset_split == "test" and protocol.association_hash is None:
+        errors.append("formal test split requires association_hash")
+    if protocol.dataset_split == "test" and protocol.statistical_protocol_hash is None:
+        errors.append("formal test split requires statistical_protocol_hash")
+    return errors
+
+
+def finalize_evidence_run(
+    run_dir: Path,
+    *,
+    verification_errors: Sequence[str] = (),
+) -> dict[str, Any]:
+    manifest_path = run_dir / "manifest.json"
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError, UnicodeError) as exc:
+        raise ValueError("cannot finalize invalid manifest.json") from exc
+    if not isinstance(manifest, dict):
+        raise ValueError("cannot finalize non-object manifest.json")
+    if manifest.get("formal") is not True:
+        raise ValueError("cannot finalize a non-formal evidence run")
+
+    output_hashes: dict[str, str] = {}
+    for path in sorted(run_dir.rglob("*")):
+        if path == manifest_path or not path.is_file():
+            continue
+        if path.is_symlink():
+            raise ValueError(f"formal run output must not be a symlink: {path}")
+        output_hashes[path.relative_to(run_dir).as_posix()] = sha256_file(path)
+    manifest["output_file_hashes"] = output_hashes
+    manifest["formal_finalized"] = True
+    manifest["formal_status"] = "invalid" if verification_errors else "verified"
+    manifest["formal_verification_errors"] = list(verification_errors)
+    manifest["finalized_at"] = datetime.now(UTC).isoformat()
+    temporary = run_dir / ".manifest.json.part"
+    temporary.write_text(
+        json.dumps(manifest, indent=2, sort_keys=True, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+    temporary.replace(manifest_path)
+    return manifest
+
+
+def _nonempty(value: object, field_name: str) -> str:
+    text = str(value).strip()
+    if not text:
+        raise ValueError(f"{field_name} must not be empty")
+    return text
+
+
+def _optional_text(value: object) -> str | None:
+    if value is None:
+        return None
+    return _nonempty(value, "formal protocol hash")
+
+
+def _has_value(value: object) -> bool:
+    return value is not None and (not isinstance(value, str) or bool(value.strip()))
+
+
+def _is_sha256(value: object) -> bool:
+    if not isinstance(value, str) or len(value) != 64:
+        return False
+    return all(character in "0123456789abcdef" for character in value.lower())
+
+
+def _require_sha256(value: object, field_name: str) -> None:
+    if not _is_sha256(value):
+        raise ValueError(f"{field_name} must be a SHA256 hex digest")

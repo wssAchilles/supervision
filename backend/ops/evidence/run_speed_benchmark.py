@@ -3,6 +3,8 @@ from __future__ import annotations
 import argparse
 import json
 import shlex
+import sys
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -18,12 +20,18 @@ from ops.evidence.core import (
     load_prediction_events_csv,
     load_truth_events_csv,
     repository_provenance,
+    verify_run,
     write_evidence_run,
+)
+from ops.evidence.formal import (
+    FormalRunProtocol,
+    finalize_evidence_run,
+    validate_formal_provenance,
 )
 from ops.evidence.replay import replay_observations
 
 
-def main() -> None:
+def main(argv: Sequence[str] | None = None) -> Path:
     parser = argparse.ArgumentParser(description="Match speed events and build an auditable run")
     parser.add_argument("--truth-events", type=Path, required=True)
     source = parser.add_mutually_exclusive_group(required=True)
@@ -44,7 +52,11 @@ def main() -> None:
     parser.add_argument("--max-time-diff", type=float, default=0.5)
     parser.add_argument("--ambiguity-margin", type=float, default=0.05)
     parser.add_argument("--seed", type=int, default=0)
-    args = parser.parse_args()
+    parser.add_argument("--formal", action="store_true")
+    parser.add_argument("--formal-protocol", type=Path)
+    args = parser.parse_args(argv)
+    if args.formal != (args.formal_protocol is not None):
+        parser.error("--formal and --formal-protocol must be provided together")
 
     repo_root = Path(__file__).resolve().parents[3]
     profile = SpeedExperimentProfile.named(args.profile)
@@ -75,6 +87,7 @@ def main() -> None:
         cache_hash = json.loads(args.observation_cache_manifest.read_text(encoding="utf-8"))[
             "observation_cache_hash"
         ]
+        dataset_paths.append(args.observation_cache_manifest)
     if predictions is None:
         predictions = load_prediction_events_csv(args.predictions)
         dataset_paths.append(args.predictions)
@@ -86,7 +99,10 @@ def main() -> None:
         "max_time_diff_s": args.max_time_diff,
         "ambiguity_margin_s": args.ambiguity_margin,
     }
-    command = " ".join(shlex.quote(value) for value in __import__("sys").argv)
+    command_values = (
+        sys.argv if argv is None else ["python", "-m", "ops.evidence.run_speed_benchmark", *argv]
+    )
+    command = " ".join(shlex.quote(value) for value in command_values)
     provenance = repository_provenance(
         repo_root,
         config=config,
@@ -97,6 +113,13 @@ def main() -> None:
         random_seed=args.seed,
     )
     provenance["run_id"] = run_id
+    formal_protocol = None
+    if args.formal_protocol is not None:
+        formal_protocol = FormalRunProtocol.from_yaml(args.formal_protocol)
+        provenance.update(formal_protocol.provenance_fields(args.formal_protocol))
+        formal_errors = validate_formal_provenance(provenance, formal_protocol)
+        if formal_errors:
+            raise SystemExit("\n".join(formal_errors))
     run_dir = args.output_root / run_id
     write_evidence_run(
         run_dir,
@@ -110,9 +133,23 @@ def main() -> None:
             run_id=run_id,
             ambiguity_margin_s=args.ambiguity_margin,
         ),
+        acceptance_policy=(
+            formal_protocol.acceptance_policy if formal_protocol is not None else None
+        ),
     )
     export_thesis_results(run_dir)
+    if formal_protocol is not None:
+        verification_errors = verify_run(
+            run_dir,
+            require_clean=True,
+            require_final=formal_protocol.dataset_split in {"test", "external_test"},
+            expected_policy=formal_protocol.acceptance_policy,
+        )
+        finalize_evidence_run(run_dir, verification_errors=verification_errors)
+        if verification_errors:
+            raise SystemExit("\n".join(verification_errors))
     print(run_dir)
+    return run_dir
 
 
 if __name__ == "__main__":

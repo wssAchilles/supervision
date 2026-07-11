@@ -216,6 +216,7 @@ def repository_provenance(
         "dataset_file_hashes": {
             str(path): sha256_file(path) for path in dataset_paths if path.exists()
         },
+        "model_name": model_path.name if model_path is not None else None,
         "model_weights_hash": (
             sha256_file(model_path) if model_path is not None and model_path.exists() else None
         ),

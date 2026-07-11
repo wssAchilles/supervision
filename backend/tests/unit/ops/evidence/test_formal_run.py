@@ -562,6 +562,10 @@ def test_formal_gate_rejects_before_reading_inputs_or_matching(
     [
         ("dirty", "formal run requires git_dirty=false"),
         ("unauthorized", "formal test split is not authorized"),
+        (
+            "configuration",
+            "formal configuration_hash differs from frozen protocol",
+        ),
     ],
 )
 def test_formal_preflight_rejects_before_manifest_or_asset_hashing(
@@ -609,6 +613,8 @@ def test_formal_preflight_rejects_before_manifest_or_asset_hashing(
             ),
             encoding="utf-8",
         )
+    if gate_case == "configuration":
+        argv.extend(["--max-time-diff", "0.6"])
     calls: Counter[str] = Counter()
 
     def counted(name: str, result: object):

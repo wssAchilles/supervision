@@ -190,6 +190,8 @@ def validate_formal_provenance(
 def validate_formal_preflight(
     repository_state: Mapping[str, object],
     protocol: FormalRunProtocol,
+    *,
+    configuration_hash: str,
 ) -> list[str]:
     errors: list[str] = []
     if repository_state.get("git_dirty") is not False:
@@ -202,6 +204,8 @@ def validate_formal_preflight(
         errors.append("formal test split requires association_hash")
     if protocol.dataset_split == "test" and protocol.statistical_protocol_hash is None:
         errors.append("formal test split requires statistical_protocol_hash")
+    if configuration_hash != protocol.configuration_hash:
+        errors.append("formal configuration_hash differs from frozen protocol")
     return errors
 
 

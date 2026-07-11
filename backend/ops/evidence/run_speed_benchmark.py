@@ -16,6 +16,7 @@ from domain.speed.evidence import (
 )
 
 from ops.evidence.core import (
+    canonical_hash,
     export_thesis_results,
     load_observation_cache,
     load_prediction_events_csv,
@@ -85,17 +86,7 @@ def _run(argv: Sequence[str] | None = None) -> Path:
 
     repo_root = Path(__file__).resolve().parents[3]
     profile = SpeedExperimentProfile.named(args.profile)
-    config = {
-        "profile": profile.name,
-        "max_time_diff_s": args.max_time_diff,
-        "ambiguity_margin_s": args.ambiguity_margin,
-        "input_mode": "observation_cache" if args.observation_cache else "predictions",
-        "clip": args.clip,
-        "camera_id": args.camera_id,
-        "line_id": args.line_id,
-        "measurement_line": args.measurement_line,
-        "random_seed": args.seed,
-    }
+    config = _configuration_payload(args, profile)
     repository_state = None
     if formal_protocol is not None:
         repository_state = repository_provenance(
@@ -103,7 +94,11 @@ def _run(argv: Sequence[str] | None = None) -> Path:
             config=config,
             include_asset_hashes=False,
         )
-        preflight_errors = validate_formal_preflight(repository_state, formal_protocol)
+        preflight_errors = validate_formal_preflight(
+            repository_state,
+            formal_protocol,
+            configuration_hash=canonical_hash(config),
+        )
         if preflight_errors:
             raise SystemExit("\n".join(preflight_errors))
         formal_protocol = replace(
@@ -212,6 +207,23 @@ def _run(argv: Sequence[str] | None = None) -> Path:
 
 def _load_observation_cache_hash(path: Path) -> str:
     return json.loads(path.read_text(encoding="utf-8"))["observation_cache_hash"]
+
+
+def _configuration_payload(
+    args: argparse.Namespace,
+    profile: SpeedExperimentProfile,
+) -> dict[str, object]:
+    return {
+        "profile": profile.name,
+        "max_time_diff_s": args.max_time_diff,
+        "ambiguity_margin_s": args.ambiguity_margin,
+        "input_mode": "observation_cache" if args.observation_cache else "predictions",
+        "clip": args.clip,
+        "camera_id": args.camera_id,
+        "line_id": args.line_id,
+        "measurement_line": args.measurement_line,
+        "random_seed": args.seed,
+    }
 
 
 if __name__ == "__main__":

@@ -1,0 +1,214 @@
+schema_version: 1
+datasets:
+  utfpr:
+    root_folder_id: 1HPCruFrPWiiVRfatXH8Am8NIatKRBykg
+    source_url: https://drive.google.com/drive/folders/1HPCruFrPWiiVRfatXH8Am8NIatKRBykg
+    license_status: upstream_terms_unverified
+    assets:
+      Set01_video01.h264:
+        file_id: 16sLhenUt_pGAk3xM-wfahEPhuQ6Wl2Lp
+        remote_name: Set01_video01.h264（副本）
+        local_path: utfpr/Set01/Set01_video01.h264
+        size_bytes: 547659776
+        drive_md5: dfd4c04991b5d1907e9d172bcbcefb78
+        role: main_benchmark_video
+        split: dev
+      Set01_video01.xml:
+        file_id: 1LxaX8B2GDSTxPpX6lIBMX__f9bCvis8q
+        remote_name: Set01_video01.xml（副本）
+        local_path: utfpr/Set01/Set01_video01.xml
+        size_bytes: 25215
+        drive_md5: 936f314964a936c65be1690e682d3bdc
+        role: official_radar_annotation
+        split: dev
+      Set02_video01.h264:
+        file_id: 1VLA-zGKn7RNltJlBCtCMUBJkq5Hy6iaW
+        remote_name: Set02_video01.h264（副本）
+        local_path: utfpr/Set02/Set02_video01.h264
+        size_bytes: 953948160
+        drive_md5: d9f1351a5de33b9ed864aa30f8632f67
+        role: main_benchmark_video
+        split: test
+      Set02_video01.xml:
+        file_id: 19h9-A2VXJ0umjpvUoflsR_ilo_shIRoy
+        remote_name: Set02_video01.xml（副本）
+        local_path: utfpr/Set02/Set02_video01.xml
+        size_bytes: 46648
+        drive_md5: 054caa13af8aa92f9eb07341f1c15306
+        role: official_radar_annotation
+        split: test
+      Set03_video01.h264:
+        file_id: 1z1X6Fpu1GRsGO9gT2hMWoO3NIIV0iPaP
+        remote_name: Set03_video01.h264（副本）
+        local_path: utfpr/Set03/Set03_video01.h264
+        size_bytes: 1923923968
+        drive_md5: 99bcb9b77eac3da53fa39d46dd350df9
+        role: main_benchmark_video
+        split: validation
+      Set03_video01.xml:
+        file_id: 1Hkpqd3VMSwnajEqt--KFIZDuYjdgNBSS
+        remote_name: Set03_video01.xml（副本）
+        local_path: utfpr/Set03/Set03_video01.xml
+        size_bytes: 97473
+        drive_md5: f88fedf32b6b43b38001890e67ffac29
+        role: official_radar_annotation
+        split: validation
+      Set04_video01.h264:
+        file_id: 1_uMleL5CzJjSi8AxfUNit5XaYZQMGB6G
+        remote_name: Set04_video01.h264（副本）
+        local_path: utfpr/Set04/Set04_video01.h264
+        size_bytes: 1563146240
+        drive_md5: 651b4de6807c5dee042abaae1142a926
+        role: main_benchmark_video
+        split: test
+      Set04_video01.xml:
+        file_id: 1BoBrY1YqzPxjU_GDia5VjiRAvoJu8xDh
+        remote_name: Set04_video01.xml（副本）
+        local_path: utfpr/Set04/Set04_video01.xml
+        size_bytes: 73890
+        drive_md5: eaaf79f0e49f3c5e8830a5ff7852b41e
+        role: official_radar_annotation
+        split: test
+      Set05_video01.h264:
+        file_id: 1A7tl4BpDA35dXPYamEX-wxXCYDpCAE3-
+        remote_name: Set05_video01.h264（副本）
+        local_path: utfpr/Set05/Set05_video01.h264
+        size_bytes: 2568030827
+        drive_md5: dc68f2cd1905ef1ea4ea49a55d001344
+        role: main_benchmark_video
+        split: test
+      Set05_video01.xml:
+        file_id: 1t8fiEiwA0pLayGSYrmjwCoo7SSsjHaAc
+        remote_name: Set05_video01.xml（副本）
+        local_path: utfpr/Set05/Set05_video01.xml
+        size_bytes: 184566
+        drive_md5: 76ca3c429f0a1f06c13d0bddac048969
+        role: official_radar_annotation
+        split: test
+  tumtraf:
+    root_folder_id: 1tUGV7SerUYJ-KKW5r0InVOC7vMNfGh-P
+    source_url: https://drive.google.com/drive/folders/1tUGV7SerUYJ-KKW5r0InVOC7vMNfGh-P
+    license_status: upstream_terms_unverified
+    assets:
+      a9_dataset_r00_s00.zip:
+        file_id: 1Pl6u34AxOOxrrz9jhSvmjAVWKE-7DJjt
+        remote_name: a9_dataset_r00_s00.zip
+        local_path: tumtraf/R0/R0_S0/a9_dataset_r00_s00.zip
+        size_bytes: 1497134681
+        drive_md5: 6462833baf71559cb99b760ae097f3b3
+        role: descriptive_audit
+        split: audit
+        max_uncompressed_bytes: 5988538724
+      a9_dataset_r00_s01.zip:
+        file_id: 1P6ESUnKiZub-WGxyUJ14kTDweHgK6M1-
+        remote_name: a9_dataset_r00_s01.zip
+        local_path: tumtraf/R0/R0_S1/a9_dataset_r00_s01.zip
+        size_bytes: 115656146
+        drive_md5: e553e5319c130666cb9c464e7bdc0595
+        role: descriptive_audit
+        split: audit
+        max_uncompressed_bytes: 462624584
+      a9_dataset_r00_s02.zip:
+        file_id: 1p7iK9_0ZKH-7a7ciJCT6Hy7k_fsgBWy7
+        remote_name: a9_dataset_r00_s02.zip
+        local_path: tumtraf/R0/R0_S2/a9_dataset_r00_s02.zip
+        size_bytes: 12357477
+        drive_md5: c2f6fbc35195cbc51d5fef3f3ec53478
+        role: descriptive_audit
+        split: audit
+        max_uncompressed_bytes: 49429908
+      a9_dataset_r00_s03.zip:
+        file_id: 1L-qekaTmHsy8an1A1BXPnzg-9KonJwhn
+        remote_name: a9_dataset_r00_s03.zip
+        local_path: tumtraf/R0/R0_S3/a9_dataset_r00_s03.zip
+        size_bytes: 251028345
+        drive_md5: 7e964c84fd7b4061bcda3ca55a7e27c7
+        role: descriptive_audit
+        split: audit
+        max_uncompressed_bytes: 1004113380
+      a9_dataset_r00_s04.zip:
+        file_id: 1Ox3Eu_70uwFoDdO5TlPFwAdlQVXQHOnO
+        remote_name: a9_dataset_r00_s04.zip
+        local_path: tumtraf/R0/R0_S4/a9_dataset_r00_s04.zip
+        size_bytes: 858894105
+        drive_md5: 88b7e65d2eaff49c1ac794f530f06c9e
+        role: descriptive_audit
+        split: audit
+        max_uncompressed_bytes: 3435576420
+      a9_dataset_r01_s01.zip:
+        file_id: 1cVlxv05Jqv-RzYYfGvFxJVtuTHwsftlE
+        remote_name: a9_dataset_r01_s01.zip
+        local_path: tumtraf/R1/R1_S1/a9_dataset_r01_s01.zip
+        size_bytes: 4734627263
+        drive_md5: 94fbcf827606b03c723d8c478aa0b07e
+        role: descriptive_audit
+        split: audit
+        max_uncompressed_bytes: 18938509052
+      a9_dataset_r01_s02.zip:
+        file_id: 1Bvy85gHwCjfiHKyYq5lQ9SU-teTy126T
+        remote_name: a9_dataset_r01_s02.zip
+        local_path: tumtraf/R1/R1_S2/a9_dataset_r01_s02.zip
+        size_bytes: 5307234211
+        drive_md5: bf6c49eef3caafe9d51a5863bb68a39e
+        role: descriptive_audit
+        split: audit
+        max_uncompressed_bytes: 21228936844
+      a9_dataset_r02_s01.zip:
+        file_id: 1mFAoJ9aSba3c9Q2w_WhGwhB5qPb3YP8Y
+        remote_name: a9_dataset_r02_s01.zip
+        local_path: tumtraf/R2/R2_S1/a9_dataset_r02_s01.zip
+        size_bytes: 841710200
+        drive_md5: ecf5821be5baf8845223c128803ceb0e
+        role: lidar_annotation_derived_reference
+        split: external_validation
+        max_uncompressed_bytes: 3366840800
+      a9_dataset_r02_s02.zip:
+        file_id: 1VOUg1luU-qlqCoN1r9jWTglz-7hUat7z
+        remote_name: a9_dataset_r02_s02.zip
+        local_path: tumtraf/R2/R2_S2/a9_dataset_r02_s02.zip
+        size_bytes: 838183613
+        drive_md5: 6eced68781b327884071b16c80f2b62f
+        role: lidar_annotation_derived_reference
+        split: external_validation
+        max_uncompressed_bytes: 3352734452
+      a9_dataset_r02_s03.zip:
+        file_id: 1kFVR6WW6h5qCWm7Z5xYSn9Z7T_4a7dIj
+        remote_name: a9_dataset_r02_s03.zip
+        local_path: tumtraf/R2/R2_S3/a9_dataset_r02_s03.zip
+        size_bytes: 2141375687
+        drive_md5: d54ecd8bd3c9ed086f1c8af7d1edefc4
+        role: lidar_annotation_derived_reference
+        split: external_validation
+        max_uncompressed_bytes: 8565502748
+      a9_dataset_r02_s04.zip:
+        file_id: 1A0FCd-mQE5rd7m7d3MSus4cpgcC6yjAJ
+        remote_name: a9_dataset_r02_s04.zip
+        local_path: tumtraf/R2/R2_S4/a9_dataset_r02_s04.zip
+        size_bytes: 1057014137
+        drive_md5: 4c9e0528580e6cb06ac3e00b33f70024
+        role: lidar_annotation_derived_reference
+        split: external_validation
+        max_uncompressed_bytes: 4228056548
+  infra_3drc:
+    root_folder_id: 1tH3KHoomfHhoUH7dXBxUgMUXRBwThvTw
+    source_url: https://drive.google.com/drive/folders/1tH3KHoomfHhoUH7dXBxUgMUXRBwThvTw
+    license_status: upstream_terms_unverified
+    assets:
+      INFRA-3DRC-Dataset.zip:
+        file_id: 1lIbnX4bkH7CXg2h5XE33y5GDetDglSkM
+        remote_name: INFRA-3DRC-Dataset.zip
+        local_path: infra_3drc/INFRA-3DRC-Dataset.zip
+        size_bytes: 13659135768
+        drive_md5: 77c310f5b9e1b18ae678413cf9879304
+        sha256: f7984a64026e116d11597df5b060cff08eca0def9e40208aa4f5b81552904e88
+        role: projection_transform_sanity_audit
+        split: audit
+        max_uncompressed_bytes: 40977407304
+      INFRA-3DRC-Dataset.zip.sha256:
+        file_id: 1KvjGOkbXkSNTMnWObjLfdIjTkXHFYHs5
+        remote_name: INFRA-3DRC-Dataset.zip.sha256
+        local_path: infra_3drc/INFRA-3DRC-Dataset.zip.sha256
+        size_bytes: 89
+        drive_md5: edd8c96f4ce4180c6b4725682e2d50f0
+        role: integrity_metadata
+        split: audit

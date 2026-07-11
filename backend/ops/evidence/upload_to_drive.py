@@ -330,12 +330,14 @@ def _verify_download(
     path: Path,
     *,
     expected_size: int,
-    expected_sha256: str,
+    expected_sha256: str | None,
     expected_md5: str | None,
 ) -> bool:
     if not path.is_file() or path.stat().st_size != expected_size:
         return False
-    if sha256_file(path).lower() != expected_sha256.lower():
+    if expected_sha256 is not None and (
+        sha256_file(path).lower() != expected_sha256.lower()
+    ):
         return False
     return expected_md5 is None or _md5_file(path).lower() == expected_md5.lower()
 
@@ -345,13 +347,15 @@ def download(
     destination: Path,
     *,
     expected_size: int,
-    expected_sha256: str,
+    expected_sha256: str | None,
     expected_md5: str | None = None,
 ) -> Path:
     if not file_id:
         raise ValueError("Drive file ID is required")
     if expected_size < 0:
         raise ValueError("expected_size must be non-negative")
+    if not expected_sha256 and not expected_md5:
+        raise ValueError("at least one expected checksum is required")
     destination = destination.resolve()
     destination.parent.mkdir(parents=True, exist_ok=True)
     if destination.exists():

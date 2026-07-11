@@ -303,6 +303,40 @@ def test_download_resumes_valid_part_with_206(tmp_path: Path, monkeypatch) -> No
     assert requests[0].get_header("Range") == "bytes=3-"
 
 
+def test_download_can_verify_drive_md5_when_sha256_is_not_predeclared(
+    tmp_path: Path, monkeypatch
+) -> None:
+    destination = tmp_path / "asset.zip"
+    monkeypatch.setattr(upload_to_drive, "_token", lambda: "token")
+    monkeypatch.setattr(
+        upload_to_drive.urllib.request,
+        "urlopen",
+        lambda *_args, **_kwargs: _Response(200, {}, b"data"),
+    )
+
+    result = upload_to_drive.download(
+        "drive-file-id",
+        destination,
+        expected_size=4,
+        expected_sha256=None,
+        expected_md5=hashlib.md5(b"data", usedforsecurity=False).hexdigest(),
+    )
+
+    assert result == destination
+    assert destination.read_bytes() == b"data"
+
+
+def test_download_requires_at_least_one_expected_checksum(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="checksum"):
+        upload_to_drive.download(
+            "drive-file-id",
+            tmp_path / "asset.zip",
+            expected_size=4,
+            expected_sha256=None,
+            expected_md5=None,
+        )
+
+
 def test_download_rewrites_part_when_server_ignores_range(
     tmp_path: Path, monkeypatch
 ) -> None:

@@ -9,6 +9,7 @@ import pytest
 from domain.calibration.models import CalibrationPoint
 from domain.calibration.service import CalibrationService
 from domain.detection.models import Detection, Detections
+from domain.speed.ground_contact import GroundContactPoint
 from domain.speed.models import SpeedRecord
 from domain.tracking.models import Track
 from domain.zones.models import ZoneConfig, ZoneStats
@@ -276,6 +277,226 @@ def test_evidence_observations_are_pre_speed_defensive_and_reset_per_run() -> No
 
     processor.process_frames(frames[:1])
     assert len(processor.evidence_observations()) == 1
+
+
+def test_evidence_observations_keep_raw_tracker_when_metric_calibration_is_rejected() -> None:
+    calibration = CalibrationService().compute_homography(
+        [
+            CalibrationPoint(0, 0, 0, 0),
+            CalibrationPoint(100, 0, 10, 0),
+            CalibrationPoint(100, 100, 10, 10),
+            CalibrationPoint(0, 100, 0, 10),
+        ]
+    )
+    processor = SupervisionVideoProcessor(
+        detector=FakeDetector(),
+        adapter=FakeAdapter(),
+        calibration=replace(calibration, calibration_quality="unstable"),
+        zone=ZoneConfig("main_gate", [0, 5], [100, 5]),
+        fps=24.0,
+        calibration_context={
+            "calibration_source": "video_manual_preset",
+            "calibration_trusted": False,
+        },
+    )
+
+    processor.process_frames(
+        [VideoFrame(np.zeros((8, 8, 3), dtype=np.uint8), frame_index=1, timestamp_sec=0.0)]
+    )
+
+    assert processor.metric_speed_admitted is False
+    observations = processor.evidence_observations()
+    assert len(observations) == 1
+    assert observations[0] == {
+        "frame_index": 1,
+        "timestamp_s": 0.0,
+        "tracker_id": 1,
+        "class_id": 2,
+        "class_name": "car",
+        "bbox": [13.0, 0.0, 33.0, 10.0],
+        "detection_confidence": 0.9,
+        "ground_contact_point": [23.0, 9.6],
+        "world_point": pytest.approx([2.3, 0.96]),
+        "calibration_quality": 0.0,
+    }
+
+
+def test_evidence_observations_exclude_flow_gap_predictions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calibration = CalibrationService().compute_homography(
+        [
+            CalibrationPoint(0, 0, 0, 0),
+            CalibrationPoint(100, 0, 10, 0),
+            CalibrationPoint(100, 100, 10, 10),
+            CalibrationPoint(0, 100, 0, 10),
+        ]
+    )
+    processor = SupervisionVideoProcessor(
+        detector=SequenceDetector(
+            {1: [Detection([10.0, 0.0, 30.0, 10.0], 0.9, 2, "car")]}
+        ),
+        adapter=ZeroCountAdapter(),
+        calibration=calibration,
+        zone=ZoneConfig("main_gate", [0, 5], [100, 5]),
+        fps=24.0,
+        calibration_context={
+            "calibration_source": "video_manual_preset",
+            "calibration_trusted": True,
+        },
+        trajectory_reconstruction_enabled=False,
+    )
+    flow_calls = 0
+
+    def refine_contact_point(**_: object) -> GroundContactPoint:
+        nonlocal flow_calls
+        flow_calls += 1
+        return GroundContactPoint(
+            pixel=(24.0, 9.6),
+            raw_pixel=(24.0, 9.6),
+            confidence=0.8,
+            source="flow_refined_ground_contact",
+            measurement_source="flow_refined_ground_contact",
+        )
+
+    monkeypatch.setattr(
+        processor.optical_flow_estimator,
+        "refine_contact_point",
+        refine_contact_point,
+    )
+
+    processor.process_frames(
+        [
+            VideoFrame(np.zeros((8, 8, 3), dtype=np.uint8), frame_index=1, timestamp_sec=0.0),
+            VideoFrame(np.zeros((8, 8, 3), dtype=np.uint8), frame_index=2, timestamp_sec=1 / 24),
+        ]
+    )
+
+    assert flow_calls >= 1
+    assert [
+        (row["frame_index"], row["tracker_id"])
+        for row in processor.evidence_observations()
+    ] == [(1, 1)]
+
+
+def test_evidence_observations_fail_when_raw_geometry_cannot_be_projected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calibration = CalibrationService().compute_homography(
+        [
+            CalibrationPoint(0, 0, 0, 0),
+            CalibrationPoint(100, 0, 10, 0),
+            CalibrationPoint(100, 100, 10, 10),
+            CalibrationPoint(0, 100, 0, 10),
+        ]
+    )
+    processor = SupervisionVideoProcessor(
+        detector=FakeDetector(),
+        adapter=FakeAdapter(),
+        calibration=calibration,
+        zone=ZoneConfig("main_gate", [0, 5], [100, 5]),
+        fps=24.0,
+        calibration_context={
+            "calibration_source": "video_manual_preset",
+            "calibration_trusted": True,
+        },
+    )
+    processor.plane_transformers = {}
+    monkeypatch.setattr(
+        processor.view_transformer,
+        "transform_point",
+        lambda *_: (float("inf"), 0.0),
+    )
+
+    with pytest.raises(ValueError, match="cannot project evidence observation"):
+        processor.process_frames(
+            [
+                VideoFrame(
+                    np.zeros((8, 8, 3), dtype=np.uint8),
+                    frame_index=1,
+                    timestamp_sec=0.0,
+                )
+            ]
+        )
+
+
+def test_evidence_observations_fail_when_coordinate_contract_rejects_geometry() -> None:
+    calibration = CalibrationService().compute_homography(
+        [
+            CalibrationPoint(0, 0, 0, 0),
+            CalibrationPoint(100, 0, 10, 0),
+            CalibrationPoint(100, 100, 10, 10),
+            CalibrationPoint(0, 100, 0, 10),
+        ]
+    )
+    processor = SupervisionVideoProcessor(
+        detector=FakeDetector(),
+        adapter=FakeAdapter(),
+        calibration=calibration,
+        zone=ZoneConfig("main_gate", [0, 5], [100, 5]),
+        fps=24.0,
+        calibration_context={
+            "calibration_source": "video_manual_preset",
+            "calibration_trusted": True,
+            "image_coordinate_space": "raw_distorted_pixel",
+            "homography_coordinate_space": "undistorted_pixel",
+            "control_point_coordinate_space": "undistorted_pixel",
+        },
+    )
+    assert processor.coordinate_contract.gate_reason == "distortion_model_missing"
+
+    with pytest.raises(ValueError, match="cannot project evidence observation"):
+        processor.process_frames(
+            [
+                VideoFrame(
+                    np.zeros((8, 8, 3), dtype=np.uint8),
+                    frame_index=1,
+                    timestamp_sec=0.0,
+                )
+            ]
+        )
+
+
+def test_evidence_observations_fall_back_to_base_transformer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calibration = CalibrationService().compute_homography(
+        [
+            CalibrationPoint(0, 0, 0, 0),
+            CalibrationPoint(100, 0, 10, 0),
+            CalibrationPoint(100, 100, 10, 10),
+            CalibrationPoint(0, 100, 0, 10),
+        ]
+    )
+    processor = SupervisionVideoProcessor(
+        detector=FakeDetector(),
+        adapter=FakeAdapter(),
+        calibration=calibration,
+        zone=ZoneConfig("main_gate", [0, 5], [100, 5]),
+        fps=24.0,
+        calibration_context={
+            "calibration_source": "video_manual_preset",
+            "calibration_trusted": True,
+        },
+    )
+    plane = processor.metric_plane_set.select((23.0, 9.6)).plane
+    assert plane is not None
+
+    def fail_projection(*_: object) -> tuple[float, float]:
+        raise ValueError("plane projection failed")
+
+    monkeypatch.setattr(
+        processor.plane_transformers[plane.plane_id],
+        "transform_point",
+        fail_projection,
+    )
+    monkeypatch.setattr(processor, "_update_track_speeds", lambda *_: {})
+
+    processor.process_frames(
+        [VideoFrame(np.zeros((8, 8, 3), dtype=np.uint8), frame_index=1, timestamp_sec=0.0)]
+    )
+
+    assert processor.evidence_observations()[0]["world_point"] == pytest.approx([2.3, 0.96])
 
 
 @pytest.mark.parametrize(

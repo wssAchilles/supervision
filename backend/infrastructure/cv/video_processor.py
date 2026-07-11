@@ -244,6 +244,7 @@ class SupervisionVideoProcessor:
         self.trajectory_reconstruction_enabled = trajectory_reconstruction_enabled
         self.trajectory_reconstructor = TrajectoryReconstructor(self.motion_router)
         self.ground_contact_corrector = GroundContactCorrector()
+        self._evidence_ground_contact_corrector = GroundContactCorrector()
         self.contact_point_fusion = ContactPointFusion()
         self.contact_episode_buffer = ContactEpisodeBuffer()
         self.pedestrian_contact_state = PedestrianContactStateEstimator()
@@ -350,6 +351,7 @@ class SupervisionVideoProcessor:
         latest_report: dict[str, Any] | None = None
         self.frame_reports = []
         self._evidence_observations = []
+        self._evidence_ground_contact_corrector = GroundContactCorrector()
         render_frames: list[object] = []
         try:
             for frame in frames:
@@ -366,6 +368,11 @@ class SupervisionVideoProcessor:
                 )
                 self._tracking_diagnostics = self._adapter_tracking_diagnostics()
                 tracks = list(adapter_result.tracks)
+                self._capture_evidence_observations(
+                    tracks,
+                    frame.frame_index,
+                    frame.timestamp_sec,
+                )
                 zone_stats = self.zone_service.trigger(tracks)
                 tracks.extend(
                     self._flow_gap_predictions(
@@ -377,7 +384,6 @@ class SupervisionVideoProcessor:
                 self._update_pixel_histories(tracks)
                 contact_points = self._update_track_speeds(
                     tracks,
-                    frame.frame_index,
                     frame.timestamp_sec,
                     frame.image,
                 )
@@ -1138,7 +1144,6 @@ class SupervisionVideoProcessor:
     def _update_track_speeds(
         self,
         tracks: list[Track],
-        frame_index: int,
         timestamp_sec: float,
         frame_image: object,
     ) -> dict[int, GroundContactPoint]:
@@ -1318,13 +1323,6 @@ class SupervisionVideoProcessor:
             bev_risk = bev_map.assess(contact_point.pixel)
             self._bev_checked_count += 1
             world_position = active_transformer.transform_point(*contact_point.pixel)
-            self._record_evidence_observation(
-                frame_index,
-                timestamp_sec,
-                track,
-                contact_point,
-                world_position,
-            )
             semantic_observation = self._semantic_observation_fields(
                 track,
                 contact_point,
@@ -2040,6 +2038,68 @@ class SupervisionVideoProcessor:
             if tracker_id not in active_ids:
                 self._latest_contact_points.pop(tracker_id, None)
         return contact_points
+
+    def _capture_evidence_observations(
+        self,
+        tracks: list[Track],
+        frame_index: int,
+        timestamp_sec: float,
+    ) -> None:
+        for track in tracks:
+            contact_point, world_position = self._evidence_geometry(
+                track,
+                frame_index,
+                timestamp_sec,
+            )
+            self._record_evidence_observation(
+                frame_index,
+                timestamp_sec,
+                track,
+                contact_point,
+                world_position,
+            )
+
+    def _evidence_geometry(
+        self,
+        track: Track,
+        frame_index: int,
+        timestamp_sec: float,
+    ) -> tuple[GroundContactPoint, tuple[float, float]]:
+        contact_point = self._evidence_ground_contact_corrector.correct(
+            tracker_id=track.tracker_id,
+            class_id=track.class_id,
+            xyxy=track.xyxy,
+            timestamp_sec=timestamp_sec,
+        )
+        contact_point = self._rectified_contact_point(contact_point)
+        if contact_point.measurement_policy == "reject":
+            raise ValueError(
+                "cannot project evidence observation: "
+                f"frame_index={frame_index}, tracker_id={track.tracker_id}"
+            )
+        if not all(math.isfinite(value) for value in contact_point.pixel):
+            raise ValueError(
+                "cannot project evidence observation: "
+                f"frame_index={frame_index}, tracker_id={track.tracker_id}"
+            )
+
+        transformers = [self.view_transformer]
+        selected_plane = self.metric_plane_set.select(contact_point.pixel).plane
+        if selected_plane is not None:
+            plane_transformer = self.plane_transformers.get(selected_plane.plane_id)
+            if plane_transformer is not None and plane_transformer is not self.view_transformer:
+                transformers.insert(0, plane_transformer)
+        for transformer in transformers:
+            try:
+                world_position = transformer.transform_point(*contact_point.pixel)
+            except (ArithmeticError, IndexError, ValueError):
+                continue
+            if all(math.isfinite(value) for value in world_position):
+                return contact_point, world_position
+        raise ValueError(
+            "cannot project evidence observation: "
+            f"frame_index={frame_index}, tracker_id={track.tracker_id}"
+        )
 
     def _record_evidence_observation(
         self,

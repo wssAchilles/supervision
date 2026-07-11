@@ -363,6 +363,125 @@ def test_download_rejects_part_symlink_without_touching_target(
     assert not destination.exists()
 
 
+def test_download_does_not_return_path_swapped_during_final_md5_check(
+    tmp_path: Path, monkeypatch
+) -> None:
+    destination = tmp_path / "asset.zip"
+    external = tmp_path / "outside.bin"
+    external.write_bytes(b"evil")
+    expected_md5 = hashlib.md5(b"good", usedforsecurity=False).hexdigest()
+    real_md5_file = upload_to_drive._md5_file
+    md5_calls = 0
+    monkeypatch.setattr(upload_to_drive, "_token", lambda: "token")
+    monkeypatch.setattr(
+        upload_to_drive.urllib.request,
+        "urlopen",
+        lambda *_args, **_kwargs: _Response(200, {}, b"good"),
+    )
+
+    def racing_md5(path: Path) -> str:
+        nonlocal md5_calls
+        md5_calls += 1
+        digest = real_md5_file(path)
+        if md5_calls == 2:
+            path.unlink()
+            path.symlink_to(external)
+        return digest
+
+    monkeypatch.setattr(upload_to_drive, "_md5_file", racing_md5)
+
+    upload_to_drive.download(
+        "drive-file-id",
+        destination,
+        expected_size=4,
+        expected_sha256=None,
+        expected_md5=expected_md5,
+    )
+
+    assert not destination.is_symlink()
+    assert destination.read_bytes() == b"good"
+
+
+def test_download_416_promotion_does_not_return_swapped_part(
+    tmp_path: Path, monkeypatch
+) -> None:
+    destination = tmp_path / "asset.zip"
+    part = destination.with_name(f"{destination.name}.part")
+    part.write_bytes(b"good")
+    external = tmp_path / "outside.bin"
+    external.write_bytes(b"evil")
+    expected_md5 = hashlib.md5(b"good", usedforsecurity=False).hexdigest()
+    real_md5_file = upload_to_drive._md5_file
+    monkeypatch.setattr(upload_to_drive, "_token", lambda: "token")
+    monkeypatch.setattr(
+        upload_to_drive.urllib.request,
+        "urlopen",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            urllib.error.HTTPError(
+                "https://example.test",
+                416,
+                "range not satisfiable",
+                {},
+                io.BytesIO(b""),
+            )
+        ),
+    )
+
+    def racing_md5(path: Path) -> str:
+        digest = real_md5_file(path)
+        path.unlink()
+        path.symlink_to(external)
+        return digest
+
+    monkeypatch.setattr(upload_to_drive, "_md5_file", racing_md5)
+
+    upload_to_drive.download(
+        "drive-file-id",
+        destination,
+        expected_size=4,
+        expected_sha256=None,
+        expected_md5=expected_md5,
+    )
+
+    assert not destination.is_symlink()
+    assert destination.read_bytes() == b"good"
+
+
+def test_promotion_rejects_path_swapped_after_descriptor_verification(
+    tmp_path: Path, monkeypatch
+) -> None:
+    part = tmp_path / "asset.zip.part"
+    part.write_bytes(b"good")
+    destination = tmp_path / "asset.zip"
+    external = tmp_path / "outside.bin"
+    external.write_bytes(b"evil")
+    real_verify = upload_to_drive._verify_download_descriptor
+
+    def racing_verify(descriptor: int, **kwargs):
+        verified = real_verify(descriptor, **kwargs)
+        part.unlink()
+        part.symlink_to(external)
+        return verified
+
+    monkeypatch.setattr(
+        upload_to_drive,
+        "_verify_download_descriptor",
+        racing_verify,
+    )
+
+    with pytest.raises(RuntimeError, match="changed during verification"):
+        upload_to_drive._promote_verified_download(
+            part,
+            destination,
+            expected_size=4,
+            expected_sha256=None,
+            expected_md5=hashlib.md5(b"good", usedforsecurity=False).hexdigest(),
+        )
+
+    assert external.read_bytes() == b"evil"
+    assert not destination.exists()
+
+
 def test_download_rewrites_part_when_server_ignores_range(
     tmp_path: Path, monkeypatch
 ) -> None:

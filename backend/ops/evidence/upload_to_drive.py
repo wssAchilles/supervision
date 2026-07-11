@@ -336,21 +336,19 @@ def _verify_download(
     expected_md5: str | None,
 ) -> bool:
     try:
-        path_stat = path.lstat()
-    except FileNotFoundError:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
         return False
-    if (
-        stat.S_ISLNK(path_stat.st_mode)
-        or not stat.S_ISREG(path_stat.st_mode)
-        or path_stat.st_nlink != 1
-        or path_stat.st_size != expected_size
-    ):
-        return False
-    if expected_sha256 is not None and (
-        sha256_file(path).lower() != expected_sha256.lower()
-    ):
-        return False
-    return expected_md5 is None or _md5_file(path).lower() == expected_md5.lower()
+    try:
+        verified_stat = _verify_download_descriptor(
+            descriptor,
+            expected_size=expected_size,
+            expected_sha256=expected_sha256,
+            expected_md5=expected_md5,
+        )
+        return verified_stat is not None and _path_matches_stat(path, verified_stat)
+    finally:
+        os.close(descriptor)
 
 
 def download(
@@ -397,14 +395,17 @@ def download(
         except urllib.error.HTTPError as error:
             if error.code != 416:
                 raise RuntimeError(f"Drive download failed with HTTP {error.code}") from error
-            if offset == expected_size and _verify_download(
-                part,
-                expected_size=expected_size,
-                expected_sha256=expected_sha256,
-                expected_md5=expected_md5,
-            ):
-                part.replace(destination)
-                return destination
+            if offset == expected_size:
+                if _promote_verified_download(
+                    part,
+                    destination,
+                    expected_size=expected_size,
+                    expected_sha256=expected_sha256,
+                    expected_md5=expected_md5,
+                ):
+                    return destination
+                part.unlink(missing_ok=True)
+                continue
             if offset >= expected_size:
                 part.unlink(missing_ok=True)
                 continue
@@ -444,23 +445,112 @@ def download(
             if current < expected_size:
                 continue
 
-        if not _verify_download(
+        if not _promote_verified_download(
             part,
+            destination,
             expected_size=expected_size,
             expected_sha256=expected_sha256,
             expected_md5=expected_md5,
         ):
             part.unlink(missing_ok=True)
             raise RuntimeError("downloaded file failed checksum verification")
-        part.replace(destination)
-        if not _verify_download(
-            destination,
+        return destination
+
+
+def _verify_download_descriptor(
+    descriptor: int,
+    *,
+    expected_size: int,
+    expected_sha256: str | None,
+    expected_md5: str | None,
+) -> os.stat_result | None:
+    before = os.fstat(descriptor)
+    if (
+        not stat.S_ISREG(before.st_mode)
+        or before.st_nlink != 1
+        or before.st_size != expected_size
+    ):
+        return None
+    sha256 = hashlib.sha256() if expected_sha256 is not None else None
+    md5 = (
+        hashlib.md5(usedforsecurity=False) if expected_md5 is not None else None
+    )
+    os.lseek(descriptor, 0, os.SEEK_SET)
+    while chunk := os.read(descriptor, DOWNLOAD_CHUNK_SIZE):
+        if sha256 is not None:
+            sha256.update(chunk)
+        if md5 is not None:
+            md5.update(chunk)
+    after = os.fstat(descriptor)
+    if _verification_snapshot(before) != _verification_snapshot(after):
+        return None
+    if expected_sha256 is not None and sha256 is not None:
+        if sha256.hexdigest().lower() != expected_sha256.lower():
+            return None
+    if expected_md5 is not None and md5 is not None:
+        if md5.hexdigest().lower() != expected_md5.lower():
+            return None
+    return after
+
+
+def _promote_verified_download(
+    part: Path,
+    destination: Path,
+    *,
+    expected_size: int,
+    expected_sha256: str | None,
+    expected_md5: str | None,
+) -> bool:
+    try:
+        descriptor = os.open(part, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError as exc:
+        raise RuntimeError("could not safely open download part for promotion") from exc
+    try:
+        verified_stat = _verify_download_descriptor(
+            descriptor,
             expected_size=expected_size,
             expected_sha256=expected_sha256,
             expected_md5=expected_md5,
-        ):
-            raise RuntimeError("promoted download failed checksum verification")
-        return destination
+        )
+        if verified_stat is None:
+            return False
+        if not _path_matches_stat(part, verified_stat):
+            raise RuntimeError("download part changed during verification")
+        part.replace(destination)
+        final_stat = os.fstat(descriptor)
+        if _file_snapshot(final_stat) != _file_snapshot(verified_stat):
+            raise RuntimeError("download changed during promotion")
+        if not _path_matches_stat(destination, final_stat):
+            raise RuntimeError("promoted download path does not match verified file")
+        return True
+    finally:
+        os.close(descriptor)
+
+
+def _path_matches_stat(path: Path, expected: os.stat_result) -> bool:
+    try:
+        actual = path.lstat()
+    except FileNotFoundError:
+        return False
+    return _file_snapshot(actual) == _file_snapshot(expected)
+
+
+def _file_snapshot(path_stat: os.stat_result) -> tuple[int, ...]:
+    return (
+        path_stat.st_dev,
+        path_stat.st_ino,
+        path_stat.st_mode,
+        path_stat.st_nlink,
+        path_stat.st_size,
+        path_stat.st_mtime_ns,
+    )
+
+
+def _verification_snapshot(path_stat: os.stat_result) -> tuple[int, ...]:
+    return (
+        *_file_snapshot(path_stat),
+        path_stat.st_ctime_ns,
+    )
 
 
 def _download_part_stat(path: Path) -> os.stat_result | None:

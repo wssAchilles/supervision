@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import csv
 import json
 from dataclasses import replace
 from pathlib import Path
@@ -19,10 +20,12 @@ from domain.speed.evidence import (
 from ops.evidence.core import (
     EvidenceAcceptancePolicy,
     aggregate_ablation_runs,
+    canonical_hash,
     export_thesis_results,
     load_ground_truth_associations_csv,
     load_observation_cache,
     load_truth_events_csv,
+    sha256_file,
     verify_run,
     write_evidence_run,
     write_ground_truth_associations_csv,
@@ -312,6 +315,14 @@ def test_verify_run_detects_modified_output(tmp_path: Path) -> None:
     assert verify_run(run_dir) == ["hash mismatch: metrics.json"]
 
 
+def test_verify_run_reports_invalid_manifest_json(tmp_path: Path) -> None:
+    run_dir = tmp_path / "invalid-manifest"
+    run_dir.mkdir()
+    (run_dir / "manifest.json").write_text("{", encoding="utf-8")
+
+    assert verify_run(run_dir) == ["invalid manifest.json: unreadable JSON"]
+
+
 def test_final_run_policy_rejects_insufficient_camera_evidence(tmp_path: Path) -> None:
     truths, predictions = _events()
     matches = SpeedGroundTruthMatcher().match(truths, predictions, run_id="fixture-run")
@@ -354,7 +365,7 @@ def test_utfpr_acceptance_policy_verifies_real_group_counts(tmp_path: Path) -> N
         acceptance_policy=policy,
     )
 
-    assert verify_run(run_dir, require_final=True) == []
+    assert verify_run(run_dir, require_final=True, expected_policy=policy) == []
 
 
 def test_acceptance_policy_reports_missing_groups_and_frozen_denominator(
@@ -380,7 +391,7 @@ def test_acceptance_policy_reports_missing_groups_and_frozen_denominator(
         acceptance_policy=policy,
     )
 
-    errors = verify_run(run_dir, require_final=True)
+    errors = verify_run(run_dir, require_final=True, expected_policy=policy)
 
     assert "final run requires at least 4 matched events" in errors
     assert "final run requires eligible_group groups: Set05" in errors
@@ -403,9 +414,32 @@ def test_acceptance_policy_tampering_is_detected(tmp_path: Path) -> None:
     manifest_path = run_dir / "manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     manifest["acceptance_policy"]["minimum_matches"] = 0
+    manifest["acceptance_policy_hash"] = canonical_hash(manifest["acceptance_policy"])
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
 
-    assert "acceptance policy hash mismatch" in verify_run(run_dir, require_final=True)
+    assert "acceptance policy differs from expected policy" in verify_run(
+        run_dir,
+        require_final=True,
+        expected_policy=policy,
+    )
+
+
+def test_acceptance_policy_requires_an_external_anchor(tmp_path: Path) -> None:
+    policy = EvidenceAcceptancePolicy(policy_id="fixture_v1", minimum_matches=1)
+    run_dir = tmp_path / "unanchored-policy"
+    write_evidence_run(
+        run_dir,
+        truth_events=[_policy_truth("Set02", 0)],
+        matches=[_policy_match("Set02", 0)],
+        profile=SpeedExperimentProfile.default(),
+        provenance={"run_id": "unanchored-policy", "git_dirty": False},
+        acceptance_policy=policy,
+    )
+
+    assert "final run requires an externally anchored acceptance policy" in verify_run(
+        run_dir,
+        require_final=True,
+    )
 
 
 def test_acceptance_policy_rejects_proxy_source_from_truth_file(tmp_path: Path) -> None:
@@ -424,7 +458,23 @@ def test_acceptance_policy_rejects_proxy_source_from_truth_file(tmp_path: Path) 
     assert "final run cannot use proxy ground truth" in verify_run(
         run_dir,
         require_final=True,
+        expected_policy=policy,
     )
+
+
+def test_acceptance_policy_does_not_reject_non_proxy_source_name(tmp_path: Path) -> None:
+    policy = EvidenceAcceptancePolicy(policy_id="fixture_v1", minimum_matches=1)
+    run_dir = tmp_path / "non-proxy-source"
+    write_evidence_run(
+        run_dir,
+        truth_events=[_policy_truth("Set02", 0, source="non_proxy_reference")],
+        matches=[_policy_match("Set02", 0)],
+        profile=SpeedExperimentProfile.default(),
+        provenance={"run_id": "non-proxy-source", "git_dirty": False},
+        acceptance_policy=policy,
+    )
+
+    assert verify_run(run_dir, require_final=True, expected_policy=policy) == []
 
 
 def test_acceptance_policy_rejects_forged_or_duplicate_truth_references(
@@ -434,20 +484,21 @@ def test_acceptance_policy_rejects_forged_or_duplicate_truth_references(
     valid_match = _policy_match("Set02", 0)
     forged_match = replace(valid_match, measurement_id="not-in-truth-file", tracker_id=2)
     run_dir = tmp_path / "forged-matches"
+    policy = EvidenceAcceptancePolicy(
+        policy_id="fixture_v1",
+        minimum_matches=1,
+        expected_eligible_truth_by_group={"Set02": 1},
+    )
     write_evidence_run(
         run_dir,
         truth_events=[truth],
         matches=[valid_match, valid_match, forged_match],
         profile=SpeedExperimentProfile.default(),
         provenance={"run_id": "forged-matches", "git_dirty": False},
-        acceptance_policy=EvidenceAcceptancePolicy(
-            policy_id="fixture_v1",
-            minimum_matches=1,
-            expected_eligible_truth_by_group={"Set02": 1},
-        ),
+        acceptance_policy=policy,
     )
 
-    errors = verify_run(run_dir, require_final=True)
+    errors = verify_run(run_dir, require_final=True, expected_policy=policy)
 
     assert "duplicate truth reference in match_results.csv: set02.mp4/utfpr_set02/Set02:0" in errors
     assert (
@@ -458,6 +509,11 @@ def test_acceptance_policy_rejects_forged_or_duplicate_truth_references(
 def test_acceptance_policy_rejects_match_group_that_differs_from_truth(
     tmp_path: Path,
 ) -> None:
+    policy = EvidenceAcceptancePolicy(
+        policy_id="fixture_v1",
+        minimum_matches=1,
+        expected_eligible_truth_by_group={"Set02": 1},
+    )
     run_dir = tmp_path / "forged-group"
     write_evidence_run(
         run_dir,
@@ -465,16 +521,90 @@ def test_acceptance_policy_rejects_match_group_that_differs_from_truth(
         matches=[replace(_policy_match("Set02", 0), eligible_group="Set05")],
         profile=SpeedExperimentProfile.default(),
         provenance={"run_id": "forged-group", "git_dirty": False},
-        acceptance_policy=EvidenceAcceptancePolicy(
-            policy_id="fixture_v1",
-            minimum_matches=1,
-            expected_eligible_truth_by_group={"Set02": 1},
-        ),
+        acceptance_policy=policy,
     )
 
     assert "match eligible_group differs from truth: set02.mp4/utfpr_set02/Set02:0" in verify_run(
-        run_dir, require_final=True
+        run_dir,
+        require_final=True,
+        expected_policy=policy,
     )
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"truth_crossing_time_s": 99.0}, "match truth_crossing_time_s differs from truth"),
+        ({"truth_frame_index": 99}, "match truth_frame_index differs from truth"),
+        ({"class_name": "truck"}, "match class_name differs from truth"),
+        ({"lane_id": "9"}, "match lane_id differs from truth"),
+    ],
+)
+def test_acceptance_policy_rejects_modified_truth_derived_fields(
+    tmp_path: Path,
+    change: dict[str, object],
+    message: str,
+) -> None:
+    policy = EvidenceAcceptancePolicy(policy_id="fixture_v1", minimum_matches=1)
+    run_dir = tmp_path / next(iter(change))
+    write_evidence_run(
+        run_dir,
+        truth_events=[_policy_truth("Set02", 0)],
+        matches=[replace(_policy_match("Set02", 0), **change)],
+        profile=SpeedExperimentProfile.default(),
+        provenance={"run_id": run_dir.name, "git_dirty": False},
+        acceptance_policy=policy,
+    )
+
+    assert any(
+        error.startswith(message)
+        for error in verify_run(
+            run_dir,
+            require_final=True,
+            expected_policy=policy,
+        )
+    )
+
+
+def test_verify_run_reports_malformed_metrics_and_csv_values(tmp_path: Path) -> None:
+    policy = EvidenceAcceptancePolicy(policy_id="fixture_v1", minimum_matches=1)
+    run_dir = tmp_path / "malformed-run"
+    write_evidence_run(
+        run_dir,
+        truth_events=[_policy_truth("Set02", 0)],
+        matches=[_policy_match("Set02", 0)],
+        profile=SpeedExperimentProfile.default(),
+        provenance={"run_id": "malformed-run", "git_dirty": False},
+        acceptance_policy=policy,
+    )
+    metrics_path = run_dir / "metrics.json"
+    metrics_path.write_text("{", encoding="utf-8")
+    manifest_path = run_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["output_file_hashes"]["metrics.json"] = sha256_file(metrics_path)
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    errors = verify_run(run_dir, require_final=True, expected_policy=policy)
+
+    assert any(error.startswith("invalid metrics.json:") for error in errors)
+
+    valid_metrics = {"matched_count": 1, "eligible_truth_count": 1}
+    metrics_path.write_text(json.dumps(valid_metrics), encoding="utf-8")
+    match_path = run_dir / "match_results.csv"
+    with match_path.open(newline="", encoding="utf-8") as handle:
+        rows = list(csv.DictReader(handle))
+    rows[0]["gt_speed_kmh"] = "not-a-number"
+    with match_path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+    manifest["output_file_hashes"]["metrics.json"] = sha256_file(metrics_path)
+    manifest["output_file_hashes"]["match_results.csv"] = sha256_file(match_path)
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    errors = verify_run(run_dir, require_final=True, expected_policy=policy)
+
+    assert any(error.startswith("invalid match_results.csv:") for error in errors)
 
 
 def test_observation_replay_produces_profile_speed_crossing() -> None:

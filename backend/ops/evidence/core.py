@@ -3,6 +3,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import math
 import platform
 import subprocess
 from collections.abc import Iterable, Mapping, Sequence
@@ -34,6 +35,17 @@ _OBSERVATION_FIELDS = {
     "ground_contact_point",
     "world_point",
     "calibration_quality",
+}
+
+_PROXY_GROUND_TRUTH_SOURCES = {
+    "llm_estimate",
+    "manual_estimate",
+    "manual_speed_estimate",
+    "proxy",
+    "proxy_ground_truth",
+    "proxy_only",
+    "visual_prior",
+    "visual_prior_proxy",
 }
 
 
@@ -76,6 +88,8 @@ class EvidenceAcceptancePolicy:
         required_groups: dict[str, tuple[str, ...]] = {}
         for dimension, values in sorted(self.required_group_values.items()):
             key = _policy_dimension(dimension)
+            if isinstance(values, (str, bytes)) or not isinstance(values, Sequence):
+                raise ValueError(f"required_group_values[{key}] must be a sequence")
             normalized = tuple(sorted({_policy_group_value(value) for value in values}))
             if not normalized:
                 raise ValueError(f"required_group_values[{key}] must not be empty")
@@ -388,11 +402,15 @@ def verify_run(
     *,
     require_clean: bool = False,
     require_final: bool = False,
+    expected_policy: EvidenceAcceptancePolicy | None = None,
 ) -> list[str]:
     manifest_path = run_dir / "manifest.json"
     if not manifest_path.exists():
         return ["missing manifest.json"]
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    try:
+        manifest = _read_json_object(manifest_path, "manifest.json")
+    except ValueError as exc:
+        return [str(exc)]
     errors: list[str] = []
     policy: EvidenceAcceptancePolicy | None = None
     policy_payload = manifest.get("acceptance_policy")
@@ -405,6 +423,17 @@ def verify_run(
             expected_policy_hash = manifest.get("acceptance_policy_hash")
             if expected_policy_hash != canonical_hash(policy.to_manifest()):
                 errors.append("acceptance policy hash mismatch")
+    if expected_policy is not None:
+        expected_payload = expected_policy.to_manifest()
+        if policy_payload is None:
+            errors.append("manifest has no acceptance_policy")
+        elif policy_payload != expected_payload:
+            errors.append("acceptance policy differs from expected policy")
+        if manifest.get("acceptance_policy_hash") != canonical_hash(expected_payload):
+            errors.append("acceptance policy hash differs from expected policy")
+        policy = expected_policy
+    elif require_final and policy_payload is not None:
+        errors.append("final run requires an externally anchored acceptance policy")
     elif require_final:
         policy = _legacy_final_acceptance_policy()
     requires_clean_worktree = require_clean or bool(
@@ -549,22 +578,57 @@ def _verify_acceptance_policy(
     if not truth_path.exists() or not matches_path.exists() or not metrics_path.exists():
         return ["final run requires truth_events.csv, match_results.csv and metrics.json"]
 
-    truth_rows = _read_csv(truth_path)
-    match_rows = _read_csv(matches_path)
-    validated_match_rows, reference_errors = _validated_truth_match_rows(
-        truth_rows,
-        match_rows,
-    )
+    try:
+        truth_rows = _read_verification_csv(
+            truth_path,
+            "truth_events.csv",
+            {
+                "clip",
+                "camera_id",
+                "measurement_id",
+                "measurement_line",
+                "timestamp_s",
+                "frame_index",
+                "lane_id",
+                "class_name",
+                "gt_speed_kmh",
+                "source",
+                "eligible_group",
+            },
+        )
+        match_rows = _read_verification_csv(
+            matches_path,
+            "match_results.csv",
+            {
+                "status",
+                "clip",
+                "camera_id",
+                "measurement_id",
+                "measurement_line",
+                "truth_crossing_time_s",
+                "truth_frame_index",
+                "lane_id",
+                "class_name",
+                "gt_speed_kmh",
+                "eligible_group",
+            },
+        )
+        validated_match_rows, reference_errors = _validated_truth_match_rows(
+            truth_rows,
+            match_rows,
+        )
+        metrics = _read_json_object(metrics_path, "metrics.json")
+        matched_metric = _metric_count(metrics, "matched_count")
+    except ValueError as exc:
+        return [str(exc)]
     errors.extend(reference_errors)
     matched_rows = [
         row for row in validated_match_rows if row.get("status") == MatchStatus.MATCHED.value
     ]
-    metrics = json.loads(metrics_path.read_text(encoding="utf-8"))
-
     matched_count = len(matched_rows)
     if matched_count < policy.minimum_matches:
         errors.append(f"final run requires at least {policy.minimum_matches} matched events")
-    if int(metrics.get("matched_count") or 0) != matched_count:
+    if matched_metric != matched_count:
         errors.append("metrics matched_count does not match match_results.csv")
 
     if policy.reject_proxy_ground_truth and (
@@ -619,11 +683,14 @@ def _verify_acceptance_policy(
                 f"eligible truth denominator mismatch: {group} expected {expected}, found {actual}"
             )
     expected_eligible_total = sum(policy.expected_eligible_truth_by_group.values())
-    if (
-        policy.expected_eligible_truth_by_group
-        and int(metrics.get("eligible_truth_count") or 0) != expected_eligible_total
-    ):
-        errors.append("metrics eligible_truth_count does not match frozen denominator")
+    if policy.expected_eligible_truth_by_group:
+        try:
+            eligible_truth_metric = _metric_count(metrics, "eligible_truth_count")
+        except ValueError as exc:
+            errors.append(str(exc))
+        else:
+            if eligible_truth_metric != expected_eligible_total:
+                errors.append("metrics eligible_truth_count does not match frozen denominator")
     return errors
 
 
@@ -669,8 +736,38 @@ def _validated_truth_match_rows(
         if row.get("measurement_line") != truth.get("measurement_line"):
             errors.append(f"match measurement_line differs from truth: {_identity_label(key)}")
             continue
-        if _optional_float(row.get("gt_speed_kmh")) != _optional_float(truth.get("gt_speed_kmh")):
+        if _verification_optional_float(
+            row.get("gt_speed_kmh"),
+            "match_results.csv: gt_speed_kmh",
+        ) != _verification_optional_float(
+            truth.get("gt_speed_kmh"),
+            "truth_events.csv: gt_speed_kmh",
+        ):
             errors.append(f"match gt_speed_kmh differs from truth: {_identity_label(key)}")
+            continue
+        if _verification_optional_float(
+            row.get("truth_crossing_time_s"),
+            "match_results.csv: truth_crossing_time_s",
+        ) != _verification_optional_float(
+            truth.get("timestamp_s"),
+            "truth_events.csv: timestamp_s",
+        ):
+            errors.append(f"match truth_crossing_time_s differs from truth: {_identity_label(key)}")
+            continue
+        if _verification_optional_int(
+            row.get("truth_frame_index"),
+            "match_results.csv: truth_frame_index",
+        ) != _verification_optional_int(
+            truth.get("frame_index"),
+            "truth_events.csv: frame_index",
+        ):
+            errors.append(f"match truth_frame_index differs from truth: {_identity_label(key)}")
+            continue
+        if _optional_text(row.get("class_name")) != _optional_text(truth.get("class_name")):
+            errors.append(f"match class_name differs from truth: {_identity_label(key)}")
+            continue
+        if _optional_text(row.get("lane_id")) != _optional_text(truth.get("lane_id")):
+            errors.append(f"match lane_id differs from truth: {_identity_label(key)}")
             continue
         validated.append(row)
 
@@ -717,19 +814,8 @@ def _minimum_matches_per_group_error(
 
 
 def _truth_source_is_proxy(source: str) -> bool:
-    normalized = source.strip().lower()
-    return any(
-        token in normalized
-        for token in (
-            "proxy",
-            "visual_prior",
-            "visual-prior",
-            "visual prior",
-            "manual_estimate",
-            "manual estimate",
-            "llm_estimate",
-        )
-    )
+    normalized = source.strip().lower().replace("-", "_").replace(" ", "_")
+    return normalized in _PROXY_GROUND_TRUTH_SOURCES
 
 
 def _stratified_metrics(matches: list[SpeedGroundTruthMatch]) -> list[dict[str, Any]]:
@@ -817,6 +903,68 @@ def _write_csv(path: Path, rows: Sequence[Mapping[str, Any]]) -> None:
 def _read_csv(path: Path) -> list[dict[str, str]]:
     with path.open(newline="", encoding="utf-8") as handle:
         return list(csv.DictReader(handle))
+
+
+def _read_json_object(path: Path, label: str) -> dict[str, Any]:
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError, UnicodeError) as exc:
+        raise ValueError(f"invalid {label}: unreadable JSON") from exc
+    if not isinstance(payload, dict):
+        raise ValueError(f"invalid {label}: expected a JSON object")
+    return payload
+
+
+def _read_verification_csv(
+    path: Path,
+    label: str,
+    required_fields: set[str],
+) -> list[dict[str, str]]:
+    try:
+        with path.open(newline="", encoding="utf-8") as handle:
+            reader = csv.DictReader(handle)
+            fields = set(reader.fieldnames or ())
+            missing = sorted(required_fields - fields)
+            if missing:
+                raise ValueError(f"invalid {label}: missing columns: {', '.join(missing)}")
+            rows: list[dict[str, str]] = []
+            for index, row in enumerate(reader, start=2):
+                if None in row or any(value is None for value in row.values()):
+                    raise ValueError(f"invalid {label}: malformed row {index}")
+                rows.append({str(key): str(value) for key, value in row.items()})
+            return rows
+    except ValueError:
+        raise
+    except (csv.Error, OSError, UnicodeError) as exc:
+        raise ValueError(f"invalid {label}: unreadable CSV") from exc
+
+
+def _metric_count(metrics: Mapping[str, Any], field_name: str) -> int:
+    value = metrics.get(field_name)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"invalid metrics.json: {field_name} must be a non-negative integer")
+    return value
+
+
+def _verification_optional_float(value: str | None, field_name: str) -> float | None:
+    if value in {None, "", "None"}:
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"invalid {field_name}: expected a finite number") from exc
+    if not math.isfinite(number):
+        raise ValueError(f"invalid {field_name}: expected a finite number")
+    return number
+
+
+def _verification_optional_int(value: str | None, field_name: str) -> int | None:
+    if value in {None, "", "None"}:
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"invalid {field_name}: expected an integer") from exc
 
 
 def _optional_text(value: str | None) -> str | None:

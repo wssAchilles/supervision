@@ -7,7 +7,7 @@ from pathlib import Path
 
 from domain.speed.evidence import SpeedGroundTruthEvent
 
-_CLOUD_COPY_SUFFIX = re.compile(r"\s*[（(]\s*副本(?:\s*\d+)?\s*[）)]\s*$")
+_CLOUD_COPY_SUFFIX = re.compile(r"\s*(?:（\s*副本(?:\s*\d+)?\s*）|\(\s*副本(?:\s*\d+)?\s*\))\s*$")
 
 
 def canonicalize_utfpr_clip(clip: str) -> str:
@@ -27,18 +27,15 @@ class UTFPRSpeedAdapter:
         *,
         set_id: str,
         clip: str,
-        fps: float,
     ) -> list[SpeedGroundTruthEvent]:
         set_id = _nonempty(set_id, "set_id")
         clip = canonicalize_utfpr_clip(clip)
-        _positive_float(fps, "fps")
         root = _parse_root(path)
         gtruth = root.find("gtruth")
         if gtruth is None:
             raise ValueError("UTFPR XML must contain a gtruth element")
 
         events: list[SpeedGroundTruthEvent] = []
-        measurement_ids: set[str] = set()
         raw_identities: set[
             tuple[
                 str,
@@ -95,10 +92,6 @@ class UTFPRSpeedAdapter:
             raw_identities.add(raw_identity)
 
             measurement_id = f"{set_id}:{clip}:{ordinal:06d}"
-            if measurement_id in measurement_ids:
-                raise ValueError(f"duplicate UTFPR measurement_id: {measurement_id}")
-            measurement_ids.add(measurement_id)
-
             events.append(
                 SpeedGroundTruthEvent(
                     dataset_id="utfpr",
@@ -128,7 +121,7 @@ class UTFPRSpeedAdapter:
 def _parse_root(path: Path) -> ET.Element:
     try:
         root = ET.parse(path).getroot()
-    except (ET.ParseError, OSError) as exc:
+    except ET.ParseError as exc:
         raise ValueError(f"invalid UTFPR XML: {path}") from exc
     if root.tag != "GroundTruthRoot":
         raise ValueError("UTFPR XML root must be GroundTruthRoot")

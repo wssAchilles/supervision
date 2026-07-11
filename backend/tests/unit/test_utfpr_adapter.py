@@ -13,7 +13,6 @@ def test_load_ground_truth_maps_official_radar_events() -> None:
         FIXTURE,
         set_id="Set01",
         clip="set01.mp4",
-        fps=30.15,
     )
 
     assert [event.measurement_id for event in events] == [
@@ -41,7 +40,6 @@ def test_load_ground_truth_skips_noneligible_vehicles() -> None:
         FIXTURE,
         set_id="Set01",
         clip="set01.mp4",
-        fps=30.15,
     )
 
     assert len(events) == 2
@@ -67,7 +65,6 @@ def test_load_ground_truth_short_circuits_noneligible_flags(
         xml,
         set_id="Set01",
         clip="set01.mp4",
-        fps=30.15,
     )
 
     assert events == []
@@ -78,7 +75,6 @@ def test_load_ground_truth_maps_motorcycle_class() -> None:
         FIXTURE,
         set_id="Set01",
         clip="set01.mp4",
-        fps=30.15,
     )
 
     assert events[0].class_name == "motorcycle"
@@ -91,13 +87,11 @@ def test_load_ground_truth_is_deterministic() -> None:
         FIXTURE,
         set_id="Set01",
         clip="set01.mp4",
-        fps=30.15,
     )
     second = adapter.load_ground_truth(
         FIXTURE,
         set_id="Set01",
         clip="set01.mp4",
-        fps=30.15,
     )
 
     assert first == second
@@ -109,7 +103,6 @@ def test_load_ground_truth_canonicalizes_explicit_cloud_copy_suffix() -> None:
         FIXTURE,
         set_id="Set01",
         clip="set01（副本）.mp4",
-        fps=30.15,
     )
 
     assert {event.clip for event in events} == {"set01.mp4"}
@@ -121,6 +114,8 @@ def test_load_ground_truth_canonicalizes_explicit_cloud_copy_suffix() -> None:
     [
         ("set01（副本）.mp4", "set01.mp4"),
         ("set01 (副本 2).mp4", "set01.mp4"),
+        ("set01（副本).mp4", "set01（副本).mp4"),
+        ("set01(副本）.mp4", "set01(副本）.mp4"),
         ("set01(near).mp4", "set01(near).mp4"),
         ("set01（雨天）.mp4", "set01（雨天）.mp4"),
     ],
@@ -153,7 +148,6 @@ def test_load_ground_truth_skips_candidates_without_legal_radar_speed(
         xml,
         set_id="Set01",
         clip="set01.mp4",
-        fps=30.15,
     )
 
     assert events == []
@@ -179,7 +173,6 @@ def test_load_ground_truth_rejects_invalid_eligible_interval(
             xml,
             set_id="Set01",
             clip="set01.mp4",
-            fps=30.15,
         )
 
 
@@ -197,7 +190,6 @@ def test_load_ground_truth_rejects_missing_eligible_region(tmp_path: Path) -> No
             xml,
             set_id="Set01",
             clip="set01.mp4",
-            fps=30.15,
         )
 
 
@@ -216,7 +208,6 @@ def test_load_ground_truth_rejects_duplicate_raw_measurement(tmp_path: Path) -> 
             xml,
             set_id="Set01",
             clip="set01.mp4",
-            fps=30.15,
         )
 
 
@@ -246,7 +237,17 @@ def test_load_ground_truth_rejects_invalid_xml_structure(
             xml,
             set_id="Set01",
             clip="set01.mp4",
-            fps=30.15,
+        )
+
+
+def test_load_ground_truth_propagates_missing_file(tmp_path: Path) -> None:
+    missing = tmp_path / "missing.xml"
+
+    with pytest.raises(FileNotFoundError):
+        UTFPRSpeedAdapter().load_ground_truth(
+            missing,
+            set_id="Set01",
+            clip="set01.mp4",
         )
 
 

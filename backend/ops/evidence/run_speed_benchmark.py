@@ -20,6 +20,7 @@ from ops.evidence.core import (
     load_prediction_events_csv,
     load_truth_events_csv,
     repository_provenance,
+    sha256_file,
     verify_run,
     write_evidence_run,
 )
@@ -54,9 +55,17 @@ def main(argv: Sequence[str] | None = None) -> Path:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--formal", action="store_true")
     parser.add_argument("--formal-protocol", type=Path)
+    parser.add_argument("--association-file", type=Path)
+    parser.add_argument("--statistical-protocol", type=Path)
     args = parser.parse_args(argv)
     if args.formal != (args.formal_protocol is not None):
         parser.error("--formal and --formal-protocol must be provided together")
+    if args.formal and (args.association_file is None or args.statistical_protocol is None):
+        parser.error("--formal requires --association-file and --statistical-protocol")
+    if not args.formal and (
+        args.association_file is not None or args.statistical_protocol is not None
+    ):
+        parser.error("association/statistical protocol files are only valid with --formal")
 
     repo_root = Path(__file__).resolve().parents[3]
     profile = SpeedExperimentProfile.named(args.profile)
@@ -91,6 +100,10 @@ def main(argv: Sequence[str] | None = None) -> Path:
     if predictions is None:
         predictions = load_prediction_events_csv(args.predictions)
         dataset_paths.append(args.predictions)
+    if args.association_file is not None:
+        dataset_paths.append(args.association_file)
+    if args.statistical_protocol is not None:
+        dataset_paths.append(args.statistical_protocol)
     matcher = SpeedGroundTruthMatcher(args.max_time_diff, args.ambiguity_margin)
     truths = load_truth_events_csv(args.truth_events)
     matches = matcher.match(truths, predictions, run_id=run_id)
@@ -117,6 +130,12 @@ def main(argv: Sequence[str] | None = None) -> Path:
     if args.formal_protocol is not None:
         formal_protocol = FormalRunProtocol.from_yaml(args.formal_protocol)
         provenance.update(formal_protocol.provenance_fields(args.formal_protocol))
+        if not args.association_file.is_file():
+            raise SystemExit("formal run requires an existing association file")
+        if not args.statistical_protocol.is_file():
+            raise SystemExit("formal run requires an existing statistical protocol file")
+        provenance["association_hash"] = sha256_file(args.association_file)
+        provenance["statistical_protocol_hash"] = sha256_file(args.statistical_protocol)
         formal_errors = validate_formal_provenance(provenance, formal_protocol)
         if formal_errors:
             raise SystemExit("\n".join(formal_errors))

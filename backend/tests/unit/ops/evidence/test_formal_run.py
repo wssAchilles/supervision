@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -20,12 +21,12 @@ from ops.evidence.formal import (
     validate_formal_provenance,
 )
 
-_ASSOCIATION_HASH = "a" * 64
+_ASSOCIATION_HASH = hashlib.sha256(b"association").hexdigest()
 _CACHE_HASH = "b" * 64
 _CONFIGURATION_HASH = "c" * 64
 _LOCK_HASH = "d" * 64
 _MODEL_HASH = "e" * 64
-_STATISTICS_HASH = "f" * 64
+_STATISTICS_HASH = hashlib.sha256(b"statistics").hexdigest()
 _TRUTH_HASH = "1" * 64
 
 
@@ -280,12 +281,35 @@ def test_formal_benchmark_rejects_dirty_provenance_before_writing_run(
     assert not paths["output_root"].exists()
 
 
+def test_formal_benchmark_rejects_changed_association_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paths = _formal_cli_fixture(tmp_path)
+    paths["association_path"].write_bytes(b"changed")
+    monkeypatch.setattr(
+        run_speed_benchmark,
+        "repository_provenance",
+        lambda *args, **kwargs: _provenance(configuration_hash=paths["configuration_hash"]),
+    )
+
+    with pytest.raises(
+        SystemExit,
+        match="formal association_hash differs from frozen protocol",
+    ):
+        run_speed_benchmark.main(paths["argv"])
+
+    assert not paths["output_root"].exists()
+
+
 def _formal_cli_fixture(tmp_path: Path) -> dict[str, object]:
     truth_path = tmp_path / "truth.csv"
     predictions_path = tmp_path / "predictions.csv"
     cache_manifest = tmp_path / "cache_manifest.json"
     model_path = tmp_path / "yolo11n.pt"
     protocol_path = tmp_path / "formal.yaml"
+    association_path = tmp_path / "associations.csv"
+    statistics_path = tmp_path / "statistics.yaml"
     output_root = tmp_path / "outputs"
     write_truth_events_csv(
         truth_path,
@@ -315,6 +339,8 @@ def _formal_cli_fixture(tmp_path: Path) -> dict[str, object]:
         encoding="utf-8",
     )
     model_path.write_bytes(b"model")
+    association_path.write_bytes(b"association")
+    statistics_path.write_bytes(b"statistics")
     configuration_hash = canonical_hash(
         {
             "profile": "full",
@@ -359,10 +385,15 @@ acceptance_policy:
         "--formal",
         "--formal-protocol",
         str(protocol_path),
+        "--association-file",
+        str(association_path),
+        "--statistical-protocol",
+        str(statistics_path),
     ]
     return {
         "argv": argv,
         "configuration_hash": configuration_hash,
         "output_root": output_root,
         "protocol_path": protocol_path,
+        "association_path": association_path,
     }

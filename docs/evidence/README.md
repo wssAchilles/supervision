@@ -27,7 +27,41 @@ PYTHONPATH=backend uv run python -m ops.evidence.prepare_brno \
 
 ## 2. 预测事件
 
-检测与跟踪应只运行一次，并把逐帧观测写入：
+检测与跟踪应只运行一次。`SupervisionVideoProcessor.evidence_observations()` 在接地点融合和标定投影完成后、`SpeedEstimator`、Kalman/IMM、轨迹重建和离线修复之前保存逐帧观测。不得从最终 `FrameReport` 的 `ground_x_m`、`ground_y_m` 或任何速度字段反向构造缓存。
+
+每条观测的字段集合必须恰好为：
+
+```text
+frame_index,timestamp_s,tracker_id,class_id,class_name,bbox,
+detection_confidence,ground_contact_point,world_point,calibration_quality
+```
+
+其中 `calibration_quality` 是 `[0, 1]` 数值：`excellent=1.0`、`usable=0.7`、`unstable=0.0`；可信人工标定使用该基础分，自动标定取基础分与 `auto_calibration_confidence` 的较小值，其他未可信来源保守记为 `0.0`，未知质量分类拒绝写入。缓存明确不包含 speed、interval、profile、Kalman/RTS/IMM、重关联或离线修复字段。
+
+将 processor 返回的只读副本保存为 JSON 列表后，用独立命令写入缓存：
+
+```bash
+PYTHONPATH=backend uv run python -m ops.evidence.build_observation_cache \
+  --observations /path/to/pre_speed_observations.json \
+  --metadata /path/to/cache_metadata.json \
+  --output-dir data/cache/evidence/<dataset>/<clip>/<observation_hash>
+```
+
+metadata JSON 至少包含以下字段；哈希字符串、命令和两个配置对象均不得为空，`frame_range` 为包含首尾帧的两个非负整数：
+
+```json
+{
+  "model_hash": "sha256:...",
+  "video_hash": "sha256:...",
+  "calibration_config_hash": "sha256:...",
+  "detector_config": {"model": "yolo11n", "confidence": 0.25},
+  "tracker_config": {"tracker": "bytetrack"},
+  "frame_range": [0, 8999],
+  "command": "python -m ops.evidence.build_observation_cache ..."
+}
+```
+
+观测按 `(frame_index, tracker_id)` 排序，重复键拒绝；metadata 与排序后的观测共同生成确定性 hash。输出目录为：
 
 ```text
 data/cache/evidence/<dataset>/<clip>/<observation_hash>/
@@ -35,7 +69,7 @@ data/cache/evidence/<dataset>/<clip>/<observation_hash>/
   cache_manifest.json
 ```
 
-每条观测至少包含 `frame_index`、`timestamp_s`、`tracker_id`、类别、边界框、检测置信度、接地点、世界点和标定质量。四组消融必须引用同一个 `observation_cache_hash`。
+四组消融必须引用同一个 `observation_cache_hash`，只在 replay 阶段选择不同 profile。
 
 测速阶段输出 `predicted_events.csv`：
 

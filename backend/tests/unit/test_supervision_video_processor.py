@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 
 import numpy as np
+import pytest
 from domain.calibration.models import CalibrationPoint
 from domain.calibration.service import CalibrationService
 from domain.detection.models import Detection, Detections
@@ -214,6 +216,144 @@ def test_supervision_video_processor_generates_math_enriched_frame_report() -> N
     assert report["infrastructure_semantics"]["dynamic_vehicle_count"] == 1
     assert report["infrastructure_semantics"]["traffic_light_state"] == "unknown"
     assert report["safety_metrics"]["risk_level"] == "nominal"
+
+
+def test_evidence_observations_are_pre_speed_defensive_and_reset_per_run() -> None:
+    calibration = CalibrationService().compute_homography(
+        [
+            CalibrationPoint(0, 0, 0, 0),
+            CalibrationPoint(100, 0, 10, 0),
+            CalibrationPoint(100, 100, 10, 10),
+            CalibrationPoint(0, 100, 0, 10),
+        ]
+    )
+    frames = [
+        VideoFrame(
+            np.zeros((8, 8, 3), dtype=np.uint8),
+            frame_index=frame_index,
+            timestamp_sec=(frame_index - 1) / 24.0,
+        )
+        for frame_index in range(1, 13)
+    ]
+    processor = SupervisionVideoProcessor(
+        detector=FakeDetector(),
+        adapter=FakeAdapter(),
+        calibration=calibration,
+        zone=ZoneConfig("main_gate", [0, 5], [100, 5]),
+        fps=24.0,
+        calibration_context={
+            "calibration_source": "video_manual_preset",
+            "calibration_trusted": True,
+        },
+    )
+
+    final_report = processor.process_frames(frames)
+    observations = processor.evidence_observations()
+
+    assert len(observations) == len(frames)
+    assert set(observations[0]) == {
+        "frame_index",
+        "timestamp_s",
+        "tracker_id",
+        "class_id",
+        "class_name",
+        "bbox",
+        "detection_confidence",
+        "ground_contact_point",
+        "world_point",
+        "calibration_quality",
+    }
+    assert observations[0]["calibration_quality"] == 1.0
+    contact_point = cast(list[float], observations[0]["ground_contact_point"])
+    expected_world = processor.view_transformer.transform_point(*contact_point)
+    assert np.allclose(observations[0]["world_point"], expected_world)
+    assert final_report["active_tracks"][0]["speed_kmh"] is not None
+
+    final_report["active_tracks"][0]["ground_x_m"] = 999.0
+    returned = processor.evidence_observations()
+    cast(list[float], returned[0]["world_point"])[0] = 999.0
+    assert np.allclose(processor.evidence_observations()[0]["world_point"], expected_world)
+
+    processor.process_frames(frames[:1])
+    assert len(processor.evidence_observations()) == 1
+
+
+@pytest.mark.parametrize(
+    ("quality", "context", "expected"),
+    [
+        (
+            "excellent",
+            {"calibration_source": "video_manual_preset", "calibration_trusted": True},
+            1.0,
+        ),
+        (
+            "usable",
+            {"calibration_source": "video_manual_preset", "calibration_trusted": True},
+            0.7,
+        ),
+        (
+            "unstable",
+            {"calibration_source": "video_manual_preset", "calibration_trusted": True},
+            0.0,
+        ),
+        (
+            "usable",
+            {
+                "calibration_source": "auto_vp_lane_vehicle_size_candidate",
+                "auto_calibration": {"auto_calibration_confidence": 0.6},
+            },
+            0.6,
+        ),
+    ],
+)
+def test_evidence_calibration_quality_uses_pre_speed_calibration_state(
+    quality: str,
+    context: dict[str, object],
+    expected: float,
+) -> None:
+    calibration = CalibrationService().compute_homography(
+        [
+            CalibrationPoint(0, 0, 0, 0),
+            CalibrationPoint(100, 0, 10, 0),
+            CalibrationPoint(100, 100, 10, 10),
+            CalibrationPoint(0, 100, 0, 10),
+        ]
+    )
+    processor = SupervisionVideoProcessor(
+        detector=FakeDetector(),
+        adapter=FakeAdapter(),
+        calibration=replace(calibration, calibration_quality=quality),
+        zone=ZoneConfig("main_gate", [0, 5], [100, 5]),
+        fps=24.0,
+        calibration_context=context,
+    )
+
+    assert processor._evidence_calibration_quality() == expected
+
+
+def test_evidence_calibration_quality_rejects_unknown_category() -> None:
+    calibration = CalibrationService().compute_homography(
+        [
+            CalibrationPoint(0, 0, 0, 0),
+            CalibrationPoint(100, 0, 10, 0),
+            CalibrationPoint(100, 100, 10, 10),
+            CalibrationPoint(0, 100, 0, 10),
+        ]
+    )
+    processor = SupervisionVideoProcessor(
+        detector=FakeDetector(),
+        adapter=FakeAdapter(),
+        calibration=replace(calibration, calibration_quality="unknown"),
+        zone=ZoneConfig("main_gate", [0, 5], [100, 5]),
+        fps=24.0,
+        calibration_context={
+            "calibration_source": "video_manual_preset",
+            "calibration_trusted": True,
+        },
+    )
+
+    with pytest.raises(ValueError, match="unknown calibration quality"):
+        processor._evidence_calibration_quality()
 
 
 def test_camera_profile_rules_are_bound_to_runtime_report() -> None:

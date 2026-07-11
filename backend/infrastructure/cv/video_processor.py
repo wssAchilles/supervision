@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Iterable
+from copy import deepcopy
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Protocol, cast
@@ -293,6 +294,7 @@ class SupervisionVideoProcessor:
         self.speed_posterior_analyzer = SpeedPosteriorAnalyzer()
         self.nis_diagnostics_analyzer = NISDiagnosticsAnalyzer()
         self.frame_reports: list[dict[str, Any]] = []
+        self._evidence_observations: list[dict[str, object]] = []
         self._pixel_histories: dict[int, list[tuple[float, float]]] = {}
         self._latest_contact_points: dict[int, GroundContactPoint] = {}
         self._previous_frame_image: object | None = None
@@ -341,9 +343,13 @@ class SupervisionVideoProcessor:
             else None
         )
 
+    def evidence_observations(self) -> list[dict[str, object]]:
+        return deepcopy(self._evidence_observations)
+
     def process_frames(self, frames: Iterable[VideoFrame]) -> dict[str, Any]:
         latest_report: dict[str, Any] | None = None
         self.frame_reports = []
+        self._evidence_observations = []
         render_frames: list[object] = []
         try:
             for frame in frames:
@@ -371,6 +377,7 @@ class SupervisionVideoProcessor:
                 self._update_pixel_histories(tracks)
                 contact_points = self._update_track_speeds(
                     tracks,
+                    frame.frame_index,
                     frame.timestamp_sec,
                     frame.image,
                 )
@@ -939,6 +946,27 @@ class SupervisionVideoProcessor:
             return False
         return True
 
+    def _evidence_calibration_quality(self) -> float:
+        scores = {"excellent": 1.0, "usable": 0.7, "unstable": 0.0}
+        quality = self.calibration.calibration_quality
+        if quality not in scores:
+            raise ValueError(f"unknown calibration quality: {quality}")
+        score = scores[quality]
+        if self.calibration_trusted:
+            return score
+        auto = self.calibration_context.get("auto_calibration")
+        if not isinstance(auto, dict):
+            return 0.0
+        value = auto.get("auto_calibration_confidence")
+        if value is None:
+            return 0.0
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError("auto calibration confidence must be within [0, 1]")
+        confidence = float(value)
+        if not math.isfinite(confidence) or not 0.0 <= confidence <= 1.0:
+            raise ValueError("auto calibration confidence must be within [0, 1]")
+        return min(score, confidence)
+
     def _metric_speed_gate(self) -> tuple[bool, str | None]:
         has_trusted_metric_plane = any(
             bool(plane.get("trusted", plane.get("calibration_trusted", False)))
@@ -1110,6 +1138,7 @@ class SupervisionVideoProcessor:
     def _update_track_speeds(
         self,
         tracks: list[Track],
+        frame_index: int,
         timestamp_sec: float,
         frame_image: object,
     ) -> dict[int, GroundContactPoint]:
@@ -1289,6 +1318,13 @@ class SupervisionVideoProcessor:
             bev_risk = bev_map.assess(contact_point.pixel)
             self._bev_checked_count += 1
             world_position = active_transformer.transform_point(*contact_point.pixel)
+            self._record_evidence_observation(
+                frame_index,
+                timestamp_sec,
+                track,
+                contact_point,
+                world_position,
+            )
             semantic_observation = self._semantic_observation_fields(
                 track,
                 contact_point,
@@ -2004,6 +2040,29 @@ class SupervisionVideoProcessor:
             if tracker_id not in active_ids:
                 self._latest_contact_points.pop(tracker_id, None)
         return contact_points
+
+    def _record_evidence_observation(
+        self,
+        frame_index: int,
+        timestamp_sec: float,
+        track: Track,
+        contact_point: GroundContactPoint,
+        world_position: tuple[float, float],
+    ) -> None:
+        self._evidence_observations.append(
+            {
+                "frame_index": frame_index,
+                "timestamp_s": float(timestamp_sec),
+                "tracker_id": track.tracker_id,
+                "class_id": track.class_id,
+                "class_name": track.class_name,
+                "bbox": [float(value) for value in track.xyxy],
+                "detection_confidence": float(track.confidence),
+                "ground_contact_point": [float(value) for value in contact_point.pixel],
+                "world_point": [float(value) for value in world_position],
+                "calibration_quality": self._evidence_calibration_quality(),
+            }
+        )
 
     def _fuse_contact_point(
         self,

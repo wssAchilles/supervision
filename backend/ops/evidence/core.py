@@ -318,9 +318,13 @@ def write_observation_cache(
     observations: Iterable[Mapping[str, Any]],
     metadata: Mapping[str, Any],
 ) -> str:
+    for field in ("count", "observation_cache_hash"):
+        if field in metadata:
+            raise ValueError(f"reserved observation cache metadata field: {field}")
     rows = [dict(row) for row in observations]
     for index, row in enumerate(rows):
         _validate_observation_fields(row, index)
+    _sort_and_reject_duplicate_observations(rows)
     cache_hash = canonical_hash({"metadata": dict(metadata), "observations": rows})
     cache_dir.mkdir(parents=True, exist_ok=True)
     with (cache_dir / "observations.jsonl").open("w", encoding="utf-8") as handle:
@@ -344,6 +348,7 @@ def load_observation_cache(cache_dir: Path) -> tuple[list[dict[str, Any]], str]:
         if not isinstance(row, dict):
             raise ValueError(f"observation {index} must be a JSON object")
         _validate_observation_fields(row, index)
+    _sort_and_reject_duplicate_observations(rows)
     metadata = {
         key: value
         for key, value in manifest.items()
@@ -916,14 +921,77 @@ def _reject_duplicate_associations(associations: Iterable[GroundTruthAssociation
 def _validate_observation_fields(row: Mapping[str, Any], index: int) -> None:
     missing = sorted(_OBSERVATION_FIELDS - row.keys())
     unexpected = sorted(row.keys() - _OBSERVATION_FIELDS)
-    if not missing and not unexpected:
-        return
-    details: list[str] = []
-    if missing:
-        details.append("missing: " + ", ".join(missing))
-    if unexpected:
-        details.append("unexpected: " + ", ".join(unexpected))
-    raise ValueError(f"observation {index} field mismatch: {'; '.join(details)}")
+    if missing or unexpected:
+        details: list[str] = []
+        if missing:
+            details.append("missing: " + ", ".join(missing))
+        if unexpected:
+            details.append("unexpected: " + ", ".join(unexpected))
+        raise ValueError(f"observation {index} field mismatch: {'; '.join(details)}")
+
+    for field in ("frame_index", "tracker_id", "class_id"):
+        value = row[field]
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise ValueError(f"observation {index} {field} must be a non-negative integer")
+    timestamp = row["timestamp_s"]
+    if (
+        isinstance(timestamp, bool)
+        or not isinstance(timestamp, (int, float))
+        or not math.isfinite(float(timestamp))
+        or float(timestamp) < 0.0
+    ):
+        raise ValueError(f"observation {index} timestamp_s must be a finite non-negative number")
+    class_name = row["class_name"]
+    if not isinstance(class_name, str) or not class_name.strip():
+        raise ValueError(f"observation {index} class_name must be a non-empty string")
+
+    bbox = _finite_list(row["bbox"], length=4, label=f"observation {index} bbox")
+    if bbox[2] <= bbox[0] or bbox[3] <= bbox[1]:
+        raise ValueError(f"observation {index} bbox must have positive area")
+    _finite_list(
+        row["ground_contact_point"],
+        length=2,
+        label=f"observation {index} ground_contact_point",
+    )
+    _finite_list(
+        row["world_point"],
+        length=2,
+        label=f"observation {index} world_point",
+    )
+    for field in ("detection_confidence", "calibration_quality"):
+        value = row[field]
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(float(value))
+            or not 0.0 <= float(value) <= 1.0
+        ):
+            raise ValueError(f"observation {index} {field} must be within [0, 1]")
+
+
+def _finite_list(value: object, *, length: int, label: str) -> list[float]:
+    if not isinstance(value, list) or len(value) != length:
+        raise ValueError(f"{label} must contain {length} finite numbers")
+    if any(
+        isinstance(item, bool)
+        or not isinstance(item, (int, float))
+        or not math.isfinite(float(item))
+        for item in value
+    ):
+        raise ValueError(f"{label} must contain {length} finite numbers")
+    return [float(item) for item in value]
+
+
+def _sort_and_reject_duplicate_observations(rows: list[dict[str, Any]]) -> None:
+    rows.sort(key=lambda row: (int(row["frame_index"]), int(row["tracker_id"])))
+    previous: tuple[int, int] | None = None
+    for row in rows:
+        key = int(row["frame_index"]), int(row["tracker_id"])
+        if key == previous:
+            raise ValueError(
+                f"duplicate observation key: frame_index={key[0]}, tracker_id={key[1]}"
+            )
+        previous = key
 
 
 def _write_csv(path: Path, rows: Sequence[Mapping[str, Any]]) -> None:

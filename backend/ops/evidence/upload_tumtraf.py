@@ -1,0 +1,126 @@
+from __future__ import annotations
+
+import argparse
+import re
+import shutil
+import stat
+import tempfile
+import zipfile
+from pathlib import Path, PurePosixPath, PureWindowsPath
+
+from ops.evidence.upload_to_drive import ensure_folder, upload, write_sha256_sidecar
+
+DEFAULT_SOURCE = Path("/Users/achilles/Downloads")
+DEFAULT_THESIS_FOLDER_ID = "1siwRtzYFzXXaaiYX2_itVDX3K-TbEp0n"
+FILENAME = re.compile(r"a9_dataset_r(\d{2})_s(\d{2})\.zip", re.IGNORECASE)
+
+
+def destination_parts(file: Path) -> tuple[str, str]:
+    match = FILENAME.fullmatch(file.name)
+    if match is None:
+        raise ValueError(f"unsupported TUMTraf filename: {file.name}")
+    release, sequence = match.groups()
+    return f"R{int(release)}", f"R{int(release)}_S{int(sequence)}"
+
+
+def validate_zip(file: Path) -> None:
+    with zipfile.ZipFile(file) as archive:
+        corrupt = archive.testzip()
+    if corrupt is not None:
+        raise zipfile.BadZipFile(f"{file}: corrupt member {corrupt}")
+
+
+def _safe_member_parts(member: zipfile.ZipInfo) -> tuple[str, ...]:
+    normalized = member.filename.replace("\\", "/")
+    path = PurePosixPath(normalized)
+    if (
+        not normalized
+        or path.is_absolute()
+        or PureWindowsPath(member.filename).is_absolute()
+        or ".." in path.parts
+    ):
+        raise ValueError(f"unsafe ZIP member: {member.filename}")
+    if stat.S_ISLNK(member.external_attr >> 16):
+        raise ValueError(f"ZIP member is a symbolic link: {member.filename}")
+    return path.parts
+
+
+def safe_extract_zip(
+    archive_path: Path,
+    destination: Path,
+    *,
+    max_uncompressed_bytes: int,
+) -> Path:
+    if max_uncompressed_bytes < 0:
+        raise ValueError("max_uncompressed_bytes must be non-negative")
+    destination = destination.resolve()
+    if destination.exists():
+        raise FileExistsError(destination)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+
+    with zipfile.ZipFile(archive_path) as archive:
+        members = archive.infolist()
+        member_parts = [_safe_member_parts(member) for member in members]
+        if sum(member.file_size for member in members) > max_uncompressed_bytes:
+            raise ValueError("ZIP archive exceeds extraction budget")
+
+        temporary = Path(
+            tempfile.mkdtemp(prefix=f".{destination.name}.", dir=destination.parent)
+        )
+        extracted_bytes = 0
+        try:
+            for member, parts in zip(members, member_parts, strict=True):
+                target = temporary.joinpath(*parts)
+                if member.is_dir():
+                    target.mkdir(parents=True, exist_ok=True)
+                    continue
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with archive.open(member) as source, target.open("xb") as output:
+                    while chunk := source.read(1024 * 1024):
+                        extracted_bytes += len(chunk)
+                        if extracted_bytes > max_uncompressed_bytes:
+                            raise ValueError("ZIP archive exceeds extraction budget")
+                        output.write(chunk)
+            temporary.replace(destination)
+        except BaseException:
+            shutil.rmtree(temporary, ignore_errors=True)
+            raise
+    return destination
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Validate and upload completed TUMTraf ZIP files to Google Drive"
+    )
+    parser.add_argument("--source", type=Path, default=DEFAULT_SOURCE)
+    parser.add_argument("--thesis-folder-id", default=DEFAULT_THESIS_FOLDER_ID)
+    parser.add_argument("--skip-zip-check", action="store_true")
+    args = parser.parse_args()
+
+    files = sorted(path for path in args.source.iterdir() if FILENAME.fullmatch(path.name))
+    if not files:
+        raise SystemExit(f"no completed TUMTraf ZIP files found in {args.source}")
+
+    tumtraf_id = ensure_folder(args.thesis_folder_id, "TUMTraf")
+    release_ids: dict[str, str] = {}
+    for index, file in enumerate(files, start=1):
+        release, sequence = destination_parts(file)
+        print(f"[{index}/{len(files)}] {file.name} -> TUMTraf/{release}/{sequence}")
+        if not args.skip_zip_check:
+            print("  checking ZIP integrity...")
+            validate_zip(file)
+        if release not in release_ids:
+            release_ids[release] = ensure_folder(tumtraf_id, release)
+        release_id = release_ids[release]
+        sequence_id = ensure_folder(release_id, sequence)
+        upload(file, sequence_id, file.with_name(f"{file.name}.drive-upload.json"))
+        sidecar = write_sha256_sidecar(file)
+        upload(
+            sidecar,
+            sequence_id,
+            sidecar.with_name(f"{sidecar.name}.drive-upload.json"),
+        )
+
+
+if __name__ == "__main__":
+    main()

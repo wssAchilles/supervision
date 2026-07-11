@@ -337,6 +337,32 @@ def test_download_requires_at_least_one_expected_checksum(tmp_path: Path) -> Non
         )
 
 
+def test_download_rejects_part_symlink_without_touching_target(
+    tmp_path: Path, monkeypatch
+) -> None:
+    destination = tmp_path / "asset.zip"
+    external = tmp_path / "outside.bin"
+    external.write_bytes(b"safe")
+    destination.with_name(f"{destination.name}.part").symlink_to(external)
+    monkeypatch.setattr(upload_to_drive, "_token", lambda: "token")
+    monkeypatch.setattr(
+        upload_to_drive.urllib.request,
+        "urlopen",
+        lambda *_args, **_kwargs: _Response(200, {}, b"data"),
+    )
+
+    with pytest.raises(RuntimeError, match="symbolic link"):
+        upload_to_drive.download(
+            "drive-file-id",
+            destination,
+            expected_size=4,
+            expected_sha256=hashlib.sha256(b"data").hexdigest(),
+        )
+
+    assert external.read_bytes() == b"safe"
+    assert not destination.exists()
+
+
 def test_download_rewrites_part_when_server_ignores_range(
     tmp_path: Path, monkeypatch
 ) -> None:

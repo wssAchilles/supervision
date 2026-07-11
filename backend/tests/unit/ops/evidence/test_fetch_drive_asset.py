@@ -52,6 +52,20 @@ def test_load_manifest_rejects_unknown_schema_version(tmp_path: Path) -> None:
         fetch_drive_asset.load_manifest(config)
 
 
+@pytest.mark.parametrize("schema_version", [True, 1.0])
+def test_load_manifest_requires_integer_schema_version(
+    tmp_path: Path,
+    schema_version: object,
+) -> None:
+    config = _write_manifest(tmp_path / "assets.yaml")
+    payload = yaml.safe_load(config.read_text(encoding="utf-8"))
+    payload["schema_version"] = schema_version
+    config.write_text(yaml.safe_dump(payload), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="schema_version"):
+        fetch_drive_asset.load_manifest(config)
+
+
 def test_versioned_manifest_declares_every_archived_dataset_asset() -> None:
     manifest = fetch_drive_asset.load_manifest(Path("data/tests/thesis_datasets.yaml"))
 
@@ -183,6 +197,48 @@ def test_fetch_rejects_remote_metadata_mismatch_without_downloading(
             asset_id="Set01_video01.h264",
             output_root=tmp_path / "raw",
         )
+
+
+def test_fetch_hashes_the_same_config_bytes_it_parsed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = _write_manifest(tmp_path / "assets.yaml")
+    original_config = config.read_bytes()
+    expected_md5 = hashlib.md5(b"dataset", usedforsecurity=False).hexdigest()
+    monkeypatch.setattr(
+        fetch_drive_asset,
+        "_drive_file_metadata",
+        lambda file_id: {
+            "id": file_id,
+            "name": "Set01_video01.h264（副本）",
+            "size": "7",
+            "md5Checksum": expected_md5,
+            "mimeType": "video/H264",
+            "trashed": False,
+        },
+    )
+
+    def fake_download(
+        _file_id: str,
+        destination: Path,
+        **_kwargs: object,
+    ) -> Path:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(b"dataset")
+        config.write_bytes(original_config + b"\n# changed during download\n")
+        return destination
+
+    monkeypatch.setattr(fetch_drive_asset, "download", fake_download)
+
+    result = fetch_drive_asset.fetch_asset(
+        config_path=config,
+        dataset_id="utfpr",
+        asset_id="Set01_video01.h264",
+        output_root=tmp_path / "raw",
+    )
+
+    assert result.config_sha256 == hashlib.sha256(original_config).hexdigest()
 
 
 def test_main_prints_computed_local_hash(

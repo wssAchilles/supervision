@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 from dataclasses import asdict, dataclass
@@ -119,11 +120,24 @@ class FetchedAsset:
 
 
 def load_manifest(path: Path) -> ThesisDatasetManifest:
-    payload = yaml.load(path.read_text(encoding="utf-8"), Loader=_UniqueKeyLoader)
+    return _parse_manifest(path.read_bytes())
+
+
+def _parse_manifest(config_bytes: bytes) -> ThesisDatasetManifest:
+    try:
+        config_text = config_bytes.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError("manifest must be UTF-8") from exc
+    payload = yaml.load(config_text, Loader=_UniqueKeyLoader)
     root = _mapping(payload, "manifest")
     _require_exact_fields(root, _TOP_LEVEL_FIELDS, "manifest")
-    if root["schema_version"] != _SCHEMA_VERSION:
-        raise ValueError(f"unsupported schema_version: {root['schema_version']}")
+    schema_version = root["schema_version"]
+    if (
+        isinstance(schema_version, bool)
+        or not isinstance(schema_version, int)
+        or schema_version != _SCHEMA_VERSION
+    ):
+        raise ValueError(f"unsupported schema_version: {schema_version}")
 
     raw_datasets = _mapping(root["datasets"], "datasets")
     if not raw_datasets:
@@ -186,7 +200,9 @@ def fetch_asset(
     output_root: Path,
     extract: bool = False,
 ) -> FetchedAsset:
-    manifest = load_manifest(config_path)
+    config_bytes = config_path.read_bytes()
+    manifest = _parse_manifest(config_bytes)
+    config_sha256 = hashlib.sha256(config_bytes).hexdigest()
     asset = manifest.asset(dataset_id, asset_id)
     metadata = _drive_file_metadata(asset.file_id)
     _verify_remote_metadata(asset, metadata)
@@ -226,7 +242,7 @@ def fetch_asset(
         size_bytes=asset.size_bytes,
         drive_md5=asset.drive_md5,
         sha256=local_sha256,
-        config_sha256=sha256_file(config_path),
+        config_sha256=config_sha256,
         extracted_path=extracted_path,
     )
 

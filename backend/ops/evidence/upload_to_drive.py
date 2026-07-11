@@ -3,14 +3,16 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
+import stat
 import subprocess
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO, cast
 
 from ops.evidence.core import sha256_file
 
@@ -333,7 +335,16 @@ def _verify_download(
     expected_sha256: str | None,
     expected_md5: str | None,
 ) -> bool:
-    if not path.is_file() or path.stat().st_size != expected_size:
+    try:
+        path_stat = path.lstat()
+    except FileNotFoundError:
+        return False
+    if (
+        stat.S_ISLNK(path_stat.st_mode)
+        or not stat.S_ISREG(path_stat.st_mode)
+        or path_stat.st_nlink != 1
+        or path_stat.st_size != expected_size
+    ):
         return False
     if expected_sha256 is not None and (
         sha256_file(path).lower() != expected_sha256.lower()
@@ -369,13 +380,14 @@ def download(
         raise RuntimeError(f"existing destination failed checksum verification: {destination}")
 
     part = destination.with_name(f"{destination.name}.part")
-    if part.exists() and part.stat().st_size > expected_size:
+    part_stat = _download_part_stat(part)
+    if part_stat is not None and part_stat.st_size > expected_size:
         part.unlink()
     token = _token()
     url = f"{DRIVE_API}/{urllib.parse.quote(file_id, safe='')}?alt=media"
 
     while True:
-        offset = part.stat().st_size if part.exists() else 0
+        offset = _download_part_size(part)
         headers = {"Authorization": f"Bearer {token}"}
         if offset:
             headers["Range"] = f"bytes={offset}-"
@@ -415,11 +427,11 @@ def download(
             else:
                 raise RuntimeError(f"Drive download failed with HTTP {status}")
 
-            before = part.stat().st_size if part.exists() and mode == "ab" else 0
-            with part.open(mode) as target:
+            before = _download_part_size(part) if mode == "ab" else 0
+            with _open_download_part(part, mode) as target:
                 while chunk := response.read(DOWNLOAD_CHUNK_SIZE):
                     target.write(chunk)
-            current = part.stat().st_size
+            current = _download_part_size(part)
             if status == 206:
                 assert response_end is not None
                 if current != response_end + 1:
@@ -441,7 +453,55 @@ def download(
             part.unlink(missing_ok=True)
             raise RuntimeError("downloaded file failed checksum verification")
         part.replace(destination)
+        if not _verify_download(
+            destination,
+            expected_size=expected_size,
+            expected_sha256=expected_sha256,
+            expected_md5=expected_md5,
+        ):
+            raise RuntimeError("promoted download failed checksum verification")
         return destination
+
+
+def _download_part_stat(path: Path) -> os.stat_result | None:
+    try:
+        path_stat = path.lstat()
+    except FileNotFoundError:
+        return None
+    if stat.S_ISLNK(path_stat.st_mode):
+        raise RuntimeError("download part is a symbolic link")
+    if not stat.S_ISREG(path_stat.st_mode) or path_stat.st_nlink != 1:
+        raise RuntimeError("download part must be an unlinked regular file")
+    return path_stat
+
+
+def _download_part_size(path: Path) -> int:
+    path_stat = _download_part_stat(path)
+    return 0 if path_stat is None else path_stat.st_size
+
+
+def _open_download_part(path: Path, mode: str) -> BinaryIO:
+    flags = os.O_WRONLY | os.O_NOFOLLOW
+    if mode == "wb":
+        flags |= os.O_CREAT
+    elif mode == "ab":
+        flags |= os.O_APPEND
+    else:
+        raise ValueError(f"unsupported download mode: {mode}")
+    try:
+        descriptor = os.open(path, flags, 0o600)
+    except OSError as exc:
+        raise RuntimeError("could not safely open download part") from exc
+    try:
+        path_stat = os.fstat(descriptor)
+        if not stat.S_ISREG(path_stat.st_mode) or path_stat.st_nlink != 1:
+            raise RuntimeError("download part must be an unlinked regular file")
+        if mode == "wb":
+            os.ftruncate(descriptor, 0)
+        return cast(BinaryIO, os.fdopen(descriptor, mode))
+    except BaseException:
+        os.close(descriptor)
+        raise
 
 
 def main() -> None:

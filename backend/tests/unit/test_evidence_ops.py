@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -423,6 +424,56 @@ def test_acceptance_policy_rejects_proxy_source_from_truth_file(tmp_path: Path) 
     assert "final run cannot use proxy ground truth" in verify_run(
         run_dir,
         require_final=True,
+    )
+
+
+def test_acceptance_policy_rejects_forged_or_duplicate_truth_references(
+    tmp_path: Path,
+) -> None:
+    truth = _policy_truth("Set02", 0)
+    valid_match = _policy_match("Set02", 0)
+    forged_match = replace(valid_match, measurement_id="not-in-truth-file", tracker_id=2)
+    run_dir = tmp_path / "forged-matches"
+    write_evidence_run(
+        run_dir,
+        truth_events=[truth],
+        matches=[valid_match, valid_match, forged_match],
+        profile=SpeedExperimentProfile.default(),
+        provenance={"run_id": "forged-matches", "git_dirty": False},
+        acceptance_policy=EvidenceAcceptancePolicy(
+            policy_id="fixture_v1",
+            minimum_matches=1,
+            expected_eligible_truth_by_group={"Set02": 1},
+        ),
+    )
+
+    errors = verify_run(run_dir, require_final=True)
+
+    assert "duplicate truth reference in match_results.csv: set02.mp4/utfpr_set02/Set02:0" in errors
+    assert (
+        "match_results.csv references unknown truth: set02.mp4/utfpr_set02/not-in-truth-file"
+    ) in errors
+
+
+def test_acceptance_policy_rejects_match_group_that_differs_from_truth(
+    tmp_path: Path,
+) -> None:
+    run_dir = tmp_path / "forged-group"
+    write_evidence_run(
+        run_dir,
+        truth_events=[_policy_truth("Set02", 0)],
+        matches=[replace(_policy_match("Set02", 0), eligible_group="Set05")],
+        profile=SpeedExperimentProfile.default(),
+        provenance={"run_id": "forged-group", "git_dirty": False},
+        acceptance_policy=EvidenceAcceptancePolicy(
+            policy_id="fixture_v1",
+            minimum_matches=1,
+            expected_eligible_truth_by_group={"Set02": 1},
+        ),
+    )
+
+    assert "match eligible_group differs from truth: set02.mp4/utfpr_set02/Set02:0" in verify_run(
+        run_dir, require_final=True
     )
 
 

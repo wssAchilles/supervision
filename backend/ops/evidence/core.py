@@ -551,7 +551,14 @@ def _verify_acceptance_policy(
 
     truth_rows = _read_csv(truth_path)
     match_rows = _read_csv(matches_path)
-    matched_rows = [row for row in match_rows if row.get("status") == MatchStatus.MATCHED.value]
+    validated_match_rows, reference_errors = _validated_truth_match_rows(
+        truth_rows,
+        match_rows,
+    )
+    errors.extend(reference_errors)
+    matched_rows = [
+        row for row in validated_match_rows if row.get("status") == MatchStatus.MATCHED.value
+    ]
     metrics = json.loads(metrics_path.read_text(encoding="utf-8"))
 
     matched_count = len(matched_rows)
@@ -618,6 +625,71 @@ def _verify_acceptance_policy(
     ):
         errors.append("metrics eligible_truth_count does not match frozen denominator")
     return errors
+
+
+def _validated_truth_match_rows(
+    truth_rows: Sequence[Mapping[str, str]],
+    match_rows: Sequence[Mapping[str, str]],
+) -> tuple[list[Mapping[str, str]], list[str]]:
+    errors: list[str] = []
+    truths: dict[tuple[str, str, str], Mapping[str, str]] = {}
+    for row in truth_rows:
+        key = _truth_identity(row)
+        if key in truths:
+            errors.append(f"duplicate truth identity: {_identity_label(key)}")
+            continue
+        truths[key] = row
+
+    validated: list[Mapping[str, str]] = []
+    seen_truths: set[tuple[str, str, str]] = set()
+    truth_statuses = {
+        MatchStatus.MATCHED.value,
+        MatchStatus.AMBIGUOUS.value,
+        MatchStatus.UNMATCHED_TRUTH.value,
+    }
+    for row in match_rows:
+        status = row.get("status")
+        if status == MatchStatus.UNMATCHED_PREDICTION.value:
+            continue
+        if status not in truth_statuses:
+            errors.append(f"invalid truth-side match status: {status or 'missing'}")
+            continue
+        key = _truth_identity(row)
+        truth = truths.get(key)
+        if truth is None:
+            errors.append(f"match_results.csv references unknown truth: {_identity_label(key)}")
+            continue
+        if key in seen_truths:
+            errors.append("duplicate truth reference in match_results.csv: " + _identity_label(key))
+            continue
+        seen_truths.add(key)
+        if _optional_text(row.get("eligible_group")) != _optional_text(truth.get("eligible_group")):
+            errors.append(f"match eligible_group differs from truth: {_identity_label(key)}")
+            continue
+        if row.get("measurement_line") != truth.get("measurement_line"):
+            errors.append(f"match measurement_line differs from truth: {_identity_label(key)}")
+            continue
+        if _optional_float(row.get("gt_speed_kmh")) != _optional_float(truth.get("gt_speed_kmh")):
+            errors.append(f"match gt_speed_kmh differs from truth: {_identity_label(key)}")
+            continue
+        validated.append(row)
+
+    missing_truths = sorted(set(truths) - seen_truths)
+    if missing_truths:
+        errors.append(f"match_results.csv is missing {len(missing_truths)} truth references")
+    return validated, errors
+
+
+def _truth_identity(row: Mapping[str, str]) -> tuple[str, str, str]:
+    return (
+        str(row.get("clip") or ""),
+        str(row.get("camera_id") or ""),
+        str(row.get("measurement_id") or ""),
+    )
+
+
+def _identity_label(identity: tuple[str, str, str]) -> str:
+    return "/".join(value or "<missing>" for value in identity)
 
 
 def _acceptance_group_value(row: Mapping[str, str], dimension: str) -> str | None:

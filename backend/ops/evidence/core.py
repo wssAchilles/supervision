@@ -469,11 +469,12 @@ def _association_sort_key(item: GroundTruthAssociation) -> tuple[str, str, str, 
 
 
 def _reject_duplicate_associations(associations: Iterable[GroundTruthAssociation]) -> None:
-    seen: set[str] = set()
+    seen: set[tuple[str, str, str, str]] = set()
     for association in associations:
-        if association.measurement_id in seen:
-            raise ValueError(f"duplicate measurement_id: {association.measurement_id}")
-        seen.add(association.measurement_id)
+        key = _association_sort_key(association)
+        if key in seen:
+            raise ValueError("duplicate association key: " + "/".join(key))
+        seen.add(key)
 
 
 def _validate_observation_fields(row: Mapping[str, Any], index: int) -> None:

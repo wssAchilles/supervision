@@ -61,6 +61,8 @@ class SpeedGroundTruthEvent:
                 "ground-truth event requires timestamp_s, frame_index, or a frame interval"
             )
         if self.anchor_bbox_xyxy is not None:
+            if self.frame_index is None:
+                raise ValueError("anchor_bbox_xyxy requires frame_index")
             if len(self.anchor_bbox_xyxy) != 4:
                 raise ValueError("anchor_bbox_xyxy must contain four coordinates")
             coordinates = tuple(float(value) for value in self.anchor_bbox_xyxy)

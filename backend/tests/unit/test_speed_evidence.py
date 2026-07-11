@@ -59,10 +59,10 @@ def prediction(**overrides: object) -> PredictedCrossingEvent:
     return PredictedCrossingEvent(**values)  # type: ignore[arg-type]
 
 
-def test_ground_truth_supports_interval_and_anchor_bbox_without_point_event() -> None:
+def test_ground_truth_supports_interval_and_anchor_bbox_with_frame_anchor() -> None:
     event = truth(
         timestamp_s=None,
-        frame_index=None,
+        frame_index=71,
         frame_start=71,
         frame_end=111,
         anchor_bbox_xyxy=(1632.0, 930.0, 1738.0, 965.0),
@@ -81,6 +81,10 @@ def test_ground_truth_supports_interval_and_anchor_bbox_without_point_event() ->
         ({"frame_start": 71}, "frame_start and frame_end"),
         ({"frame_end": 111}, "frame_start and frame_end"),
         ({"frame_start": 111, "frame_end": 71}, "frame_end"),
+        (
+            {"frame_index": None, "anchor_bbox_xyxy": (0.0, 0.0, 1.0, 1.0)},
+            "frame_index",
+        ),
         ({"anchor_bbox_xyxy": (0.0, 0.0, 0.0, 1.0)}, "positive area"),
         ({"anchor_bbox_xyxy": (0.0, 0.0, float("nan"), 1.0)}, "finite"),
     ],

@@ -158,6 +158,7 @@ def test_truth_csv_round_trip_preserves_interval_bbox_and_legacy_rows(tmp_path: 
             measurement_line="speed_belt",
             gt_speed_kmh=56.65,
             source="utfpr_inductive_loop",
+            frame_index=71,
             frame_start=71,
             frame_end=111,
             anchor_bbox_xyxy=(1632.0, 930.0, 1738.0, 965.0),
@@ -178,7 +179,15 @@ def test_association_csv_is_sorted_and_rejects_duplicate_measurements(tmp_path: 
             dataset_id="utfpr",
             clip="set01_video02",
             camera_id="utfpr_set01",
-            measurement_id="truth-2",
+            measurement_id="truth-1",
+            status=AssociationStatus.UNMATCHED,
+            exclusion_reason="no_candidate",
+        ),
+        GroundTruthAssociation(
+            dataset_id="utfpr",
+            clip="set01_video01",
+            camera_id="utfpr_set02",
+            measurement_id="truth-1",
             status=AssociationStatus.UNMATCHED,
             exclusion_reason="no_candidate",
         ),
@@ -198,8 +207,8 @@ def test_association_csv_is_sorted_and_rejects_duplicate_measurements(tmp_path: 
     write_ground_truth_associations_csv(path, associations)
 
     assert load_ground_truth_associations_csv(path) == list(reversed(associations))
-    with pytest.raises(ValueError, match="duplicate measurement_id: truth-1"):
-        write_ground_truth_associations_csv(path, [associations[1], associations[1]])
+    with pytest.raises(ValueError, match="duplicate association key"):
+        write_ground_truth_associations_csv(path, [associations[2], associations[2]])
 
 
 def test_evidence_run_is_auditable_and_exports_latex(tmp_path: Path) -> None:

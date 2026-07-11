@@ -4,9 +4,12 @@ import hashlib
 import json
 from collections import Counter
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from domain.speed.evidence import SpeedGroundTruthEvent
+from ops.evidence import core as core_module
+from ops.evidence import formal as formal_module
 from ops.evidence import run_speed_benchmark
 from ops.evidence import verify_run as verify_run_command
 from ops.evidence.core import (
@@ -266,6 +269,71 @@ def test_finalize_evidence_run_hashes_nested_exports_and_detects_changes(
     assert verify_run(run_dir) == ["hash mismatch: tables/result.tex"]
 
 
+def test_finalize_rejects_symlinked_run_directory(tmp_path: Path) -> None:
+    target = tmp_path / "target-run"
+    target.mkdir()
+    (target / "manifest.json").write_text(
+        json.dumps({"formal": True}),
+        encoding="utf-8",
+    )
+    run_dir = tmp_path / "run"
+    run_dir.symlink_to(target, target_is_directory=True)
+
+    with pytest.raises(ValueError, match="formal run directory must not be a symlink"):
+        finalize_evidence_run(run_dir)
+
+
+def test_manifest_symlink_is_rejected_by_finalize_and_verify(tmp_path: Path) -> None:
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    external = tmp_path / "external-manifest.json"
+    original = json.dumps({"formal": True, "output_file_hashes": {}})
+    external.write_text(original, encoding="utf-8")
+    (run_dir / "manifest.json").symlink_to(external)
+
+    assert verify_run(run_dir) == ["manifest.json must not be a symlink"]
+    with pytest.raises(ValueError, match="manifest.json must not be a symlink"):
+        finalize_evidence_run(run_dir)
+    assert external.read_text(encoding="utf-8") == original
+
+
+def test_finalize_rejects_temporary_manifest_symlink_without_touching_target(
+    tmp_path: Path,
+) -> None:
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "manifest.json").write_text(
+        json.dumps({"formal": True}),
+        encoding="utf-8",
+    )
+    external = tmp_path / "external.txt"
+    external.write_text("sentinel", encoding="utf-8")
+    temporary = run_dir / ".manifest.json.part"
+    temporary.symlink_to(external)
+
+    with pytest.raises(ValueError, match="temporary manifest already exists"):
+        finalize_evidence_run(run_dir)
+
+    assert temporary.is_symlink()
+    assert external.read_text(encoding="utf-8") == "sentinel"
+
+
+def test_finalize_rejects_stale_temporary_manifest(tmp_path: Path) -> None:
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "manifest.json").write_text(
+        json.dumps({"formal": True}),
+        encoding="utf-8",
+    )
+    temporary = run_dir / ".manifest.json.part"
+    temporary.write_text("stale", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="temporary manifest already exists"):
+        finalize_evidence_run(run_dir)
+
+    assert temporary.read_text(encoding="utf-8") == "stale"
+
+
 def test_formal_benchmark_finalizes_exports_with_frozen_protocol(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -486,6 +554,128 @@ def test_formal_gate_rejects_before_reading_inputs_or_matching(
 
     assert calls == Counter()
     assert not paths["output_root"].exists()
+
+
+@pytest.mark.parametrize("source_mode", ["manifest", "replay"])
+@pytest.mark.parametrize(
+    ("gate_case", "message"),
+    [
+        ("dirty", "formal run requires git_dirty=false"),
+        ("unauthorized", "formal test split is not authorized"),
+    ],
+)
+def test_formal_preflight_rejects_before_manifest_or_asset_hashing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    source_mode: str,
+    gate_case: str,
+    message: str,
+) -> None:
+    paths = _formal_cli_fixture(tmp_path)
+    argv = list(paths["argv"])
+    if source_mode == "replay":
+        cache_dir = tmp_path / "cache"
+        cache_dir.mkdir()
+        (cache_dir / "cache_manifest.json").write_text(
+            json.dumps({"observation_cache_hash": _CACHE_HASH}),
+            encoding="utf-8",
+        )
+        predictions_index = argv.index("--predictions")
+        argv[predictions_index : predictions_index + 2] = [
+            "--observation-cache",
+            str(cache_dir),
+        ]
+        manifest_index = argv.index("--observation-cache-manifest")
+        del argv[manifest_index : manifest_index + 2]
+        argv.extend(
+            [
+                "--clip",
+                "cache.mp4",
+                "--camera-id",
+                "camera-cache",
+                "--measurement-line",
+                "1",
+                "2",
+                "3",
+                "4",
+            ]
+        )
+    if gate_case == "unauthorized":
+        protocol_path = paths["protocol_path"]
+        protocol_path.write_text(
+            protocol_path.read_text(encoding="utf-8").replace(
+                "test_access_authorized: true",
+                "test_access_authorized: false",
+            ),
+            encoding="utf-8",
+        )
+    calls: Counter[str] = Counter()
+
+    def counted(name: str, result: object):
+        def call(*args: object, **kwargs: object) -> object:
+            calls[name] += 1
+            return result
+
+        return call
+
+    def git_run(command: list[str], **kwargs: object) -> SimpleNamespace:
+        stdout = "abc123\n" if command[1] == "rev-parse" else ""
+        if command[1] == "status" and gate_case == "dirty":
+            stdout = " M asset\n"
+        return SimpleNamespace(stdout=stdout)
+
+    monkeypatch.setattr(core_module.subprocess, "run", git_run)
+    monkeypatch.setattr(
+        run_speed_benchmark,
+        "_load_observation_cache_hash",
+        counted("cache_manifest", _CACHE_HASH),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        formal_module,
+        "sha256_file",
+        counted("sha256_file", "0" * 64),
+    )
+    monkeypatch.setattr(
+        core_module,
+        "sha256_file",
+        counted("sha256_file", "0" * 64),
+    )
+    monkeypatch.setattr(
+        run_speed_benchmark,
+        "sha256_file",
+        counted("sha256_file", "0" * 64),
+    )
+    monkeypatch.setattr(
+        run_speed_benchmark,
+        "load_observation_cache",
+        counted("observation_cache", ([], _CACHE_HASH)),
+    )
+    monkeypatch.setattr(
+        run_speed_benchmark,
+        "load_prediction_events_csv",
+        counted("predictions", []),
+    )
+    monkeypatch.setattr(
+        run_speed_benchmark,
+        "load_truth_events_csv",
+        counted("truth", []),
+    )
+    monkeypatch.setattr(
+        run_speed_benchmark,
+        "replay_observations",
+        counted("replay", ([], [])),
+    )
+    monkeypatch.setattr(
+        run_speed_benchmark.SpeedGroundTruthMatcher,
+        "match",
+        counted("match", []),
+    )
+
+    with pytest.raises(SystemExit, match=message):
+        run_speed_benchmark.main(argv)
+
+    assert calls == Counter()
 
 
 def test_formal_cache_configuration_is_frozen_before_loading_or_replay(

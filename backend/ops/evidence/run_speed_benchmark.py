@@ -5,6 +5,7 @@ import json
 import shlex
 import sys
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -27,6 +28,7 @@ from ops.evidence.core import (
 from ops.evidence.formal import (
     FormalRunProtocol,
     finalize_evidence_run,
+    validate_formal_preflight,
     validate_formal_provenance,
 )
 from ops.evidence.replay import replay_observations
@@ -76,49 +78,13 @@ def _run(argv: Sequence[str] | None = None) -> Path:
         parser.error("--observation-cache requires --clip, --camera-id and --measurement-line")
 
     formal_protocol = (
-        FormalRunProtocol.from_yaml(args.formal_protocol)
+        FormalRunProtocol.from_yaml(args.formal_protocol, hash_source=False)
         if args.formal_protocol is not None
         else None
     )
-    formal_fields = (
-        formal_protocol.provenance_fields(args.formal_protocol)
-        if formal_protocol is not None
-        else {}
-    )
-    if args.formal:
-        if not args.association_file.is_file():
-            raise SystemExit("formal run requires an existing association file")
-        if not args.statistical_protocol.is_file():
-            raise SystemExit("formal run requires an existing statistical protocol file")
 
     repo_root = Path(__file__).resolve().parents[3]
     profile = SpeedExperimentProfile.named(args.profile)
-    timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-    run_id = f"{timestamp}-{profile.name}"
-    cache_hash = None
-    dataset_paths = [args.truth_events]
-    if args.observation_cache:
-        cache_manifest = args.observation_cache / "cache_manifest.json"
-        cache_hash = json.loads(cache_manifest.read_text(encoding="utf-8"))[
-            "observation_cache_hash"
-        ]
-        dataset_paths.extend(
-            [
-                cache_manifest,
-                args.observation_cache / "observations.jsonl",
-            ]
-        )
-    elif args.observation_cache_manifest:
-        cache_hash = json.loads(args.observation_cache_manifest.read_text(encoding="utf-8"))[
-            "observation_cache_hash"
-        ]
-        dataset_paths.append(args.observation_cache_manifest)
-    if args.predictions is not None:
-        dataset_paths.append(args.predictions)
-    if args.association_file is not None:
-        dataset_paths.append(args.association_file)
-    if args.statistical_protocol is not None:
-        dataset_paths.append(args.statistical_protocol)
     config = {
         "profile": profile.name,
         "max_time_diff_s": args.max_time_diff,
@@ -130,6 +96,50 @@ def _run(argv: Sequence[str] | None = None) -> Path:
         "measurement_line": args.measurement_line,
         "random_seed": args.seed,
     }
+    repository_state = None
+    if formal_protocol is not None:
+        repository_state = repository_provenance(
+            repo_root,
+            config=config,
+            include_asset_hashes=False,
+        )
+        preflight_errors = validate_formal_preflight(repository_state, formal_protocol)
+        if preflight_errors:
+            raise SystemExit("\n".join(preflight_errors))
+        formal_protocol = replace(
+            formal_protocol,
+            source_hash=sha256_file(args.formal_protocol),
+        )
+        formal_fields = formal_protocol.provenance_fields(args.formal_protocol)
+        if not args.association_file.is_file():
+            raise SystemExit("formal run requires an existing association file")
+        if not args.statistical_protocol.is_file():
+            raise SystemExit("formal run requires an existing statistical protocol file")
+    else:
+        formal_fields = {}
+
+    timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    run_id = f"{timestamp}-{profile.name}"
+    cache_hash = None
+    dataset_paths = [args.truth_events]
+    if args.observation_cache:
+        cache_manifest = args.observation_cache / "cache_manifest.json"
+        cache_hash = _load_observation_cache_hash(cache_manifest)
+        dataset_paths.extend(
+            [
+                cache_manifest,
+                args.observation_cache / "observations.jsonl",
+            ]
+        )
+    elif args.observation_cache_manifest:
+        cache_hash = _load_observation_cache_hash(args.observation_cache_manifest)
+        dataset_paths.append(args.observation_cache_manifest)
+    if args.predictions is not None:
+        dataset_paths.append(args.predictions)
+    if args.association_file is not None:
+        dataset_paths.append(args.association_file)
+    if args.statistical_protocol is not None:
+        dataset_paths.append(args.statistical_protocol)
     command_values = (
         sys.argv if argv is None else ["python", "-m", "ops.evidence.run_speed_benchmark", *argv]
     )
@@ -142,6 +152,7 @@ def _run(argv: Sequence[str] | None = None) -> Path:
         observation_cache_hash=cache_hash,
         command=command,
         random_seed=args.seed,
+        repository_state=repository_state,
     )
     provenance["run_id"] = run_id
     if formal_protocol is not None:
@@ -197,6 +208,10 @@ def _run(argv: Sequence[str] | None = None) -> Path:
         if verification_errors:
             raise SystemExit("\n".join(verification_errors))
     return run_dir
+
+
+def _load_observation_cache_hash(path: Path) -> str:
+    return json.loads(path.read_text(encoding="utf-8"))["observation_cache_hash"]
 
 
 if __name__ == "__main__":

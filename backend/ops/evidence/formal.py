@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -56,7 +57,12 @@ class FormalRunProtocol:
             _require_sha256(self.source_hash, "source_hash")
 
     @classmethod
-    def from_yaml(cls, path: Path) -> FormalRunProtocol:
+    def from_yaml(
+        cls,
+        path: Path,
+        *,
+        hash_source: bool = True,
+    ) -> FormalRunProtocol:
         try:
             payload = yaml.safe_load(path.read_text(encoding="utf-8"))
         except (OSError, UnicodeError, yaml.YAMLError) as exc:
@@ -90,7 +96,7 @@ class FormalRunProtocol:
             parameters_frozen=payload["parameters_frozen"],
             test_access_authorized=payload["test_access_authorized"],
             acceptance_policy=EvidenceAcceptancePolicy.from_manifest(payload["acceptance_policy"]),
-            source_hash=sha256_file(path),
+            source_hash=sha256_file(path) if hash_source else None,
         )
 
     def provenance_fields(self, path: Path) -> dict[str, Any]:
@@ -181,12 +187,37 @@ def validate_formal_provenance(
     return errors
 
 
+def validate_formal_preflight(
+    repository_state: Mapping[str, object],
+    protocol: FormalRunProtocol,
+) -> list[str]:
+    errors: list[str] = []
+    if repository_state.get("git_dirty") is not False:
+        errors.append("formal run requires git_dirty=false")
+    if not protocol.parameters_frozen:
+        errors.append("formal run requires frozen parameters")
+    if protocol.dataset_split == "test" and not protocol.test_access_authorized:
+        errors.append("formal test split is not authorized")
+    if protocol.dataset_split == "test" and protocol.association_hash is None:
+        errors.append("formal test split requires association_hash")
+    if protocol.dataset_split == "test" and protocol.statistical_protocol_hash is None:
+        errors.append("formal test split requires statistical_protocol_hash")
+    return errors
+
+
 def finalize_evidence_run(
     run_dir: Path,
     *,
     verification_errors: Sequence[str] = (),
 ) -> dict[str, Any]:
     manifest_path = run_dir / "manifest.json"
+    temporary = run_dir / ".manifest.json.part"
+    if run_dir.is_symlink():
+        raise ValueError("formal run directory must not be a symlink")
+    if manifest_path.is_symlink():
+        raise ValueError("manifest.json must not be a symlink")
+    if temporary.is_symlink() or temporary.exists():
+        raise ValueError(f"temporary manifest already exists: {temporary}")
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError, UnicodeError) as exc:
@@ -197,12 +228,11 @@ def finalize_evidence_run(
         raise ValueError("cannot finalize a non-formal evidence run")
 
     output_hashes: dict[str, str] = {}
-    temporary = run_dir / ".manifest.json.part"
     for path in sorted(run_dir.rglob("*")):
-        if path in {manifest_path, temporary}:
-            continue
         if path.is_symlink():
             raise ValueError(f"formal run output must not be a symlink: {path}")
+        if path == manifest_path:
+            continue
         if not path.is_file():
             continue
         output_hashes[path.relative_to(run_dir).as_posix()] = sha256_file(path)
@@ -211,11 +241,18 @@ def finalize_evidence_run(
     manifest["formal_status"] = "invalid" if verification_errors else "verified"
     manifest["formal_verification_errors"] = list(verification_errors)
     manifest["finalized_at"] = datetime.now(UTC).isoformat()
-    temporary.write_text(
-        json.dumps(manifest, indent=2, sort_keys=True, ensure_ascii=False) + "\n",
-        encoding="utf-8",
-    )
-    temporary.replace(manifest_path)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        descriptor = os.open(temporary, flags, 0o600)
+    except FileExistsError as exc:
+        raise ValueError(f"temporary manifest already exists: {temporary}") from exc
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(manifest, indent=2, sort_keys=True, ensure_ascii=False) + "\n")
+        os.replace(temporary, manifest_path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
     return manifest
 
 

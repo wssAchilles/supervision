@@ -190,27 +190,37 @@ def repository_provenance(
     observation_cache_hash: str | None = None,
     command: str = "",
     random_seed: int = 0,
+    include_asset_hashes: bool = True,
+    repository_state: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    commit = subprocess.run(
-        ["git", "rev-parse", "HEAD"],
-        cwd=repo_root,
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.strip()
-    dirty = bool(
-        subprocess.run(
-            ["git", "status", "--porcelain"],
+    if repository_state is None:
+        commit = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
             cwd=repo_root,
             check=True,
             capture_output=True,
             text=True,
         ).stdout.strip()
-    )
+        dirty = bool(
+            subprocess.run(
+                ["git", "status", "--porcelain"],
+                cwd=repo_root,
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
+        )
+        state: dict[str, Any] = {"git_commit": commit, "git_dirty": dirty}
+    else:
+        state = {
+            "git_commit": repository_state.get("git_commit"),
+            "git_dirty": repository_state.get("git_dirty"),
+        }
+    if not include_asset_hashes:
+        return state
     lock_path = repo_root / "uv.lock"
     return {
-        "git_commit": commit,
-        "git_dirty": dirty,
+        **state,
         "dependency_lock_hash": sha256_file(lock_path) if lock_path.exists() else None,
         "configuration_hash": canonical_hash(dict(config)),
         "dataset_file_hashes": {
@@ -406,6 +416,10 @@ def verify_run(
     expected_policy: EvidenceAcceptancePolicy | None = None,
 ) -> list[str]:
     manifest_path = run_dir / "manifest.json"
+    if run_dir.is_symlink():
+        return ["evidence run directory must not be a symlink"]
+    if manifest_path.is_symlink():
+        return ["manifest.json must not be a symlink"]
     if not manifest_path.exists():
         return ["missing manifest.json"]
     try:

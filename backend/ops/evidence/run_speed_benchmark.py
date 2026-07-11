@@ -5,7 +5,6 @@ import json
 import shlex
 import sys
 from collections.abc import Sequence
-from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -79,7 +78,7 @@ def _run(argv: Sequence[str] | None = None) -> Path:
         parser.error("--observation-cache requires --clip, --camera-id and --measurement-line")
 
     formal_protocol = (
-        FormalRunProtocol.from_yaml(args.formal_protocol, hash_source=False)
+        FormalRunProtocol.from_yaml(args.formal_protocol)
         if args.formal_protocol is not None
         else None
     )
@@ -101,10 +100,6 @@ def _run(argv: Sequence[str] | None = None) -> Path:
         )
         if preflight_errors:
             raise SystemExit("\n".join(preflight_errors))
-        formal_protocol = replace(
-            formal_protocol,
-            source_hash=sha256_file(args.formal_protocol),
-        )
         formal_fields = formal_protocol.provenance_fields(args.formal_protocol)
         if not args.association_file.is_file():
             raise SystemExit("formal run requires an existing association file")

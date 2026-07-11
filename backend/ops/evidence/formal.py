@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from collections.abc import Mapping, Sequence
@@ -57,14 +58,10 @@ class FormalRunProtocol:
             _require_sha256(self.source_hash, "source_hash")
 
     @classmethod
-    def from_yaml(
-        cls,
-        path: Path,
-        *,
-        hash_source: bool = True,
-    ) -> FormalRunProtocol:
+    def from_yaml(cls, path: Path) -> FormalRunProtocol:
         try:
-            payload = yaml.safe_load(path.read_text(encoding="utf-8"))
+            source = path.read_bytes()
+            payload = yaml.safe_load(source.decode("utf-8"))
         except (OSError, UnicodeError, yaml.YAMLError) as exc:
             raise ValueError(f"invalid formal protocol YAML: {path}") from exc
         if not isinstance(payload, dict):
@@ -96,7 +93,7 @@ class FormalRunProtocol:
             parameters_frozen=payload["parameters_frozen"],
             test_access_authorized=payload["test_access_authorized"],
             acceptance_policy=EvidenceAcceptancePolicy.from_manifest(payload["acceptance_policy"]),
-            source_hash=sha256_file(path) if hash_source else None,
+            source_hash=hashlib.sha256(source).hexdigest(),
         )
 
     def provenance_fields(self, path: Path) -> dict[str, Any]:

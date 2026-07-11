@@ -128,6 +128,34 @@ acceptance_policy:
     assert fields["acceptance_policy_hash"]
 
 
+def test_formal_protocol_reads_and_hashes_the_same_bytes_once(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paths = _formal_cli_fixture(tmp_path)
+    protocol_path = paths["protocol_path"]
+    expected_bytes = protocol_path.read_bytes()
+    original_read_bytes = Path.read_bytes
+    calls: Counter[str] = Counter()
+
+    def read_bytes(path: Path) -> bytes:
+        if path == protocol_path:
+            calls["read_bytes"] += 1
+        return original_read_bytes(path)
+
+    def unexpected_sha256_file(path: Path) -> str:
+        calls["sha256_file"] += 1
+        raise AssertionError(f"unexpected sha256_file call: {path}")
+
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+    monkeypatch.setattr(formal_module, "sha256_file", unexpected_sha256_file)
+
+    protocol = FormalRunProtocol.from_yaml(protocol_path)
+
+    assert calls == Counter({"read_bytes": 1})
+    assert protocol.source_hash == hashlib.sha256(expected_bytes).hexdigest()
+
+
 def test_formal_protocol_rejects_unsupported_schema_and_unknown_fields(tmp_path: Path) -> None:
     paths = _formal_cli_fixture(tmp_path)
     protocol_path = paths["protocol_path"]
@@ -682,6 +710,78 @@ def test_formal_preflight_rejects_before_manifest_or_asset_hashing(
         run_speed_benchmark.main(argv)
 
     assert calls == Counter()
+
+
+def test_formal_protocol_change_after_preflight_is_rejected_before_inputs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paths = _formal_cli_fixture(tmp_path)
+    protocol_path = paths["protocol_path"]
+    calls: Counter[str] = Counter()
+    original_preflight = run_speed_benchmark.validate_formal_preflight
+
+    def replace_protocol(*args: object, **kwargs: object) -> list[str]:
+        errors = original_preflight(*args, **kwargs)
+        assert errors == []
+        protocol_path.write_text(
+            protocol_path.read_text(encoding="utf-8").replace(
+                "protocol_id: fixture_test_v1",
+                "protocol_id: replaced_test_v1",
+            ),
+            encoding="utf-8",
+        )
+        return errors
+
+    def counted(name: str, result: object):
+        def call(*args: object, **kwargs: object) -> object:
+            calls[name] += 1
+            return result
+
+        return call
+
+    monkeypatch.setattr(run_speed_benchmark, "validate_formal_preflight", replace_protocol)
+    monkeypatch.setattr(
+        run_speed_benchmark,
+        "repository_provenance",
+        lambda *args, **kwargs: _provenance(configuration_hash=paths["configuration_hash"]),
+    )
+    monkeypatch.setattr(
+        run_speed_benchmark,
+        "_load_observation_cache_hash",
+        counted("cache_manifest", _CACHE_HASH),
+    )
+    monkeypatch.setattr(
+        run_speed_benchmark,
+        "load_observation_cache",
+        counted("observation_cache", ([], _CACHE_HASH)),
+    )
+    monkeypatch.setattr(
+        run_speed_benchmark,
+        "load_prediction_events_csv",
+        counted("predictions", []),
+    )
+    monkeypatch.setattr(
+        run_speed_benchmark,
+        "load_truth_events_csv",
+        counted("truth", []),
+    )
+    monkeypatch.setattr(
+        run_speed_benchmark,
+        "replay_observations",
+        counted("replay", ([], [])),
+    )
+    monkeypatch.setattr(
+        run_speed_benchmark.SpeedGroundTruthMatcher,
+        "match",
+        counted("match", []),
+    )
+
+    with pytest.raises(ValueError, match="formal protocol file changed after loading"):
+        run_speed_benchmark.main(paths["argv"])
+
+    assert calls == Counter()
+    assert not paths["output_root"].exists()
 
 
 def test_formal_cache_configuration_is_frozen_before_loading_or_replay(

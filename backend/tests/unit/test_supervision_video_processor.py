@@ -321,6 +321,68 @@ def test_evidence_observations_keep_raw_tracker_when_metric_calibration_is_rejec
     }
 
 
+@pytest.mark.parametrize(
+    "bbox",
+    [
+        [float("nan"), 0.0, 20.0, 10.0],
+        [20.0, 0.0, 20.0, 10.0],
+        [10.0, 10.0, 20.0, 10.0],
+    ],
+    ids=["non_finite", "non_positive_width", "non_positive_height"],
+)
+def test_evidence_geometry_rejects_invalid_raw_bbox_before_correction(
+    bbox: list[float],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calibration = CalibrationService().compute_homography(
+        [
+            CalibrationPoint(0, 0, 0, 0),
+            CalibrationPoint(100, 0, 10, 0),
+            CalibrationPoint(100, 100, 10, 10),
+            CalibrationPoint(0, 100, 0, 10),
+        ]
+    )
+    processor = SupervisionVideoProcessor(
+        detector=FakeDetector(),
+        adapter=FakeAdapter(),
+        calibration=calibration,
+        zone=ZoneConfig("main_gate", [0, 5], [100, 5]),
+        fps=24.0,
+        calibration_context={
+            "calibration_source": "video_manual_preset",
+            "calibration_trusted": True,
+        },
+    )
+    track = Track(
+        tracker_id=1,
+        class_id=2,
+        class_name="car",
+        confidence=0.9,
+        xyxy=bbox,
+        first_seen_frame=1,
+        last_seen_frame=1,
+    )
+    corrector_called = False
+
+    def correct(**_: object) -> GroundContactPoint:
+        nonlocal corrector_called
+        corrector_called = True
+        return GroundContactPoint(
+            pixel=(15.0, 9.6),
+            raw_pixel=(15.0, 9.6),
+            confidence=1.0,
+            source="bbox_ground_contact",
+            measurement_source="bbox_ground_contact",
+        )
+
+    monkeypatch.setattr(processor._evidence_ground_contact_corrector, "correct", correct)
+
+    with pytest.raises(ValueError, match="cannot project evidence observation"):
+        processor._evidence_geometry(track, frame_index=1, timestamp_sec=0.0)
+
+    assert corrector_called is False
+
+
 def test_evidence_observations_exclude_flow_gap_predictions(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -457,8 +519,10 @@ def test_evidence_observations_fail_when_coordinate_contract_rejects_geometry() 
         )
 
 
-def test_evidence_observations_fall_back_to_base_transformer(
+@pytest.mark.parametrize("projection_failure", ["exception", "non_finite"])
+def test_evidence_observations_fail_when_selected_plane_projection_fails(
     monkeypatch: pytest.MonkeyPatch,
+    projection_failure: str,
 ) -> None:
     calibration = CalibrationService().compute_homography(
         [
@@ -482,21 +546,38 @@ def test_evidence_observations_fall_back_to_base_transformer(
     plane = processor.metric_plane_set.select((23.0, 9.6)).plane
     assert plane is not None
 
-    def fail_projection(*_: object) -> tuple[float, float]:
-        raise ValueError("plane projection failed")
+    base_transform_calls = 0
+
+    def invalid_plane_projection(*_: object) -> tuple[float, float]:
+        if projection_failure == "exception":
+            raise ValueError("plane projection failed")
+        return (float("inf"), 0.0)
+
+    def base_projection(*_: object) -> tuple[float, float]:
+        nonlocal base_transform_calls
+        base_transform_calls += 1
+        return (2.3, 0.96)
 
     monkeypatch.setattr(
         processor.plane_transformers[plane.plane_id],
         "transform_point",
-        fail_projection,
+        invalid_plane_projection,
     )
+    monkeypatch.setattr(processor.view_transformer, "transform_point", base_projection)
     monkeypatch.setattr(processor, "_update_track_speeds", lambda *_: {})
 
-    processor.process_frames(
-        [VideoFrame(np.zeros((8, 8, 3), dtype=np.uint8), frame_index=1, timestamp_sec=0.0)]
-    )
+    with pytest.raises(ValueError, match="cannot project evidence observation"):
+        processor.process_frames(
+            [
+                VideoFrame(
+                    np.zeros((8, 8, 3), dtype=np.uint8),
+                    frame_index=1,
+                    timestamp_sec=0.0,
+                )
+            ]
+        )
 
-    assert processor.evidence_observations()[0]["world_point"] == pytest.approx([2.3, 0.96])
+    assert base_transform_calls == 0
 
 
 @pytest.mark.parametrize(

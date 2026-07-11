@@ -2065,10 +2065,21 @@ class SupervisionVideoProcessor:
         frame_index: int,
         timestamp_sec: float,
     ) -> tuple[GroundContactPoint, tuple[float, float]]:
+        bbox = track.xyxy
+        if (
+            len(bbox) != 4
+            or not all(math.isfinite(value) for value in bbox)
+            or bbox[2] <= bbox[0]
+            or bbox[3] <= bbox[1]
+        ):
+            raise ValueError(
+                "cannot project evidence observation: "
+                f"frame_index={frame_index}, tracker_id={track.tracker_id}"
+            )
         contact_point = self._evidence_ground_contact_corrector.correct(
             tracker_id=track.tracker_id,
             class_id=track.class_id,
-            xyxy=track.xyxy,
+            xyxy=bbox,
             timestamp_sec=timestamp_sec,
         )
         contact_point = self._rectified_contact_point(contact_point)
@@ -2083,19 +2094,18 @@ class SupervisionVideoProcessor:
                 f"frame_index={frame_index}, tracker_id={track.tracker_id}"
             )
 
-        transformers = [self.view_transformer]
         selected_plane = self.metric_plane_set.select(contact_point.pixel).plane
+        transformer: ViewTransformer | None = self.view_transformer
         if selected_plane is not None:
-            plane_transformer = self.plane_transformers.get(selected_plane.plane_id)
-            if plane_transformer is not None and plane_transformer is not self.view_transformer:
-                transformers.insert(0, plane_transformer)
-        for transformer in transformers:
+            transformer = self.plane_transformers.get(selected_plane.plane_id)
+        if transformer is not None:
             try:
                 world_position = transformer.transform_point(*contact_point.pixel)
             except (ArithmeticError, IndexError, ValueError):
-                continue
-            if all(math.isfinite(value) for value in world_position):
-                return contact_point, world_position
+                pass
+            else:
+                if all(math.isfinite(value) for value in world_position):
+                    return contact_point, world_position
         raise ValueError(
             "cannot project evidence observation: "
             f"frame_index={frame_index}, tracker_id={track.tracker_id}"

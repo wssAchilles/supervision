@@ -211,6 +211,30 @@ def test_load_ground_truth_rejects_duplicate_raw_measurement(tmp_path: Path) -> 
         )
 
 
+def test_load_ground_truth_rejects_duplicate_radar_record_with_different_anchors(
+    tmp_path: Path,
+) -> None:
+    radar_xml = '<radar frame_start="71" frame_end="111" speed="56.65" />'
+    first = _vehicle_xml(radar_xml=radar_xml, include_root=False)
+    second = _vehicle_xml(
+        iframe=72,
+        region_xml='<region x="1200" y="700" w="80" h="30" />',
+        radar_xml=radar_xml,
+        include_root=False,
+    )
+    xml = _write_xml(
+        tmp_path,
+        f"<GroundTruthRoot><gtruth>{first}{second}</gtruth></GroundTruthRoot>",
+    )
+
+    with pytest.raises(ValueError, match="duplicate UTFPR raw measurement"):
+        UTFPRSpeedAdapter().load_ground_truth(
+            xml,
+            set_id="Set01",
+            clip="set01.mp4",
+        )
+
+
 @pytest.mark.parametrize(
     "payload, error",
     [
@@ -253,11 +277,12 @@ def test_load_ground_truth_propagates_missing_file(tmp_path: Path) -> None:
 
 def _vehicle_xml(
     *,
+    iframe: int = 71,
     region_xml: str = '<region x="1632" y="930" w="106" h="35" />',
     radar_xml: str,
     include_root: bool = True,
 ) -> str:
-    vehicle = f"""<vehicle iframe="71" lane="3" moto="False" plate="True" radar="True">
+    vehicle = f"""<vehicle iframe="{iframe}" lane="3" moto="False" plate="True" radar="True">
       {region_xml}
       {radar_xml}
     </vehicle>"""

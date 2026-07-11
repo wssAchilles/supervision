@@ -41,9 +41,7 @@ class UTFPRSpeedAdapter:
                 str,
                 int,
                 int,
-                int,
                 str,
-                tuple[float, float, float, float],
                 float,
                 str,
             ]
@@ -79,11 +77,9 @@ class UTFPRSpeedAdapter:
             class_name = "motorcycle" if motorcycle else "vehicle"
             raw_identity = (
                 clip,
-                iframe,
                 frame_start,
                 frame_end,
                 lane,
-                anchor_bbox,
                 speed,
                 class_name,
             )

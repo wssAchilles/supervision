@@ -12,6 +12,8 @@ from pathlib import Path
 from typing import Any
 
 from domain.speed.evidence import (
+    AssociationStatus,
+    GroundTruthAssociation,
     MatchStatus,
     PredictedCrossingEvent,
     SpeedExperimentProfile,
@@ -24,6 +26,7 @@ _OBSERVATION_FIELDS = {
     "frame_index",
     "timestamp_s",
     "tracker_id",
+    "class_id",
     "class_name",
     "bbox",
     "detection_confidence",
@@ -105,6 +108,10 @@ def load_truth_events_csv(path: Path) -> list[SpeedGroundTruthEvent]:
             gt_speed_kmh=float(row["gt_speed_kmh"]),
             source=row["source"],
             confidence=float(row.get("confidence") or 1.0),
+            frame_start=_optional_int(row.get("frame_start")),
+            frame_end=_optional_int(row.get("frame_end")),
+            anchor_bbox_xyxy=_optional_bbox(row.get("anchor_bbox_xyxy")),
+            eligible_group=_optional_text(row.get("eligible_group")),
         )
         for row in _read_csv(path)
     ]
@@ -132,7 +139,35 @@ def load_prediction_events_csv(path: Path) -> list[PredictedCrossingEvent]:
 
 
 def write_truth_events_csv(path: Path, events: Iterable[SpeedGroundTruthEvent]) -> None:
-    _write_csv(path, [asdict(event) for event in events])
+    _write_csv(path, [_truth_event_row(event) for event in events])
+
+
+def load_ground_truth_associations_csv(path: Path) -> list[GroundTruthAssociation]:
+    associations = [
+        GroundTruthAssociation(
+            dataset_id=row["dataset_id"],
+            clip=row["clip"],
+            camera_id=row["camera_id"],
+            measurement_id=row["measurement_id"],
+            status=AssociationStatus(row["status"]),
+            tracker_id=_optional_int(row.get("tracker_id")),
+            spatial_compatible=_optional_bool(row.get("spatial_compatible")),
+            temporal_overlap_frames=_optional_int(row.get("temporal_overlap_frames")),
+            exclusion_reason=_optional_text(row.get("exclusion_reason")),
+        )
+        for row in _read_csv(path)
+    ]
+    _reject_duplicate_associations(associations)
+    return sorted(associations, key=_association_sort_key)
+
+
+def write_ground_truth_associations_csv(
+    path: Path,
+    associations: Iterable[GroundTruthAssociation],
+) -> None:
+    rows = list(associations)
+    _reject_duplicate_associations(rows)
+    _write_csv(path, [asdict(item) for item in sorted(rows, key=_association_sort_key)])
 
 
 def write_observation_cache(
@@ -142,9 +177,7 @@ def write_observation_cache(
 ) -> str:
     rows = [dict(row) for row in observations]
     for index, row in enumerate(rows):
-        missing = sorted(_OBSERVATION_FIELDS - row.keys())
-        if missing:
-            raise ValueError(f"observation {index} missing fields: {', '.join(missing)}")
+        _validate_observation_fields(row, index)
     cache_hash = canonical_hash({"metadata": dict(metadata), "observations": rows})
     cache_dir.mkdir(parents=True, exist_ok=True)
     with (cache_dir / "observations.jsonl").open("w", encoding="utf-8") as handle:
@@ -164,6 +197,10 @@ def load_observation_cache(cache_dir: Path) -> tuple[list[dict[str, Any]], str]:
         for line in (cache_dir / "observations.jsonl").read_text(encoding="utf-8").splitlines()
         if line.strip()
     ]
+    for index, row in enumerate(rows):
+        if not isinstance(row, dict):
+            raise ValueError(f"observation {index} must be a JSON object")
+        _validate_observation_fields(row, index)
     metadata = {
         key: value
         for key, value in manifest.items()
@@ -188,7 +225,7 @@ def write_evidence_run(
     truths = list(truth_events)
     match_rows = list(matches)
     run_dir.mkdir(parents=True, exist_ok=False)
-    _write_csv(run_dir / "truth_events.csv", [asdict(event) for event in truths])
+    write_truth_events_csv(run_dir / "truth_events.csv", truths)
     _write_csv(run_dir / "match_results.csv", [asdict(item) for item in match_rows])
     _write_json(run_dir / "metrics.json", build_match_metrics(match_rows))
     _write_csv(run_dir / "stratified_metrics.csv", _stratified_metrics(match_rows))
@@ -391,6 +428,7 @@ def _stratified_metrics(matches: list[SpeedGroundTruthMatch]) -> list[dict[str, 
         "speed_band": _speed_band,
         "distance_band": lambda item: item.distance_band or "unknown",
         "occlusion_band": lambda item: item.occlusion_band or "unknown",
+        "eligible_group": lambda item: item.eligible_group or "unassigned",
     }
     for dimension, getter in dimensions.items():
         groups: dict[str, list[SpeedGroundTruthMatch]] = {}
@@ -414,6 +452,41 @@ def _write_json(path: Path, value: Any) -> None:
         json.dumps(value, indent=2, sort_keys=True, ensure_ascii=False) + "\n",
         encoding="utf-8",
     )
+
+
+def _truth_event_row(event: SpeedGroundTruthEvent) -> dict[str, Any]:
+    row = asdict(event)
+    row["anchor_bbox_xyxy"] = (
+        json.dumps(event.anchor_bbox_xyxy, separators=(",", ":"))
+        if event.anchor_bbox_xyxy is not None
+        else None
+    )
+    return row
+
+
+def _association_sort_key(item: GroundTruthAssociation) -> tuple[str, str, str, str]:
+    return item.dataset_id, item.clip, item.camera_id, item.measurement_id
+
+
+def _reject_duplicate_associations(associations: Iterable[GroundTruthAssociation]) -> None:
+    seen: set[str] = set()
+    for association in associations:
+        if association.measurement_id in seen:
+            raise ValueError(f"duplicate measurement_id: {association.measurement_id}")
+        seen.add(association.measurement_id)
+
+
+def _validate_observation_fields(row: Mapping[str, Any], index: int) -> None:
+    missing = sorted(_OBSERVATION_FIELDS - row.keys())
+    unexpected = sorted(row.keys() - _OBSERVATION_FIELDS)
+    if not missing and not unexpected:
+        return
+    details: list[str] = []
+    if missing:
+        details.append("missing: " + ", ".join(missing))
+    if unexpected:
+        details.append("unexpected: " + ", ".join(unexpected))
+    raise ValueError(f"observation {index} field mismatch: {'; '.join(details)}")
 
 
 def _write_csv(path: Path, rows: Sequence[Mapping[str, Any]]) -> None:
@@ -442,3 +515,23 @@ def _optional_float(value: str | None) -> float | None:
 
 def _optional_int(value: str | None) -> int | None:
     return int(value) if value not in {None, "", "None"} else None
+
+
+def _optional_bool(value: str | None) -> bool | None:
+    if value in {None, "", "None"}:
+        return None
+    normalized = value.strip().lower()
+    if normalized in {"true", "1"}:
+        return True
+    if normalized in {"false", "0"}:
+        return False
+    raise ValueError(f"invalid boolean value: {value}")
+
+
+def _optional_bbox(value: str | None) -> tuple[float, float, float, float] | None:
+    if value in {None, "", "None"}:
+        return None
+    parsed = json.loads(value)
+    if not isinstance(parsed, list) or len(parsed) != 4:
+        raise ValueError("anchor_bbox_xyxy must be a JSON array with four coordinates")
+    return float(parsed[0]), float(parsed[1]), float(parsed[2]), float(parsed[3])

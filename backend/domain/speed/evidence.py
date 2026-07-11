@@ -17,6 +17,12 @@ class MatchStatus(StrEnum):
     UNMATCHED_PREDICTION = "unmatched_prediction"
 
 
+class AssociationStatus(StrEnum):
+    ASSOCIATED = "associated"
+    AMBIGUOUS = "ambiguous"
+    UNMATCHED = "unmatched"
+
+
 @dataclass(frozen=True)
 class SpeedGroundTruthEvent:
     dataset_id: str
@@ -31,10 +37,40 @@ class SpeedGroundTruthEvent:
     frame_index: int | None = None
     lane_id: str | None = None
     class_name: str = "vehicle"
+    frame_start: int | None = None
+    frame_end: int | None = None
+    anchor_bbox_xyxy: tuple[float, float, float, float] | None = None
+    eligible_group: str | None = None
 
     def __post_init__(self) -> None:
-        if self.timestamp_s is None and self.frame_index is None:
-            raise ValueError("ground-truth event requires timestamp_s or frame_index")
+        has_interval = self.frame_start is not None or self.frame_end is not None
+        if (self.frame_start is None) != (self.frame_end is None):
+            raise ValueError("frame_start and frame_end must be provided together")
+        if self.frame_start is not None and self.frame_end is not None:
+            if (
+                isinstance(self.frame_start, bool)
+                or isinstance(self.frame_end, bool)
+                or not isinstance(self.frame_start, int)
+                or not isinstance(self.frame_end, int)
+            ):
+                raise ValueError("frame_start and frame_end must be integers")
+            if self.frame_start < 0 or self.frame_end < self.frame_start:
+                raise ValueError("frame_end must be greater than or equal to frame_start")
+        if self.timestamp_s is None and self.frame_index is None and not has_interval:
+            raise ValueError(
+                "ground-truth event requires timestamp_s, frame_index, or a frame interval"
+            )
+        if self.anchor_bbox_xyxy is not None:
+            if len(self.anchor_bbox_xyxy) != 4:
+                raise ValueError("anchor_bbox_xyxy must contain four coordinates")
+            coordinates = tuple(float(value) for value in self.anchor_bbox_xyxy)
+            if not all(math.isfinite(value) for value in coordinates):
+                raise ValueError("anchor_bbox_xyxy coordinates must be finite")
+            x1, y1, x2, y2 = coordinates
+            if x2 <= x1 or y2 <= y1:
+                raise ValueError("anchor_bbox_xyxy must have positive area")
+        if self.eligible_group is not None and not self.eligible_group.strip():
+            raise ValueError("eligible_group must not be empty")
         if not math.isfinite(self.gt_speed_kmh) or self.gt_speed_kmh < 0:
             raise ValueError("gt_speed_kmh must be a finite non-negative value")
         if not 0.0 <= self.confidence <= 1.0:
@@ -42,6 +78,48 @@ class SpeedGroundTruthEvent:
         for field_name in ("dataset_id", "clip", "camera_id", "measurement_id", "source"):
             if not str(getattr(self, field_name)).strip():
                 raise ValueError(f"{field_name} must not be empty")
+
+
+@dataclass(frozen=True)
+class GroundTruthAssociation:
+    dataset_id: str
+    clip: str
+    camera_id: str
+    measurement_id: str
+    status: AssociationStatus
+    tracker_id: int | None = None
+    spatial_compatible: bool | None = None
+    temporal_overlap_frames: int | None = None
+    exclusion_reason: str | None = None
+
+    def __post_init__(self) -> None:
+        for field_name in ("dataset_id", "clip", "camera_id", "measurement_id"):
+            if not str(getattr(self, field_name)).strip():
+                raise ValueError(f"{field_name} must not be empty")
+        if not isinstance(self.status, AssociationStatus):
+            raise ValueError("status must be an AssociationStatus")
+        if self.spatial_compatible is not None and not isinstance(self.spatial_compatible, bool):
+            raise ValueError("spatial_compatible must be a boolean")
+        if self.temporal_overlap_frames is not None and (
+            isinstance(self.temporal_overlap_frames, bool)
+            or not isinstance(self.temporal_overlap_frames, int)
+            or self.temporal_overlap_frames < 0
+        ):
+            raise ValueError("temporal_overlap_frames must be a non-negative integer")
+        if self.status is AssociationStatus.ASSOCIATED:
+            if self.tracker_id is None:
+                raise ValueError("associated ground truth requires tracker_id")
+            if self.spatial_compatible is not True:
+                raise ValueError("associated ground truth requires spatial_compatible=true")
+            if not self.temporal_overlap_frames:
+                raise ValueError("associated ground truth requires temporal_overlap_frames > 0")
+            if self.exclusion_reason:
+                raise ValueError("associated ground truth must not set exclusion_reason")
+            return
+        if self.tracker_id is not None:
+            raise ValueError("non-associated ground truth must not set tracker_id")
+        if self.exclusion_reason is None or not self.exclusion_reason.strip():
+            raise ValueError("non-associated ground truth requires exclusion_reason")
 
 
 @dataclass(frozen=True)
@@ -103,6 +181,7 @@ class SpeedGroundTruthMatch:
     distance_band: str | None = None
     occlusion_band: str | None = None
     exclusion_reason: str | None = None
+    eligible_group: str | None = None
 
 
 class SpeedGroundTruthMatcher:
@@ -256,6 +335,7 @@ class SpeedGroundTruthMatcher:
             lane_id=truth.lane_id,
             truth_frame_index=truth.frame_index,
             exclusion_reason=reason,
+            eligible_group=truth.eligible_group,
         )
 
     @staticmethod
@@ -303,6 +383,7 @@ class SpeedGroundTruthMatcher:
             speed_confidence=prediction.speed_confidence,
             distance_band=prediction.distance_band,
             occlusion_band=prediction.occlusion_band,
+            eligible_group=truth.eligible_group,
         )
 
 
@@ -347,12 +428,25 @@ def build_match_metrics(matches: Iterable[SpeedGroundTruthMatch]) -> dict[str, A
     rejected_truth_count = sum(
         row.status in {MatchStatus.AMBIGUOUS, MatchStatus.UNMATCHED_TRUTH} for row in rows
     )
+    eligible_truth_count = sum(
+        row.eligible_group is not None
+        and row.status in {MatchStatus.MATCHED, MatchStatus.AMBIGUOUS, MatchStatus.UNMATCHED_TRUTH}
+        for row in rows
+    )
+    eligible_matched_count = sum(
+        row.eligible_group is not None and row.status is MatchStatus.MATCHED for row in rows
+    )
+    eligible_truth_coverage = (
+        eligible_matched_count / eligible_truth_count if eligible_truth_count else None
+    )
     if not matched:
         return {
             "available": truth_count > 0,
             "proxy_only": False,
             "matched_count": 0,
             "truth_count": truth_count,
+            "eligible_truth_count": eligible_truth_count,
+            "eligible_truth_coverage": eligible_truth_coverage,
             "match_rate": 0.0 if truth_count else None,
             "valid_prediction_coverage": 0.0 if prediction_count else None,
             "rejection_rate": rejected_truth_count / truth_count if truth_count else None,
@@ -375,6 +469,8 @@ def build_match_metrics(matches: Iterable[SpeedGroundTruthMatch]) -> dict[str, A
         "proxy_only": False,
         "matched_count": len(matched),
         "truth_count": truth_count,
+        "eligible_truth_count": eligible_truth_count,
+        "eligible_truth_coverage": eligible_truth_coverage,
         "unmatched_truth_count": sum(row.status is MatchStatus.UNMATCHED_TRUTH for row in rows),
         "ambiguous_count": sum(row.status is MatchStatus.AMBIGUOUS for row in rows),
         "unmatched_prediction_count": unmatched_prediction_count,

@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pytest
 from domain.speed.evidence import (
+    AssociationStatus,
+    GroundTruthAssociation,
     PredictedCrossingEvent,
     SpeedExperimentProfile,
     SpeedGroundTruthEvent,
@@ -14,10 +16,14 @@ from domain.speed.evidence import (
 from ops.evidence.core import (
     aggregate_ablation_runs,
     export_thesis_results,
+    load_ground_truth_associations_csv,
     load_observation_cache,
+    load_truth_events_csv,
     verify_run,
     write_evidence_run,
+    write_ground_truth_associations_csv,
     write_observation_cache,
+    write_truth_events_csv,
 )
 from ops.evidence.replay import replay_observations
 
@@ -63,6 +69,7 @@ def test_observation_cache_hash_is_canonical(tmp_path: Path) -> None:
             "frame_index": 1,
             "timestamp_s": 0.02,
             "tracker_id": 3,
+            "class_id": 2,
             "class_name": "car",
             "bbox": [1, 2, 3, 4],
             "detection_confidence": 0.9,
@@ -80,6 +87,119 @@ def test_observation_cache_hash_is_canonical(tmp_path: Path) -> None:
     loaded, loaded_hash = load_observation_cache(tmp_path / "a")
     assert loaded == observations
     assert loaded_hash == first
+
+
+@pytest.mark.parametrize(
+    ("field_update", "message"),
+    [
+        ({"class_id": None}, "missing: class_id"),
+        ({"speed_kmh": 50.0}, "unexpected: speed_kmh"),
+        ({"profile": "full"}, "unexpected: profile"),
+    ],
+)
+def test_observation_cache_rejects_missing_or_derived_fields(
+    tmp_path: Path,
+    field_update: dict[str, object],
+    message: str,
+) -> None:
+    observation = {
+        "frame_index": 1,
+        "timestamp_s": 0.02,
+        "tracker_id": 3,
+        "class_id": 2,
+        "class_name": "car",
+        "bbox": [1, 2, 3, 4],
+        "detection_confidence": 0.9,
+        "ground_contact_point": [2, 4],
+        "world_point": [1.0, 2.0],
+        "calibration_quality": 0.8,
+    }
+    if field_update == {"class_id": None}:
+        observation.pop("class_id")
+    else:
+        observation.update(field_update)
+
+    with pytest.raises(ValueError, match=message):
+        write_observation_cache(tmp_path / "cache", [observation], {"clip": "clip.mp4"})
+
+
+def test_observation_cache_load_rejects_schema_drift(tmp_path: Path) -> None:
+    observations = [
+        {
+            "frame_index": 1,
+            "timestamp_s": 0.02,
+            "tracker_id": 3,
+            "class_id": 2,
+            "class_name": "car",
+            "bbox": [1, 2, 3, 4],
+            "detection_confidence": 0.9,
+            "ground_contact_point": [2, 4],
+            "world_point": [1.0, 2.0],
+            "calibration_quality": 0.8,
+        }
+    ]
+    cache_dir = tmp_path / "cache"
+    write_observation_cache(cache_dir, observations, {"clip": "clip.mp4"})
+    row = json.loads((cache_dir / "observations.jsonl").read_text())
+    row["speed_kmh"] = 50.0
+    (cache_dir / "observations.jsonl").write_text(json.dumps(row) + "\n")
+
+    with pytest.raises(ValueError, match="unexpected: speed_kmh"):
+        load_observation_cache(cache_dir)
+
+
+def test_truth_csv_round_trip_preserves_interval_bbox_and_legacy_rows(tmp_path: Path) -> None:
+    events = [
+        SpeedGroundTruthEvent(
+            dataset_id="utfpr",
+            clip="set01_video01",
+            camera_id="utfpr_set01",
+            measurement_id="truth-1",
+            measurement_line="speed_belt",
+            gt_speed_kmh=56.65,
+            source="utfpr_inductive_loop",
+            frame_start=71,
+            frame_end=111,
+            anchor_bbox_xyxy=(1632.0, 930.0, 1738.0, 965.0),
+            eligible_group="utfpr_radar",
+        ),
+        _events()[0][0],
+    ]
+    path = tmp_path / "truth.csv"
+
+    write_truth_events_csv(path, events)
+
+    assert load_truth_events_csv(path) == events
+
+
+def test_association_csv_is_sorted_and_rejects_duplicate_measurements(tmp_path: Path) -> None:
+    associations = [
+        GroundTruthAssociation(
+            dataset_id="utfpr",
+            clip="set01_video02",
+            camera_id="utfpr_set01",
+            measurement_id="truth-2",
+            status=AssociationStatus.UNMATCHED,
+            exclusion_reason="no_candidate",
+        ),
+        GroundTruthAssociation(
+            dataset_id="utfpr",
+            clip="set01_video01",
+            camera_id="utfpr_set01",
+            measurement_id="truth-1",
+            status=AssociationStatus.ASSOCIATED,
+            tracker_id=7,
+            spatial_compatible=True,
+            temporal_overlap_frames=20,
+        ),
+    ]
+    path = tmp_path / "associations.csv"
+
+    write_ground_truth_associations_csv(path, associations)
+
+    assert load_ground_truth_associations_csv(path) == list(reversed(associations))
+    with pytest.raises(ValueError, match="duplicate measurement_id: truth-1"):
+        write_ground_truth_associations_csv(path, [associations[1], associations[1]])
 
 
 def test_evidence_run_is_auditable_and_exports_latex(tmp_path: Path) -> None:
@@ -119,6 +239,8 @@ def test_evidence_run_is_auditable_and_exports_latex(tmp_path: Path) -> None:
     assert "2.000" in table
     assert (run_dir / "matching_sensitivity.json").exists()
     assert (run_dir / "figures" / "speed_error_summary.png").exists()
+    stratified = (run_dir / "stratified_metrics.csv").read_text()
+    assert "eligible_group" in stratified
 
 
 def test_verify_run_detects_modified_output(tmp_path: Path) -> None:

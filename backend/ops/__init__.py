@@ -1,0 +1,1 @@
+"""Offline operational entry points."""

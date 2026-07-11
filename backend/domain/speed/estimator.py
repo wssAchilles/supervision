@@ -10,6 +10,7 @@ from shared.configs.constants import DEFAULT_MAX_SPEED_KMH, DEFAULT_MIN_DISPLACE
 
 from domain.motion.models import MotionProfile
 from domain.speed.adaptive_noise import AdaptiveMeasurementNoiseController
+from domain.speed.evidence import SpeedExperimentProfile
 from domain.speed.filters import max_speed_filter, min_displacement_filter
 from domain.speed.kalman import (
     ConstantAccelerationKalmanFilter2D,
@@ -55,6 +56,7 @@ class SpeedEstimator:
         max_speed_kmh: float = DEFAULT_MAX_SPEED_KMH,
         position_rmse_m: float = 0.1,
         timestamp_uncertainty_sec: float = 0.0,
+        experiment_profile: SpeedExperimentProfile | None = None,
     ) -> None:
         self.view_transformer = view_transformer
         self.smoothing_window = smoothing_window
@@ -62,6 +64,7 @@ class SpeedEstimator:
         self.max_speed_kmh = max_speed_kmh
         self.position_rmse_m = position_rmse_m
         self.timestamp_uncertainty_sec = timestamp_uncertainty_sec
+        self.experiment_profile = experiment_profile or SpeedExperimentProfile.default()
         self._histories: dict[int, TrackHistory] = {}
         self._latest_records: dict[int, SpeedRecord] = {}
         self._kalman_filters: dict[
@@ -103,6 +106,15 @@ class SpeedEstimator:
                 pixel_center,
                 timestamp_sec,
                 process_noise=process_noise,
+            )
+        if not self.experiment_profile.use_adaptive_fusion:
+            return self._legacy_update(
+                tracker_id,
+                pixel_center,
+                timestamp_sec,
+                process_noise=(
+                    motion_profile.process_noise if self.experiment_profile.use_kalman else None
+                ),
             )
         if not motion_profile.should_estimate_speed:
             return None
@@ -222,9 +234,7 @@ class SpeedEstimator:
                 rejection_reason=(
                     pedestrian_result.geometry_rejection_reason
                     if pedestrian_result.scale_drift_detected
-                    else
-                    perspective_result.geometry_rejection_reason
-                    or hard_rejection_reason
+                    else perspective_result.geometry_rejection_reason or hard_rejection_reason
                 ),
                 position_rmse_m=effective_position_rmse_m,
                 position_sigma_m=local_uncertainty.position_sigma_m,
@@ -363,8 +373,7 @@ class SpeedEstimator:
             state_speed_kmh > 1e-6
             and regression.speed_kmh > 1e-6
             and self._velocity_angle_deg(state_velocity, regression.velocity_mps) <= 35.0
-            and abs(state_speed_kmh - regression.speed_kmh) / max(regression.speed_kmh, 1.0)
-            <= 0.45
+            and abs(state_speed_kmh - regression.speed_kmh) / max(regression.speed_kmh, 1.0) <= 0.45
         ):
             regression_velocity = (
                 regression.velocity_mps[0] * 0.55 + state_velocity[0] * 0.45,
@@ -427,9 +436,7 @@ class SpeedEstimator:
                 rejection_reason=(
                     pedestrian_result.geometry_rejection_reason
                     if pedestrian_result.scale_drift_detected
-                    else
-                    perspective_result.geometry_rejection_reason
-                    or hard_rejection_reason
+                    else perspective_result.geometry_rejection_reason or hard_rejection_reason
                 ),
                 window_residual_m=regression.residual_m,
                 position_rmse_m=effective_position_rmse_m,
@@ -560,9 +567,7 @@ class SpeedEstimator:
                 motion_profile.category == "low_inertia_dynamic"
                 and fused_speed_kmh > motion_profile.max_speed_kmh
             )
-            pedestrian_far_speed = (
-                pedestrian_outlier and (local_scale_percentile or 0.0) >= 0.80
-            )
+            pedestrian_far_speed = pedestrian_outlier and (local_scale_percentile or 0.0) >= 0.80
             if pedestrian_far_speed and not pedestrian_result.scale_drift_detected:
                 pedestrian_result = PedestrianScaleDriftResult(
                     True,
@@ -668,13 +673,9 @@ class SpeedEstimator:
             far_near_speed_ratio=perspective_result.far_near_speed_ratio,
             geometry_rejection_reason=perspective_result.geometry_rejection_reason,
             pedestrian_scale_drift_detected=pedestrian_result.scale_drift_detected,
-            speed_inverse_height_correlation=(
-                pedestrian_result.speed_inverse_height_correlation
-            ),
+            speed_inverse_height_correlation=(pedestrian_result.speed_inverse_height_correlation),
             height_consistency_score=pedestrian_result.height_consistency_score,
-            recommended_speed_scale_factor=(
-                pedestrian_result.recommended_speed_scale_factor
-            ),
+            recommended_speed_scale_factor=(pedestrian_result.recommended_speed_scale_factor),
             pedestrian_geometry_model_reference=pedestrian_result.model_reference,
             plane_id=plane_id,
             contact_source=measurement_source,
@@ -850,9 +851,7 @@ class SpeedEstimator:
             world_x=world_position[0],
             world_y=world_position[1],
             speed_uncertainty_kmh=(
-                previous.speed_uncertainty_kmh
-                if keep_previous and previous is not None
-                else None
+                previous.speed_uncertainty_kmh if keep_previous and previous is not None else None
             ),
             speed_confidence=(
                 previous.speed_confidence if keep_previous and previous is not None else None
@@ -869,9 +868,7 @@ class SpeedEstimator:
             quality_label=quality_label,
             rejection_reason=rejection_reason,
             track_age_frames=(
-                len(self._histories[tracker_id].positions)
-                if tracker_id in self._histories
-                else 0
+                len(self._histories[tracker_id].positions) if tracker_id in self._histories else 0
             ),
             measurement_source=measurement_source,
             measurement_confidence=measurement_confidence,
@@ -996,13 +993,9 @@ class SpeedEstimator:
             far_near_speed_ratio=perspective_result.far_near_speed_ratio,
             geometry_rejection_reason=perspective_result.geometry_rejection_reason,
             pedestrian_scale_drift_detected=pedestrian_result.scale_drift_detected,
-            speed_inverse_height_correlation=(
-                pedestrian_result.speed_inverse_height_correlation
-            ),
+            speed_inverse_height_correlation=(pedestrian_result.speed_inverse_height_correlation),
             height_consistency_score=pedestrian_result.height_consistency_score,
-            recommended_speed_scale_factor=(
-                pedestrian_result.recommended_speed_scale_factor
-            ),
+            recommended_speed_scale_factor=(pedestrian_result.recommended_speed_scale_factor),
             pedestrian_geometry_model_reference=pedestrian_result.model_reference,
             velocity_x_mps=None,
             velocity_y_mps=None,
@@ -1160,11 +1153,7 @@ class SpeedEstimator:
         if len(bbox_xyxy) != 4:
             return empty
         x1, y1, x2, y2 = [float(value) for value in bbox_xyxy]
-        height = (
-            float(bbox_height_px)
-            if bbox_height_px is not None
-            else max(y2 - y1, 1.0)
-        )
+        height = float(bbox_height_px) if bbox_height_px is not None else max(y2 - y1, 1.0)
         if height <= 0.0:
             return empty
         bbox_top = ((x1 + x2) / 2.0, y1)
@@ -1238,10 +1227,9 @@ class SpeedEstimator:
         latest_timestamp = history.timestamps[-1]
         window_start = latest_timestamp - regression_window_sec
         samples: list[tuple[float, tuple[float, float], float, float, float | None]] = []
-        has_quality = (
-            len(history.measurement_confidences) == len(history.timestamps)
-            and len(history.position_sigmas_m) == len(history.timestamps)
-        )
+        has_quality = len(history.measurement_confidences) == len(history.timestamps) and len(
+            history.position_sigmas_m
+        ) == len(history.timestamps)
         has_scale_percentiles = len(history.local_scale_percentiles) == len(
             history.timestamps,
         )
@@ -1282,8 +1270,7 @@ class SpeedEstimator:
         )
         centered_t = [timestamp - mean_t for timestamp in timestamps]
         denominator = sum(
-            weight * value * value
-            for weight, value in zip(base_weights, centered_t, strict=True)
+            weight * value * value for weight, value in zip(base_weights, centered_t, strict=True)
         )
         if denominator <= 1e-9:
             return None
@@ -1344,18 +1331,18 @@ class SpeedEstimator:
     ) -> tuple[float, float]:
         weight_sum = max(sum(weights), 1e-9)
         intercept = (
-            sum(weight * value for weight, value in zip(weights, values, strict=True))
-            / weight_sum
+            sum(weight * value for weight, value in zip(weights, values, strict=True)) / weight_sum
         )
-        denominator = sum(
-            weight * dt * dt for weight, dt in zip(weights, centered_t, strict=True)
-        )
+        denominator = sum(weight * dt * dt for weight, dt in zip(weights, centered_t, strict=True))
         if denominator <= 1e-9:
             return float(intercept), 0.0
-        slope = sum(
-            weight * dt * (value - intercept)
-            for weight, dt, value in zip(weights, centered_t, values, strict=True)
-        ) / denominator
+        slope = (
+            sum(
+                weight * dt * (value - intercept)
+                for weight, dt, value in zip(weights, centered_t, values, strict=True)
+            )
+            / denominator
+        )
         return float(intercept), float(slope)
 
     @staticmethod

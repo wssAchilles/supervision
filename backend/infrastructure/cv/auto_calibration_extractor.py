@@ -104,7 +104,8 @@ class FrameGeometryExtractor:
             )
 
         candidates: list[tuple[float, CandidateLine]] = []
-        for index, raw_line in enumerate(raw_lines[:, 0, :]):
+        # OpenCV 4 returns (N, 1, 4), while OpenCV 5 may return (N, 4).
+        for index, raw_line in enumerate(np.asarray(raw_lines).reshape(-1, 4)):
             x1, y1, x2, y2 = (float(value) / scale for value in raw_line)
             line_length = math.hypot(x2 - x1, y2 - y1)
             if line_length < min(width, height) * 0.04:

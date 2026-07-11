@@ -1,0 +1,234 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+from domain.speed.evidence import (
+    PredictedCrossingEvent,
+    SpeedExperimentProfile,
+    SpeedGroundTruthEvent,
+    SpeedGroundTruthMatcher,
+    build_matching_sensitivity,
+)
+from ops.evidence.core import (
+    aggregate_ablation_runs,
+    export_thesis_results,
+    load_observation_cache,
+    verify_run,
+    write_evidence_run,
+    write_observation_cache,
+)
+from ops.evidence.replay import replay_observations
+
+
+def _events() -> tuple[list[SpeedGroundTruthEvent], list[PredictedCrossingEvent]]:
+    truths = [
+        SpeedGroundTruthEvent(
+            dataset_id="fixture",
+            clip="clip.mp4",
+            camera_id="camera-a",
+            measurement_id="truth-1",
+            measurement_line="exit",
+            timestamp_s=1.0,
+            frame_index=50,
+            lane_id="1",
+            class_name="car",
+            gt_speed_kmh=50.0,
+            source="optical_gate",
+        )
+    ]
+    predictions = [
+        PredictedCrossingEvent(
+            clip="clip.mp4",
+            camera_id="camera-a",
+            measurement_line="exit",
+            tracker_id=4,
+            timestamp_s=1.1,
+            frame_index=55,
+            lane_id="1",
+            class_name="car",
+            predicted_speed_kmh=52.0,
+            speed_uncertainty_kmh=2.0,
+            distance_band="near",
+            occlusion_band="clear",
+        )
+    ]
+    return truths, predictions
+
+
+def test_observation_cache_hash_is_canonical(tmp_path: Path) -> None:
+    observations = [
+        {
+            "frame_index": 1,
+            "timestamp_s": 0.02,
+            "tracker_id": 3,
+            "class_name": "car",
+            "bbox": [1, 2, 3, 4],
+            "detection_confidence": 0.9,
+            "ground_contact_point": [2, 4],
+            "world_point": [1.0, 2.0],
+            "calibration_quality": 0.8,
+        }
+    ]
+
+    first = write_observation_cache(tmp_path / "a", observations, {"clip": "clip.mp4"})
+    second = write_observation_cache(tmp_path / "b", observations, {"clip": "clip.mp4"})
+
+    assert first == second
+    assert (tmp_path / "a" / "observations.jsonl").exists()
+    loaded, loaded_hash = load_observation_cache(tmp_path / "a")
+    assert loaded == observations
+    assert loaded_hash == first
+
+
+def test_evidence_run_is_auditable_and_exports_latex(tmp_path: Path) -> None:
+    truths, predictions = _events()
+    matches = SpeedGroundTruthMatcher().match(truths, predictions, run_id="fixture-run")
+    run_dir = tmp_path / "fixture-run"
+
+    write_evidence_run(
+        run_dir,
+        truth_events=truths,
+        matches=matches,
+        profile=SpeedExperimentProfile.default(),
+        provenance={
+            "run_id": "fixture-run",
+            "git_commit": "abc123",
+            "git_dirty": False,
+            "dependency_lock_hash": "lock",
+            "configuration_hash": "config",
+            "dataset_file_hashes": {},
+            "model_weights_hash": None,
+            "observation_cache_hash": "observations",
+            "command": "fixture",
+            "random_seed": 0,
+        },
+        matching_sensitivity=build_matching_sensitivity(
+            truths,
+            predictions,
+            run_id="fixture-run",
+        ),
+    )
+    export_thesis_results(run_dir)
+
+    assert verify_run(run_dir) == []
+    metrics = json.loads((run_dir / "metrics.json").read_text())
+    table = (run_dir / "tables" / "speed_results.tex").read_text()
+    assert metrics["speed_mae_kmh"] == 2.0
+    assert "2.000" in table
+    assert (run_dir / "matching_sensitivity.json").exists()
+    assert (run_dir / "figures" / "speed_error_summary.png").exists()
+
+
+def test_verify_run_detects_modified_output(tmp_path: Path) -> None:
+    truths, predictions = _events()
+    matches = SpeedGroundTruthMatcher().match(truths, predictions, run_id="fixture-run")
+    run_dir = tmp_path / "fixture-run"
+    write_evidence_run(
+        run_dir,
+        truth_events=truths,
+        matches=matches,
+        profile=SpeedExperimentProfile.default(),
+        provenance={"run_id": "fixture-run"},
+    )
+
+    (run_dir / "metrics.json").write_text("{}")
+
+    assert verify_run(run_dir) == ["hash mismatch: metrics.json"]
+
+
+def test_final_run_policy_rejects_insufficient_camera_evidence(tmp_path: Path) -> None:
+    truths, predictions = _events()
+    matches = SpeedGroundTruthMatcher().match(truths, predictions, run_id="fixture-run")
+    run_dir = tmp_path / "fixture-run"
+    write_evidence_run(
+        run_dir,
+        truth_events=truths,
+        matches=matches,
+        profile=SpeedExperimentProfile.default(),
+        provenance={"run_id": "fixture-run", "git_dirty": False},
+    )
+
+    errors = verify_run(run_dir, require_final=True)
+
+    assert "final run requires at least 300 matched events" in errors
+    assert "final run requires at least 3 locations" in errors
+    assert "final run requires at least 9 cameras" in errors
+
+
+def test_observation_replay_produces_profile_speed_crossing() -> None:
+    observations = [
+        {
+            "frame_index": index,
+            "timestamp_s": index / 10.0,
+            "tracker_id": 3,
+            "class_id": 2,
+            "class_name": "car",
+            "bbox": [index - 0.5, -1.0, index + 0.5, 0.0],
+            "detection_confidence": 0.9,
+            "ground_contact_point": [float(index), 0.0],
+            "world_point": [float(index), 0.0],
+            "calibration_quality": 0.9,
+        }
+        for index in range(11)
+    ]
+
+    events, reports = replay_observations(
+        observations,
+        profile=SpeedExperimentProfile.named("baseline_regression"),
+        clip="clip.mp4",
+        camera_id="camera-a",
+        measurement_line=("exit", (5.0, -2.0), (5.0, 2.0)),
+    )
+
+    assert len(reports) == 11
+    assert len(events) == 1
+    assert events[0].timestamp_s == 0.5
+    assert events[0].predicted_speed_kmh == 36.0
+
+
+def test_ablation_export_requires_shared_observation_cache(tmp_path: Path) -> None:
+    truths, predictions = _events()
+    matches = SpeedGroundTruthMatcher().match(truths, predictions, run_id="fixture")
+    run_dirs = []
+    for profile_name in ("baseline_regression", "kalman", "adaptive_fusion", "full"):
+        run_dir = tmp_path / profile_name
+        write_evidence_run(
+            run_dir,
+            truth_events=truths,
+            matches=matches,
+            profile=SpeedExperimentProfile.named(profile_name),
+            provenance={
+                "run_id": profile_name,
+                "observation_cache_hash": "same-cache",
+            },
+        )
+        run_dirs.append(run_dir)
+
+    aggregate_ablation_runs(run_dirs, tmp_path / "aggregate")
+
+    payload = json.loads((tmp_path / "aggregate" / "ablation.json").read_text())
+    assert [row["profile"] for row in payload["runs"]] == [
+        "baseline_regression",
+        "kalman",
+        "adaptive_fusion",
+        "full",
+    ]
+    assert (tmp_path / "aggregate" / "tables" / "ablation_results.tex").exists()
+
+
+def test_ablation_export_rejects_missing_profiles(tmp_path: Path) -> None:
+    truths, predictions = _events()
+    matches = SpeedGroundTruthMatcher().match(truths, predictions, run_id="fixture")
+    run_dir = tmp_path / "full"
+    write_evidence_run(
+        run_dir,
+        truth_events=truths,
+        matches=matches,
+        profile=SpeedExperimentProfile.default(),
+        provenance={"run_id": "full", "observation_cache_hash": "same-cache"},
+    )
+
+    with pytest.raises(ValueError, match="four fixed profiles"):
+        aggregate_ablation_runs([run_dir], tmp_path / "aggregate")

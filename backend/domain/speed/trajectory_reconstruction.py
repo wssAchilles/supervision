@@ -8,9 +8,13 @@ import numpy as np
 
 from domain.motion.router import MotionRouter
 from domain.speed.confidence_calibration import SpeedConfidenceCalibrator
+from domain.speed.evidence import SpeedExperimentProfile
 from domain.speed.imm import LightweightIMMEstimator
 from domain.speed.stability import SpeedStabilityMetrics, compute_speed_stability
-from domain.tracking.tracklet_reassociation import TrackletReAssociationService
+from domain.tracking.tracklet_reassociation import (
+    TrackletReAssociationService,
+    TrackletReassociationSummary,
+)
 
 
 @dataclass(frozen=True)
@@ -37,23 +41,40 @@ class TrajectoryReconstructor:
         self.imm_estimator = LightweightIMMEstimator()
         self.tracklet_reassociation = TrackletReAssociationService()
 
-    def reconstruct_reports(self, frame_reports: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def reconstruct_reports(
+        self,
+        frame_reports: list[dict[str, Any]],
+        *,
+        experiment_profile: SpeedExperimentProfile | None = None,
+    ) -> list[dict[str, Any]]:
+        experiment_profile = experiment_profile or SpeedExperimentProfile.default()
         grouped = self._group_points(frame_reports)
         updated_reports = [self._copy_report(report) for report in frame_reports]
+        if not experiment_profile.use_trajectory_reconstruction:
+            return updated_reports
         for (tracker_id, class_id), points in grouped.items():
             if not points:
                 continue
             profile = self.motion_router.route_class(class_id)
             if not profile.should_estimate_speed:
                 continue
-            track_points = self._fill_short_gaps(frame_reports, points)
+            track_points = (
+                self._fill_short_gaps(frame_reports, points)
+                if experiment_profile.fill_short_gaps
+                else points
+            )
             reconstructed = self.reconstruct_track(track_points, class_id)
             self._apply_track(updated_reports, tracker_id, class_id, reconstructed)
-        self._apply_imm_modes(updated_reports)
-        updated_reports, reassociation_summary = self.tracklet_reassociation.relink_reports(
-            updated_reports
-        )
-        confidence_summary = self._apply_confidence_calibration(updated_reports)
+        if experiment_profile.use_imm_smoothing:
+            self._apply_imm_modes(updated_reports)
+        reassociation_summary = TrackletReassociationSummary(0, 0, 0)
+        if experiment_profile.use_tracklet_reassociation:
+            updated_reports, reassociation_summary = self.tracklet_reassociation.relink_reports(
+                updated_reports
+            )
+        confidence_summary: dict[str, Any] = {"model_reference": "disabled_by_experiment_profile"}
+        if experiment_profile.calibrate_confidence:
+            confidence_summary = self._apply_confidence_calibration(updated_reports)
         model_benchmark = self._model_comparison_benchmark(frame_reports, updated_reports)
         diagnostics = self._trajectory_diagnostics(updated_reports)
         for report in updated_reports:
@@ -63,6 +84,16 @@ class TrajectoryReconstructor:
             report["model_comparison_benchmark"] = model_benchmark
         return updated_reports
 
+    @staticmethod
+    def stage_status(profile: SpeedExperimentProfile) -> dict[str, bool]:
+        return {
+            "trajectory_reconstruction": profile.use_trajectory_reconstruction,
+            "fill_short_gaps": profile.fill_short_gaps,
+            "imm_smoothing": profile.use_imm_smoothing,
+            "tracklet_reassociation": profile.use_tracklet_reassociation,
+            "confidence_calibration": profile.calibrate_confidence,
+        }
+
     def reconstruct_track(
         self,
         points: list[TrajectoryPoint],
@@ -71,10 +102,7 @@ class TrajectoryReconstructor:
         if len(points) < 3:
             if class_id == 0 and len(points) == 2:
                 return self._short_pedestrian_bootstrap(points)
-            return [
-                self._empty_reconstruction(point, "insufficient_samples")
-                for point in points
-            ]
+            return [self._empty_reconstruction(point, "insufficient_samples") for point in points]
 
         profile = self.motion_router.route_class(class_id)
         timestamps = np.array([point.timestamp_sec for point in points], dtype=np.float64)
@@ -323,13 +351,9 @@ class TrajectoryReconstructor:
             "id_switch_risk_count": id_switch_risk_entries,
             "speed_frozen_ratio": speed_frozen_entries / denominator,
             "bev_rejected_ratio": bev_rejected_entries / denominator,
-            "contact_fusion_low_confidence_ratio": (
-                contact_low_confidence_entries / denominator
-            ),
+            "contact_fusion_low_confidence_ratio": (contact_low_confidence_entries / denominator),
             "tracklet_relinked_count": tracklet_relinked_entries,
-            "calibrated_low_confidence_ratio": (
-                calibrated_low_confidence_entries / denominator
-            ),
+            "calibrated_low_confidence_ratio": (calibrated_low_confidence_entries / denominator),
             "model_reference": (
                 "trajectory_gap_fill + kalman_rts_smoother + imm_diagnostics + "
                 "tracklet_reassociation"
@@ -470,15 +494,16 @@ class TrajectoryReconstructor:
             delta_t = max(float(timestamps[index + 1] - timestamps[index]), 1e-3)
             transition = TrajectoryReconstructor._transition_matrix(delta_t)
             predicted_covariance = predicted_covariances[index + 1]
-            smoother_gain = (
-                covariances[index] @ transition.T @ np.linalg.pinv(predicted_covariance)
-            )
+            smoother_gain = covariances[index] @ transition.T @ np.linalg.pinv(predicted_covariance)
             smoothed_states[index] = states[index] + smoother_gain @ (
                 smoothed_states[index + 1] - predicted_states[index + 1]
             )
-            smoothed_covariances[index] = covariances[index] + smoother_gain @ (
-                smoothed_covariances[index + 1] - predicted_covariance
-            ) @ smoother_gain.T
+            smoothed_covariances[index] = (
+                covariances[index]
+                + smoother_gain
+                @ (smoothed_covariances[index + 1] - predicted_covariance)
+                @ smoother_gain.T
+            )
 
         return smoothed_states[:, 0, 0], smoothed_states[:, 1, 0]
 
@@ -527,11 +552,7 @@ class TrajectoryReconstructor:
                     and int(track.get("class_id", -1)) == class_id
                 ):
                     track.update(
-                        {
-                            key: value
-                            for key, value in item.items()
-                            if key != "report_index"
-                        }
+                        {key: value for key, value in item.items() if key != "report_index"}
                     )
                     found = True
                     break
@@ -542,11 +563,7 @@ class TrajectoryReconstructor:
                         "class_id": class_id,
                         "class_name": "reconstructed",
                         "confidence": 0.0,
-                        **{
-                            key: value
-                            for key, value in item.items()
-                            if key != "report_index"
-                        },
+                        **{key: value for key, value in item.items() if key != "report_index"},
                     }
                 )
 
@@ -704,9 +721,7 @@ class TrajectoryReconstructor:
                 math.degrees(math.atan2(float(velocity[1]), float(velocity[0]))) + 360.0
             ) % 360.0
         initial_quality_label = (
-            "stable"
-            if metrics.stability_label != "unstable_observation"
-            else "low_confidence"
+            "stable" if metrics.stability_label != "unstable_observation" else "low_confidence"
         )
         display_speed_kmh = TrajectoryReconstructor._display_speed_kmh(class_id, speed_kmh)
         speed_confidence = TrajectoryReconstructor._reconstructed_speed_confidence(
@@ -794,11 +809,7 @@ class TrajectoryReconstructor:
             "dynamics_confidence": dynamics_confidence,
             "confidence_rejection_reason": (
                 "dynamics_confidence"
-                if (
-                    not physics_valid
-                    and rejection_reason is None
-                    and physics_confidence < 0.4
-                )
+                if (not physics_valid and rejection_reason is None and physics_confidence < 0.4)
                 else None
             ),
             "speed_source": "fixed_lag_rts_backfill"
@@ -841,27 +852,18 @@ class TrajectoryReconstructor:
                 max_speed_kmh=profile.max_speed_kmh,
             )
         if 0.0 <= speed_kmh <= 18.0:
-            return bool(
-                speed_confidence >= 0.18
-                and speed_uncertainty_kmh <= 24.0
-            )
+            return bool(speed_confidence >= 0.18 and speed_uncertainty_kmh <= 24.0)
         relative_uncertainty = speed_uncertainty_kmh / max(abs(speed_kmh), 1.0)
         if quality_label == "stable":
             return bool(
                 speed_confidence >= 0.35
                 and 0.2 <= speed_kmh <= 18.0
-                and (
-                    relative_uncertainty <= 0.75
-                    or speed_uncertainty_kmh <= 1.6
-                )
+                and (relative_uncertainty <= 0.75 or speed_uncertainty_kmh <= 1.6)
             )
         if quality_label == "low_confidence":
             return bool(
                 speed_confidence >= 0.22
-                and (
-                    relative_uncertainty <= 0.9
-                    or speed_uncertainty_kmh <= 3.6
-                )
+                and (relative_uncertainty <= 0.9 or speed_uncertainty_kmh <= 3.6)
                 and speed_uncertainty_kmh <= 7.0
                 and 0.2 <= speed_kmh <= 18.0
             )
@@ -899,19 +901,13 @@ class TrajectoryReconstructor:
             return bool(
                 speed_confidence >= 0.24
                 and speed_uncertainty_kmh <= uncertainty_cap
-                and (
-                    relative_uncertainty <= 0.65
-                    or speed_uncertainty_kmh <= 8.0
-                )
+                and (relative_uncertainty <= 0.65 or speed_uncertainty_kmh <= 8.0)
             )
         if quality_label == "low_confidence":
             return bool(
                 speed_confidence >= 0.20
                 and speed_uncertainty_kmh <= min(uncertainty_cap, 18.0)
-                and (
-                    relative_uncertainty <= 0.85
-                    or speed_uncertainty_kmh <= 10.0
-                )
+                and (relative_uncertainty <= 0.85 or speed_uncertainty_kmh <= 10.0)
             )
         return False
 
@@ -1015,14 +1011,11 @@ class TrajectoryReconstructor:
         base = point.speed_confidence if point.speed_confidence is not None else 0.72
         base = max(0.05, min(1.0, float(base)))
         stability = max(0.05, min(1.0, metrics.speed_stability_score))
-        if (
-            class_id in MotionRouter.VEHICLE_CLASS_IDS
-            and (
-                metrics.stability_label != "unstable_observation"
-                or TrajectoryReconstructor._vehicle_low_speed_crawl(
-                    speed_kmh=speed_kmh,
-                    metrics=metrics,
-                )
+        if class_id in MotionRouter.VEHICLE_CLASS_IDS and (
+            metrics.stability_label != "unstable_observation"
+            or TrajectoryReconstructor._vehicle_low_speed_crawl(
+                speed_kmh=speed_kmh,
+                metrics=metrics,
             )
         ):
             base = max(base, min(0.72, 0.30 + stability * 0.42))
@@ -1046,26 +1039,20 @@ class TrajectoryReconstructor:
             base = float(point.speed_uncertainty_kmh)
         else:
             base = max(0.5, cv_term, jump_term)
-        if (
-            class_id in MotionRouter.VEHICLE_CLASS_IDS
-            and (
-                metrics.stability_label != "unstable_observation"
-                or TrajectoryReconstructor._vehicle_low_speed_crawl(
-                    speed_kmh=speed_kmh,
-                    metrics=metrics,
-                )
+        if class_id in MotionRouter.VEHICLE_CLASS_IDS and (
+            metrics.stability_label != "unstable_observation"
+            or TrajectoryReconstructor._vehicle_low_speed_crawl(
+                speed_kmh=speed_kmh,
+                metrics=metrics,
             )
         ):
             rts_posterior = max(2.0, cv_term, jump_term, abs(speed_kmh) * 0.08)
             base = min(base, rts_posterior)
-        if (
-            metrics.stability_label == "unstable_observation"
-            and not (
-                class_id in MotionRouter.VEHICLE_CLASS_IDS
-                and TrajectoryReconstructor._vehicle_low_speed_crawl(
-                    speed_kmh=speed_kmh,
-                    metrics=metrics,
-                )
+        if metrics.stability_label == "unstable_observation" and not (
+            class_id in MotionRouter.VEHICLE_CLASS_IDS
+            and TrajectoryReconstructor._vehicle_low_speed_crawl(
+                speed_kmh=speed_kmh,
+                metrics=metrics,
             )
         ):
             base *= 1.45
@@ -1130,12 +1117,15 @@ class TrajectoryReconstructor:
         dt2 = delta_t**2
         dt3 = delta_t**3
         dt4 = delta_t**4
-        return np.array(
-            [
-                [dt4 / 4.0, 0.0, dt3 / 2.0, 0.0],
-                [0.0, dt4 / 4.0, 0.0, dt3 / 2.0],
-                [dt3 / 2.0, 0.0, dt2, 0.0],
-                [0.0, dt3 / 2.0, 0.0, dt2],
-            ],
-            dtype=np.float64,
-        ) * q
+        return (
+            np.array(
+                [
+                    [dt4 / 4.0, 0.0, dt3 / 2.0, 0.0],
+                    [0.0, dt4 / 4.0, 0.0, dt3 / 2.0],
+                    [dt3 / 2.0, 0.0, dt2, 0.0],
+                    [0.0, dt3 / 2.0, 0.0, dt2],
+                ],
+                dtype=np.float64,
+            )
+            * q
+        )

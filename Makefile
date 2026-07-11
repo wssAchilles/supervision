@@ -2,13 +2,12 @@ PYTHON := .venv/bin/python
 PYTEST := .venv/bin/pytest
 RUFF := .venv/bin/ruff
 MYPY := .venv/bin/mypy
+UV := uv
 
-.PHONY: install test lint format typecheck demo verify
+.PHONY: install test lint format typecheck demo verify evidence-verify
 
 install:
-	$(PYTHON) -m pip install --upgrade pip
-	$(PYTHON) -m pip install -r requirements-dev.txt
-	$(PYTHON) -m pip install numpy pydantic pydantic-settings
+	$(UV) sync --all-extras --frozen
 
 test:
 	$(PYTEST) backend/tests
@@ -26,3 +25,8 @@ demo:
 	$(PYTHON) backend/scripts/generate_demo_report.py
 
 verify: lint typecheck test demo
+
+evidence-verify:
+	$(RUFF) check backend/domain/speed/evidence.py backend/infrastructure/benchmarks backend/ops/evidence
+	$(MYPY) --follow-imports=skip backend/domain/speed/evidence.py backend/infrastructure/benchmarks backend/ops/evidence
+	$(PYTEST) backend/tests/unit/test_speed_evidence.py backend/tests/unit/test_brnocompspeed_benchmark.py backend/tests/unit/test_evidence_ops.py

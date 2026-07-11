@@ -1,0 +1,85 @@
+dataset_id: brnocompspeed
+protocol: first_6_minutes_location_separated_v1
+storage_budget_gb: 50
+cameras:
+  - location_id: session1
+    camera_id: left
+    split: dev
+    video: session1_left/video.avi
+    ground_truth: session1_left/gt_data.pkl
+    video_sha1: 8ad117cdf26af3d727e798449551b9e380811d29
+    ground_truth_sha1: 84689cfb2368f32b7234bbf72299df90775cc549
+    start_s: 0
+    end_s: 360
+  - location_id: session1
+    camera_id: center
+    split: dev
+    video: session1_center/video.avi
+    ground_truth: session1_center/gt_data.pkl
+    video_sha1: 3c2d2efde14972b87409d85b31a50f3c2265b664
+    ground_truth_sha1: daadeba712231cda67b19f1319d5ecf53814c0f4
+    start_s: 0
+    end_s: 360
+  - location_id: session1
+    camera_id: right
+    split: dev
+    video: session1_right/video.avi
+    ground_truth: session1_right/gt_data.pkl
+    video_sha1: 8b55c8d484e14b37f6214b27bbebc161d8d6f8e9
+    ground_truth_sha1: 50da72ee1e0bc6f1bdeae0ae0d9c6418eb4f3163
+    start_s: 0
+    end_s: 360
+  - location_id: session2
+    camera_id: left
+    split: validation
+    video: session2_left/video.avi
+    ground_truth: session2_left/gt_data.pkl
+    video_sha1: 1675a6c78cbcb574aee496480b5d69d2792f5378
+    ground_truth_sha1: 65b7edacd671a3c5e6b3388ff007f368abce1181
+    start_s: 0
+    end_s: 360
+  - location_id: session2
+    camera_id: center
+    split: validation
+    video: session2_center/video.avi
+    ground_truth: session2_center/gt_data.pkl
+    video_sha1: 9e57ee8cce91af7b0fa3983dd906cd7555320559
+    ground_truth_sha1: 1330b44af18c6d58bda7fef649759be6ff2d83de
+    start_s: 0
+    end_s: 360
+  - location_id: session2
+    camera_id: right
+    split: validation
+    video: session2_right/video.avi
+    ground_truth: session2_right/gt_data.pkl
+    video_sha1: 6eb5f1bc93c68b73b7099bad2ea7f221e1d33bd9
+    ground_truth_sha1: 10a86a0b2b3b01c4a065f06d75f0969a21a6e94a
+    start_s: 0
+    end_s: 360
+  - location_id: session3
+    camera_id: left
+    split: test
+    video: session3_left/video.avi
+    ground_truth: session3_left/gt_data.pkl
+    video_sha1: ad90e4263ffe94c771524e7655d1fdf30894cfb4
+    ground_truth_sha1: ca54b7e4f26b8fb9c6ebbf6576b2672dbeebe78e
+    start_s: 0
+    end_s: 360
+  - location_id: session3
+    camera_id: center
+    split: test
+    video: session3_center/video.avi
+    ground_truth: session3_center/gt_data.pkl
+    video_sha1: dd9d6371ded23cf1403ec663ed065766b87c0310
+    ground_truth_sha1: e20b8ca7bd451d0566159919cc8ebf720ffd927c
+    start_s: 0
+    end_s: 360
+  - location_id: session3
+    camera_id: right
+    split: test
+    video: session3_right/video.avi
+    ground_truth: session3_right/gt_data.pkl
+    video_sha1: d62f003025d658d29b8c7ea5f32abd7449f298b3
+    ground_truth_sha1: 206f694b7b313d3918433bbe54ab0c13643bbeac
+    start_s: 0
+    end_s: 360

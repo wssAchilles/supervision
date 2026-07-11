@@ -12,6 +12,8 @@ build/
 *.egg-info/
 .env
 data/uploads/
+data/benchmarks/
+data/cache/
 data/outputs/
 *.mp4
 *.avi

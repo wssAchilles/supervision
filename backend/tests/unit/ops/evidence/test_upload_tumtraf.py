@@ -33,7 +33,16 @@ def test_safe_extract_zip_extracts_valid_archive_atomically(tmp_path: Path) -> N
     assert list(tmp_path.glob(".extracted.*")) == []
 
 
-@pytest.mark.parametrize("member", ["../escape.txt", "/absolute.txt", "..\\escape.txt"])
+@pytest.mark.parametrize(
+    "member",
+    [
+        "../escape.txt",
+        "/absolute.txt",
+        "..\\escape.txt",
+        "C:..\\escape.txt",
+        "C:folder\\file.txt",
+    ],
+)
 def test_safe_extract_zip_rejects_unsafe_paths(tmp_path: Path, member: str) -> None:
     archive = tmp_path / "unsafe.zip"
     with zipfile.ZipFile(archive, "w") as handle:
@@ -49,6 +58,37 @@ def test_safe_extract_zip_rejects_unsafe_paths(tmp_path: Path, member: str) -> N
 
     assert not destination.exists()
     assert list(tmp_path.glob(".extracted.*")) == []
+
+
+def test_safe_extract_zip_cleans_temporary_directory_after_midway_failure(
+    tmp_path: Path, monkeypatch
+) -> None:
+    archive = tmp_path / "collision.zip"
+    with zipfile.ZipFile(archive, "w") as handle:
+        handle.writestr("dataset", b"already written")
+        handle.writestr("dataset/file.txt", b"cannot create below a file")
+    destination = tmp_path / "extracted"
+    temporary_paths: list[Path] = []
+    real_mkdtemp = upload_tumtraf.tempfile.mkdtemp
+
+    def record_mkdtemp(*args, **kwargs) -> str:
+        path = Path(real_mkdtemp(*args, **kwargs))
+        temporary_paths.append(path)
+        return str(path)
+
+    monkeypatch.setattr(upload_tumtraf.tempfile, "mkdtemp", record_mkdtemp)
+
+    with pytest.raises(FileExistsError):
+        upload_tumtraf.safe_extract_zip(
+            archive,
+            destination,
+            max_uncompressed_bytes=100,
+        )
+
+    assert len(temporary_paths) == 1
+    assert ".extracting." in temporary_paths[0].name
+    assert not temporary_paths[0].exists()
+    assert not destination.exists()
 
 
 def test_safe_extract_zip_rejects_symbolic_links(tmp_path: Path) -> None:

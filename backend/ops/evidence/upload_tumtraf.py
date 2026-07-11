@@ -33,10 +33,12 @@ def validate_zip(file: Path) -> None:
 def _safe_member_parts(member: zipfile.ZipInfo) -> tuple[str, ...]:
     normalized = member.filename.replace("\\", "/")
     path = PurePosixPath(normalized)
+    windows_path = PureWindowsPath(member.filename)
     if (
         not normalized
         or path.is_absolute()
-        or PureWindowsPath(member.filename).is_absolute()
+        or windows_path.is_absolute()
+        or bool(windows_path.drive)
         or ".." in path.parts
     ):
         raise ValueError(f"unsafe ZIP member: {member.filename}")
@@ -65,7 +67,10 @@ def safe_extract_zip(
             raise ValueError("ZIP archive exceeds extraction budget")
 
         temporary = Path(
-            tempfile.mkdtemp(prefix=f".{destination.name}.", dir=destination.parent)
+            tempfile.mkdtemp(
+                prefix=f".{destination.name}.extracting.",
+                dir=destination.parent,
+            )
         )
         extracted_bytes = 0
         try:

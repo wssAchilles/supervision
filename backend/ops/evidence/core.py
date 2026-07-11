@@ -6,9 +6,10 @@ import json
 import platform
 import subprocess
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import asdict
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 from domain.speed.evidence import (
@@ -34,6 +35,123 @@ _OBSERVATION_FIELDS = {
     "world_point",
     "calibration_quality",
 }
+
+
+@dataclass(frozen=True)
+class EvidenceAcceptancePolicy:
+    policy_id: str
+    minimum_matches: int
+    minimum_groups: Mapping[str, int] = field(default_factory=dict)
+    minimum_matches_per_group: Mapping[str, int] = field(default_factory=dict)
+    required_group_values: Mapping[str, Sequence[str]] = field(default_factory=dict)
+    expected_eligible_truth_by_group: Mapping[str, int] = field(default_factory=dict)
+    require_clean: bool = True
+    reject_proxy_ground_truth: bool = True
+
+    def __post_init__(self) -> None:
+        policy_id = str(self.policy_id).strip()
+        if not policy_id:
+            raise ValueError("policy_id must not be empty")
+        object.__setattr__(self, "policy_id", policy_id)
+        object.__setattr__(
+            self,
+            "minimum_matches",
+            _policy_count(self.minimum_matches, "minimum_matches", allow_zero=True),
+        )
+        object.__setattr__(
+            self,
+            "minimum_groups",
+            MappingProxyType(_policy_counts(self.minimum_groups, "minimum_groups")),
+        )
+        object.__setattr__(
+            self,
+            "minimum_matches_per_group",
+            MappingProxyType(
+                _policy_counts(
+                    self.minimum_matches_per_group,
+                    "minimum_matches_per_group",
+                )
+            ),
+        )
+        required_groups: dict[str, tuple[str, ...]] = {}
+        for dimension, values in sorted(self.required_group_values.items()):
+            key = _policy_dimension(dimension)
+            normalized = tuple(sorted({_policy_group_value(value) for value in values}))
+            if not normalized:
+                raise ValueError(f"required_group_values[{key}] must not be empty")
+            required_groups[key] = normalized
+        object.__setattr__(
+            self,
+            "required_group_values",
+            MappingProxyType(required_groups),
+        )
+        object.__setattr__(
+            self,
+            "expected_eligible_truth_by_group",
+            MappingProxyType(
+                _policy_counts(
+                    self.expected_eligible_truth_by_group,
+                    "expected_eligible_truth_by_group",
+                    allow_zero=True,
+                )
+            ),
+        )
+        if not isinstance(self.require_clean, bool):
+            raise ValueError("require_clean must be a boolean")
+        if not isinstance(self.reject_proxy_ground_truth, bool):
+            raise ValueError("reject_proxy_ground_truth must be a boolean")
+
+    def to_manifest(self) -> dict[str, Any]:
+        return {
+            "policy_id": self.policy_id,
+            "minimum_matches": self.minimum_matches,
+            "minimum_groups": dict(self.minimum_groups),
+            "minimum_matches_per_group": dict(self.minimum_matches_per_group),
+            "required_group_values": {
+                key: list(values) for key, values in self.required_group_values.items()
+            },
+            "expected_eligible_truth_by_group": dict(self.expected_eligible_truth_by_group),
+            "require_clean": self.require_clean,
+            "reject_proxy_ground_truth": self.reject_proxy_ground_truth,
+        }
+
+    @classmethod
+    def from_manifest(cls, payload: object) -> EvidenceAcceptancePolicy:
+        if not isinstance(payload, dict):
+            raise ValueError("acceptance_policy must be an object")
+        allowed = {
+            "policy_id",
+            "minimum_matches",
+            "minimum_groups",
+            "minimum_matches_per_group",
+            "required_group_values",
+            "expected_eligible_truth_by_group",
+            "require_clean",
+            "reject_proxy_ground_truth",
+        }
+        unexpected = sorted(set(payload) - allowed)
+        if unexpected:
+            raise ValueError("acceptance_policy has unexpected fields: " + ", ".join(unexpected))
+        try:
+            return cls(
+                policy_id=payload["policy_id"],
+                minimum_matches=payload["minimum_matches"],
+                minimum_groups=_policy_mapping(payload.get("minimum_groups", {})),
+                minimum_matches_per_group=_policy_mapping(
+                    payload.get("minimum_matches_per_group", {})
+                ),
+                required_group_values=_policy_mapping(payload.get("required_group_values", {})),
+                expected_eligible_truth_by_group=_policy_mapping(
+                    payload.get("expected_eligible_truth_by_group", {})
+                ),
+                require_clean=payload.get("require_clean", True),
+                reject_proxy_ground_truth=payload.get(
+                    "reject_proxy_ground_truth",
+                    True,
+                ),
+            )
+        except KeyError as exc:
+            raise ValueError(f"acceptance_policy is missing {exc.args[0]}") from exc
 
 
 def sha256_file(path: Path) -> str:
@@ -221,6 +339,7 @@ def write_evidence_run(
     profile: SpeedExperimentProfile,
     provenance: Mapping[str, Any],
     matching_sensitivity: list[dict[str, Any]] | None = None,
+    acceptance_policy: EvidenceAcceptancePolicy | None = None,
 ) -> dict[str, Any]:
     truths = list(truth_events)
     match_rows = list(matches)
@@ -256,6 +375,10 @@ def write_evidence_run(
         "output_file_hashes": {name: sha256_file(run_dir / name) for name in output_names},
         **dict(provenance),
     }
+    if acceptance_policy is not None:
+        policy_payload = acceptance_policy.to_manifest()
+        manifest["acceptance_policy"] = policy_payload
+        manifest["acceptance_policy_hash"] = canonical_hash(policy_payload)
     _write_json(run_dir / "manifest.json", manifest)
     return manifest
 
@@ -271,7 +394,23 @@ def verify_run(
         return ["missing manifest.json"]
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     errors: list[str] = []
-    if (require_clean or require_final) and manifest.get("git_dirty") is not False:
+    policy: EvidenceAcceptancePolicy | None = None
+    policy_payload = manifest.get("acceptance_policy")
+    if policy_payload is not None:
+        try:
+            policy = EvidenceAcceptancePolicy.from_manifest(policy_payload)
+        except ValueError as exc:
+            errors.append(f"invalid acceptance policy: {exc}")
+        else:
+            expected_policy_hash = manifest.get("acceptance_policy_hash")
+            if expected_policy_hash != canonical_hash(policy.to_manifest()):
+                errors.append("acceptance policy hash mismatch")
+    elif require_final:
+        policy = _legacy_final_acceptance_policy()
+    requires_clean_worktree = require_clean or bool(
+        require_final and policy is not None and policy.require_clean
+    )
+    if requires_clean_worktree and manifest.get("git_dirty") is not False:
         errors.append("final run requires git_dirty=false")
     hashes = manifest.get("output_file_hashes")
     if not isinstance(hashes, dict):
@@ -282,28 +421,8 @@ def verify_run(
             errors.append(f"missing output: {name}")
         elif sha256_file(path) != expected:
             errors.append(f"hash mismatch: {name}")
-    if require_final and (run_dir / "metrics.json").exists():
-        metrics = json.loads((run_dir / "metrics.json").read_text(encoding="utf-8"))
-        if metrics.get("proxy_only"):
-            errors.append("final run cannot use proxy ground truth")
-        if int(metrics.get("matched_count") or 0) < 300:
-            errors.append("final run requires at least 300 matched events")
-        stratified_rows = _read_csv(run_dir / "stratified_metrics.csv")
-        camera_rows = [row for row in stratified_rows if row.get("dimension") == "camera_id"]
-        location_rows = [row for row in stratified_rows if row.get("dimension") == "location_id"]
-        if len(location_rows) < 3:
-            errors.append("final run requires at least 3 locations")
-        if len(camera_rows) < 9:
-            errors.append("final run requires at least 9 cameras")
-        low_sample_cameras = [
-            row.get("value", "unknown")
-            for row in camera_rows
-            if int(float(row.get("matched_count") or 0)) < 20
-        ]
-        if low_sample_cameras:
-            errors.append(
-                "final run requires 20 matches per camera: " + ", ".join(low_sample_cameras)
-            )
+    if require_final and policy is not None:
+        errors.extend(_verify_acceptance_policy(run_dir, policy))
     return errors
 
 
@@ -417,6 +536,128 @@ def aggregate_ablation_runs(run_dirs: Iterable[Path], output_dir: Path) -> None:
     figure.tight_layout()
     figure.savefig(figures / "ablation_error.png", dpi=180)
     plt.close(figure)
+
+
+def _verify_acceptance_policy(
+    run_dir: Path,
+    policy: EvidenceAcceptancePolicy,
+) -> list[str]:
+    errors: list[str] = []
+    truth_path = run_dir / "truth_events.csv"
+    matches_path = run_dir / "match_results.csv"
+    metrics_path = run_dir / "metrics.json"
+    if not truth_path.exists() or not matches_path.exists() or not metrics_path.exists():
+        return ["final run requires truth_events.csv, match_results.csv and metrics.json"]
+
+    truth_rows = _read_csv(truth_path)
+    match_rows = _read_csv(matches_path)
+    matched_rows = [row for row in match_rows if row.get("status") == MatchStatus.MATCHED.value]
+    metrics = json.loads(metrics_path.read_text(encoding="utf-8"))
+
+    matched_count = len(matched_rows)
+    if matched_count < policy.minimum_matches:
+        errors.append(f"final run requires at least {policy.minimum_matches} matched events")
+    if int(metrics.get("matched_count") or 0) != matched_count:
+        errors.append("metrics matched_count does not match match_results.csv")
+
+    if policy.reject_proxy_ground_truth and (
+        bool(metrics.get("proxy_only"))
+        or any(_truth_source_is_proxy(row.get("source", "")) for row in truth_rows)
+    ):
+        errors.append("final run cannot use proxy ground truth")
+
+    for dimension, minimum in policy.minimum_groups.items():
+        values = {
+            value
+            for row in matched_rows
+            if (value := _acceptance_group_value(row, dimension)) is not None
+        }
+        if len(values) < minimum:
+            errors.append(_minimum_group_error(dimension, minimum))
+
+    group_counts: dict[str, dict[str, int]] = {}
+    for dimension in set(policy.minimum_matches_per_group) | set(policy.required_group_values):
+        counts: dict[str, int] = {}
+        for row in matched_rows:
+            value = _acceptance_group_value(row, dimension)
+            if value is not None:
+                counts[value] = counts.get(value, 0) + 1
+        group_counts[dimension] = counts
+
+    for dimension, required_values in policy.required_group_values.items():
+        missing = [value for value in required_values if not group_counts[dimension].get(value)]
+        if missing:
+            errors.append(f"final run requires {dimension} groups: " + ", ".join(missing))
+
+    for dimension, minimum in policy.minimum_matches_per_group.items():
+        required_values = policy.required_group_values.get(
+            dimension,
+            tuple(sorted(group_counts[dimension])),
+        )
+        low_sample = [
+            value for value in required_values if group_counts[dimension].get(value, 0) < minimum
+        ]
+        if low_sample:
+            errors.append(_minimum_matches_per_group_error(dimension, minimum, low_sample))
+
+    eligible_truth_counts: dict[str, int] = {}
+    for row in truth_rows:
+        group = _optional_text(row.get("eligible_group"))
+        if group is not None:
+            eligible_truth_counts[group] = eligible_truth_counts.get(group, 0) + 1
+    for group, expected in policy.expected_eligible_truth_by_group.items():
+        actual = eligible_truth_counts.get(group, 0)
+        if actual != expected:
+            errors.append(
+                f"eligible truth denominator mismatch: {group} expected {expected}, found {actual}"
+            )
+    expected_eligible_total = sum(policy.expected_eligible_truth_by_group.values())
+    if (
+        policy.expected_eligible_truth_by_group
+        and int(metrics.get("eligible_truth_count") or 0) != expected_eligible_total
+    ):
+        errors.append("metrics eligible_truth_count does not match frozen denominator")
+    return errors
+
+
+def _acceptance_group_value(row: Mapping[str, str], dimension: str) -> str | None:
+    if dimension == "location_id":
+        camera_id = _optional_text(row.get("camera_id"))
+        return camera_id.rsplit("_", 1)[0] if camera_id is not None else None
+    return _optional_text(row.get(dimension))
+
+
+def _minimum_group_error(dimension: str, minimum: int) -> str:
+    if dimension == "location_id":
+        return f"final run requires at least {minimum} locations"
+    if dimension == "camera_id":
+        return f"final run requires at least {minimum} cameras"
+    return f"final run requires at least {minimum} {dimension} groups"
+
+
+def _minimum_matches_per_group_error(
+    dimension: str,
+    minimum: int,
+    values: Sequence[str],
+) -> str:
+    label = "camera" if dimension == "camera_id" else dimension
+    return f"final run requires {minimum} matches per {label}: " + ", ".join(values)
+
+
+def _truth_source_is_proxy(source: str) -> bool:
+    normalized = source.strip().lower()
+    return any(
+        token in normalized
+        for token in (
+            "proxy",
+            "visual_prior",
+            "visual-prior",
+            "visual prior",
+            "manual_estimate",
+            "manual estimate",
+            "llm_estimate",
+        )
+    )
 
 
 def _stratified_metrics(matches: list[SpeedGroundTruthMatch]) -> list[dict[str, Any]]:
@@ -536,3 +777,58 @@ def _optional_bbox(value: str | None) -> tuple[float, float, float, float] | Non
     if not isinstance(parsed, list) or len(parsed) != 4:
         raise ValueError("anchor_bbox_xyxy must be a JSON array with four coordinates")
     return float(parsed[0]), float(parsed[1]), float(parsed[2]), float(parsed[3])
+
+
+def _policy_mapping(value: object) -> dict[str, Any]:
+    if not isinstance(value, dict) or not all(isinstance(key, str) for key in value):
+        raise ValueError("acceptance policy mappings must be objects with string keys")
+    return dict(value)
+
+
+def _policy_counts(
+    values: Mapping[str, object],
+    field_name: str,
+    *,
+    allow_zero: bool = False,
+) -> dict[str, int]:
+    return {
+        _policy_dimension(dimension): _policy_count(
+            value,
+            f"{field_name}[{dimension}]",
+            allow_zero=allow_zero,
+        )
+        for dimension, value in sorted(values.items())
+    }
+
+
+def _policy_count(value: object, field_name: str, *, allow_zero: bool) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{field_name} must be an integer")
+    minimum = 0 if allow_zero else 1
+    if value < minimum:
+        comparator = "non-negative" if allow_zero else "positive"
+        raise ValueError(f"{field_name} must be {comparator}")
+    return value
+
+
+def _policy_dimension(value: object) -> str:
+    dimension = str(value).strip()
+    if not dimension:
+        raise ValueError("acceptance policy dimension must not be empty")
+    return dimension
+
+
+def _policy_group_value(value: object) -> str:
+    group = str(value).strip()
+    if not group:
+        raise ValueError("acceptance policy group value must not be empty")
+    return group
+
+
+def _legacy_final_acceptance_policy() -> EvidenceAcceptancePolicy:
+    return EvidenceAcceptancePolicy(
+        policy_id="legacy_brno_final_v1",
+        minimum_matches=300,
+        minimum_groups={"location_id": 3, "camera_id": 9},
+        minimum_matches_per_group={"camera_id": 20},
+    )

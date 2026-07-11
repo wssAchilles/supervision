@@ -7,13 +7,16 @@ import pytest
 from domain.speed.evidence import (
     AssociationStatus,
     GroundTruthAssociation,
+    MatchStatus,
     PredictedCrossingEvent,
     SpeedExperimentProfile,
     SpeedGroundTruthEvent,
+    SpeedGroundTruthMatch,
     SpeedGroundTruthMatcher,
     build_matching_sensitivity,
 )
 from ops.evidence.core import (
+    EvidenceAcceptancePolicy,
     aggregate_ablation_runs,
     export_thesis_results,
     load_ground_truth_associations_csv,
@@ -61,6 +64,45 @@ def _events() -> tuple[list[SpeedGroundTruthEvent], list[PredictedCrossingEvent]
         )
     ]
     return truths, predictions
+
+
+def _policy_truth(
+    group: str,
+    index: int,
+    *,
+    source: str = "official_radar",
+) -> SpeedGroundTruthEvent:
+    return SpeedGroundTruthEvent(
+        dataset_id="utfpr",
+        clip=f"{group.lower()}.mp4",
+        camera_id=f"utfpr_{group.lower()}",
+        measurement_id=f"{group}:{index}",
+        measurement_line="radar_window",
+        timestamp_s=float(index),
+        class_name="vehicle",
+        gt_speed_kmh=50.0,
+        source=source,
+        eligible_group=group,
+    )
+
+
+def _policy_match(group: str, index: int) -> SpeedGroundTruthMatch:
+    return SpeedGroundTruthMatch(
+        run_id="fixture-run",
+        status=MatchStatus.MATCHED,
+        clip=f"{group.lower()}.mp4",
+        camera_id=f"utfpr_{group.lower()}",
+        measurement_line="radar_window",
+        measurement_id=f"{group}:{index}",
+        tracker_id=index + 1,
+        truth_crossing_time_s=float(index),
+        predicted_crossing_time_s=float(index),
+        time_delta_s=0.0,
+        gt_speed_kmh=50.0,
+        predicted_speed_kmh=50.0,
+        class_name="vehicle",
+        eligible_group=group,
+    )
 
 
 def test_observation_cache_hash_is_canonical(tmp_path: Path) -> None:
@@ -286,6 +328,102 @@ def test_final_run_policy_rejects_insufficient_camera_evidence(tmp_path: Path) -
     assert "final run requires at least 300 matched events" in errors
     assert "final run requires at least 3 locations" in errors
     assert "final run requires at least 9 cameras" in errors
+
+
+def test_utfpr_acceptance_policy_verifies_real_group_counts(tmp_path: Path) -> None:
+    groups = ("Set02", "Set04", "Set05")
+    truths = [_policy_truth(group, index) for index, group in enumerate(groups)]
+    matches = [_policy_match(group, index) for index, group in enumerate(groups)]
+    policy = EvidenceAcceptancePolicy(
+        policy_id="utfpr_fixture_v1",
+        minimum_matches=3,
+        minimum_groups={"eligible_group": 3},
+        minimum_matches_per_group={"eligible_group": 1},
+        required_group_values={"eligible_group": groups},
+        expected_eligible_truth_by_group={group: 1 for group in groups},
+    )
+    run_dir = tmp_path / "utfpr-final"
+
+    write_evidence_run(
+        run_dir,
+        truth_events=truths,
+        matches=matches,
+        profile=SpeedExperimentProfile.default(),
+        provenance={"run_id": "utfpr-final", "git_dirty": False},
+        acceptance_policy=policy,
+    )
+
+    assert verify_run(run_dir, require_final=True) == []
+
+
+def test_acceptance_policy_reports_missing_groups_and_frozen_denominator(
+    tmp_path: Path,
+) -> None:
+    policy = EvidenceAcceptancePolicy(
+        policy_id="utfpr_fixture_v1",
+        minimum_matches=4,
+        minimum_groups={"eligible_group": 3},
+        minimum_matches_per_group={"eligible_group": 2},
+        required_group_values={"eligible_group": ("Set02", "Set04", "Set05")},
+        expected_eligible_truth_by_group={"Set02": 2, "Set04": 1, "Set05": 1},
+    )
+    truths = [_policy_truth("Set02", 0), _policy_truth("Set04", 1)]
+    matches = [_policy_match("Set02", 0), _policy_match("Set04", 1)]
+    run_dir = tmp_path / "utfpr-incomplete"
+    write_evidence_run(
+        run_dir,
+        truth_events=truths,
+        matches=matches,
+        profile=SpeedExperimentProfile.default(),
+        provenance={"run_id": "utfpr-incomplete", "git_dirty": False},
+        acceptance_policy=policy,
+    )
+
+    errors = verify_run(run_dir, require_final=True)
+
+    assert "final run requires at least 4 matched events" in errors
+    assert "final run requires eligible_group groups: Set05" in errors
+    assert "final run requires 2 matches per eligible_group: Set02, Set04, Set05" in errors
+    assert "eligible truth denominator mismatch: Set02 expected 2, found 1" in errors
+    assert "eligible truth denominator mismatch: Set05 expected 1, found 0" in errors
+
+
+def test_acceptance_policy_tampering_is_detected(tmp_path: Path) -> None:
+    policy = EvidenceAcceptancePolicy(policy_id="fixture_v1", minimum_matches=1)
+    run_dir = tmp_path / "tampered-policy"
+    write_evidence_run(
+        run_dir,
+        truth_events=[_policy_truth("Set02", 0)],
+        matches=[_policy_match("Set02", 0)],
+        profile=SpeedExperimentProfile.default(),
+        provenance={"run_id": "tampered-policy", "git_dirty": False},
+        acceptance_policy=policy,
+    )
+    manifest_path = run_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["acceptance_policy"]["minimum_matches"] = 0
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    assert "acceptance policy hash mismatch" in verify_run(run_dir, require_final=True)
+
+
+def test_acceptance_policy_rejects_proxy_source_from_truth_file(tmp_path: Path) -> None:
+    policy = EvidenceAcceptancePolicy(policy_id="fixture_v1", minimum_matches=1)
+    truth = _policy_truth("Set02", 0, source="visual_prior_proxy")
+    run_dir = tmp_path / "proxy-truth"
+    write_evidence_run(
+        run_dir,
+        truth_events=[truth],
+        matches=[_policy_match("Set02", 0)],
+        profile=SpeedExperimentProfile.default(),
+        provenance={"run_id": "proxy-truth", "git_dirty": False},
+        acceptance_policy=policy,
+    )
+
+    assert "final run cannot use proxy ground truth" in verify_run(
+        run_dir,
+        require_final=True,
+    )
 
 
 def test_observation_replay_produces_profile_speed_crossing() -> None:

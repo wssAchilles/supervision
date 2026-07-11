@@ -1,5 +1,6 @@
 import hashlib
 import io
+import os
 import urllib.error
 from pathlib import Path
 
@@ -363,15 +364,15 @@ def test_download_rejects_part_symlink_without_touching_target(
     assert not destination.exists()
 
 
-def test_download_does_not_return_path_swapped_during_final_md5_check(
+def test_download_rejects_path_swapped_after_descriptor_verification(
     tmp_path: Path, monkeypatch
 ) -> None:
     destination = tmp_path / "asset.zip"
     external = tmp_path / "outside.bin"
     external.write_bytes(b"evil")
     expected_md5 = hashlib.md5(b"good", usedforsecurity=False).hexdigest()
-    real_md5_file = upload_to_drive._md5_file
-    md5_calls = 0
+    real_verify = upload_to_drive._verify_download_descriptor
+    injected = False
     monkeypatch.setattr(upload_to_drive, "_token", lambda: "token")
     monkeypatch.setattr(
         upload_to_drive.urllib.request,
@@ -379,27 +380,32 @@ def test_download_does_not_return_path_swapped_during_final_md5_check(
         lambda *_args, **_kwargs: _Response(200, {}, b"good"),
     )
 
-    def racing_md5(path: Path) -> str:
-        nonlocal md5_calls
-        md5_calls += 1
-        digest = real_md5_file(path)
-        if md5_calls == 2:
-            path.unlink()
-            path.symlink_to(external)
-        return digest
+    def racing_verify(descriptor: int, **kwargs):
+        nonlocal injected
+        verified = real_verify(descriptor, **kwargs)
+        assert destination.exists()
+        destination.unlink()
+        destination.symlink_to(external)
+        injected = True
+        return verified
 
-    monkeypatch.setattr(upload_to_drive, "_md5_file", racing_md5)
-
-    upload_to_drive.download(
-        "drive-file-id",
-        destination,
-        expected_size=4,
-        expected_sha256=None,
-        expected_md5=expected_md5,
+    monkeypatch.setattr(
+        upload_to_drive,
+        "_verify_download_descriptor",
+        racing_verify,
     )
 
-    assert not destination.is_symlink()
-    assert destination.read_bytes() == b"good"
+    with pytest.raises(RuntimeError, match="promoted download path"):
+        upload_to_drive.download(
+            "drive-file-id",
+            destination,
+            expected_size=4,
+            expected_sha256=None,
+            expected_md5=expected_md5,
+        )
+
+    assert injected
+    assert external.read_bytes() == b"evil"
 
 
 def test_download_416_promotion_does_not_return_swapped_part(
@@ -411,7 +417,8 @@ def test_download_416_promotion_does_not_return_swapped_part(
     external = tmp_path / "outside.bin"
     external.write_bytes(b"evil")
     expected_md5 = hashlib.md5(b"good", usedforsecurity=False).hexdigest()
-    real_md5_file = upload_to_drive._md5_file
+    real_verify = upload_to_drive._verify_download_descriptor
+    injected = False
     monkeypatch.setattr(upload_to_drive, "_token", lambda: "token")
     monkeypatch.setattr(
         upload_to_drive.urllib.request,
@@ -427,24 +434,32 @@ def test_download_416_promotion_does_not_return_swapped_part(
         ),
     )
 
-    def racing_md5(path: Path) -> str:
-        digest = real_md5_file(path)
-        path.unlink()
-        path.symlink_to(external)
-        return digest
+    def racing_verify(descriptor: int, **kwargs):
+        nonlocal injected
+        verified = real_verify(descriptor, **kwargs)
+        assert destination.exists()
+        destination.unlink()
+        destination.symlink_to(external)
+        injected = True
+        return verified
 
-    monkeypatch.setattr(upload_to_drive, "_md5_file", racing_md5)
-
-    upload_to_drive.download(
-        "drive-file-id",
-        destination,
-        expected_size=4,
-        expected_sha256=None,
-        expected_md5=expected_md5,
+    monkeypatch.setattr(
+        upload_to_drive,
+        "_verify_download_descriptor",
+        racing_verify,
     )
 
-    assert not destination.is_symlink()
-    assert destination.read_bytes() == b"good"
+    with pytest.raises(RuntimeError, match="promoted download path"):
+        upload_to_drive.download(
+            "drive-file-id",
+            destination,
+            expected_size=4,
+            expected_sha256=None,
+            expected_md5=expected_md5,
+        )
+
+    assert injected
+    assert external.read_bytes() == b"evil"
 
 
 def test_promotion_rejects_path_swapped_after_descriptor_verification(
@@ -459,8 +474,9 @@ def test_promotion_rejects_path_swapped_after_descriptor_verification(
 
     def racing_verify(descriptor: int, **kwargs):
         verified = real_verify(descriptor, **kwargs)
-        part.unlink()
-        part.symlink_to(external)
+        assert destination.exists()
+        destination.unlink()
+        destination.symlink_to(external)
         return verified
 
     monkeypatch.setattr(
@@ -469,7 +485,7 @@ def test_promotion_rejects_path_swapped_after_descriptor_verification(
         racing_verify,
     )
 
-    with pytest.raises(RuntimeError, match="changed during verification"):
+    with pytest.raises(RuntimeError, match="promoted download path"):
         upload_to_drive._promote_verified_download(
             part,
             destination,
@@ -479,7 +495,45 @@ def test_promotion_rejects_path_swapped_after_descriptor_verification(
         )
 
     assert external.read_bytes() == b"evil"
-    assert not destination.exists()
+
+
+def test_promotion_rejects_same_inode_content_change_after_hash(
+    tmp_path: Path, monkeypatch
+) -> None:
+    part = tmp_path / "asset.zip.part"
+    part.write_bytes(b"good")
+    destination = tmp_path / "asset.zip"
+    real_verify = upload_to_drive._verify_download_descriptor
+    injected = False
+
+    def racing_verify(descriptor: int, **kwargs):
+        nonlocal injected
+        verified = real_verify(descriptor, **kwargs)
+        original = destination.stat()
+        destination.write_bytes(b"evil")
+        os.utime(
+            destination,
+            ns=(original.st_atime_ns, original.st_mtime_ns),
+        )
+        injected = True
+        return verified
+
+    monkeypatch.setattr(
+        upload_to_drive,
+        "_verify_download_descriptor",
+        racing_verify,
+    )
+
+    with pytest.raises(RuntimeError, match="promoted download path"):
+        upload_to_drive._promote_verified_download(
+            part,
+            destination,
+            expected_size=4,
+            expected_sha256=None,
+            expected_md5=hashlib.md5(b"good", usedforsecurity=False).hexdigest(),
+        )
+
+    assert injected
 
 
 def test_download_rewrites_part_when_server_ignores_range(

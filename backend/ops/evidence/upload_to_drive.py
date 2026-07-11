@@ -506,6 +506,19 @@ def _promote_verified_download(
     except OSError as exc:
         raise RuntimeError("could not safely open download part for promotion") from exc
     try:
+        source_stat = os.fstat(descriptor)
+        if (
+            not stat.S_ISREG(source_stat.st_mode)
+            or source_stat.st_nlink != 1
+            or source_stat.st_size != expected_size
+        ):
+            return False
+        if not _path_matches_stat(part, source_stat):
+            raise RuntimeError("download part changed before promotion")
+        part.replace(destination)
+        promoted_stat = os.fstat(descriptor)
+        if not _path_matches_stat(destination, promoted_stat):
+            raise RuntimeError("promoted download path does not match source file")
         verified_stat = _verify_download_descriptor(
             descriptor,
             expected_size=expected_size,
@@ -513,14 +526,10 @@ def _promote_verified_download(
             expected_md5=expected_md5,
         )
         if verified_stat is None:
+            if _path_matches_stat(destination, promoted_stat):
+                destination.unlink(missing_ok=True)
             return False
-        if not _path_matches_stat(part, verified_stat):
-            raise RuntimeError("download part changed during verification")
-        part.replace(destination)
-        final_stat = os.fstat(descriptor)
-        if _file_snapshot(final_stat) != _file_snapshot(verified_stat):
-            raise RuntimeError("download changed during promotion")
-        if not _path_matches_stat(destination, final_stat):
+        if not _path_matches_stat(destination, verified_stat):
             raise RuntimeError("promoted download path does not match verified file")
         return True
     finally:
@@ -532,10 +541,10 @@ def _path_matches_stat(path: Path, expected: os.stat_result) -> bool:
         actual = path.lstat()
     except FileNotFoundError:
         return False
-    return _file_snapshot(actual) == _file_snapshot(expected)
+    return _verification_snapshot(actual) == _verification_snapshot(expected)
 
 
-def _file_snapshot(path_stat: os.stat_result) -> tuple[int, ...]:
+def _verification_snapshot(path_stat: os.stat_result) -> tuple[int, ...]:
     return (
         path_stat.st_dev,
         path_stat.st_ino,
@@ -543,12 +552,6 @@ def _file_snapshot(path_stat: os.stat_result) -> tuple[int, ...]:
         path_stat.st_nlink,
         path_stat.st_size,
         path_stat.st_mtime_ns,
-    )
-
-
-def _verification_snapshot(path_stat: os.stat_result) -> tuple[int, ...]:
-    return (
-        *_file_snapshot(path_stat),
         path_stat.st_ctime_ns,
     )
 

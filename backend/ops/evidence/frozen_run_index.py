@@ -348,8 +348,8 @@ def _require_sha256(value: object, field_name: str) -> None:
 
 
 def _validated_block_ids(value: object) -> tuple[str, ...]:
-    if not isinstance(value, tuple) or not value:
-        raise ValueError("validation_block_ids must be a non-empty tuple")
+    if not isinstance(value, tuple) or len(value) < 2:
+        raise ValueError("validation_block_ids must contain at least two blocks")
     if not all(isinstance(block_id, str) for block_id in value):
         raise ValueError("validation_block_ids must contain strings")
     if len(set(value)) != len(value) or tuple(sorted(value)) != value:

@@ -125,7 +125,10 @@ def _frozen_contract() -> dict[str, object]:
         "profiles": {
             profile: {
                 "calibration": {"p50_radius": 0.5, "p90_radius": 1.5},
-                "validation_block_ids": ["Set03:000000-000060"],
+                "validation_block_ids": [
+                    "Set03:000000-000060",
+                    "Set03:000060-000120",
+                ],
                 "input_sha256": f"{index}" * 64,
                 "sample_count": 20,
                 "cluster_bootstrap": {"iterations": 10_000, "seed": 0},

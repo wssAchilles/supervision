@@ -344,10 +344,27 @@ def test_frozen_run_index_requires_shared_validation_blocks_across_profiles(
     from ops.evidence.frozen_run_index import FrozenRunIndex
 
     contract = _valid_contract()
-    contract["profiles"]["full"]["validation_block_ids"] = ["Set03:000120-000180"]
+    contract["profiles"]["full"]["validation_block_ids"] = [
+        "Set03:000120-000180",
+        "Set03:000180-000240",
+    ]
     path = _write_index(tmp_path, contract=contract)
 
     with pytest.raises(ValueError, match="same validation_block_ids"):
+        FrozenRunIndex.from_yaml(path)
+
+
+def test_frozen_run_index_requires_at_least_two_validation_blocks(
+    tmp_path: Path,
+) -> None:
+    from ops.evidence.frozen_run_index import FrozenRunIndex
+
+    contract = _valid_contract()
+    for profile in contract["profiles"].values():
+        profile["validation_block_ids"] = ["Set03:000000-000060"]
+    path = _write_index(tmp_path, contract=contract)
+
+    with pytest.raises(ValueError, match="at least two"):
         FrozenRunIndex.from_yaml(path)
 
 
@@ -426,7 +443,10 @@ def test_frozen_run_index_rejects_unicode_digits_in_block_ids(tmp_path: Path) ->
     from ops.evidence.frozen_run_index import FrozenRunIndex
 
     contract = _valid_contract()
-    unicode_block = ["Set03:٠٠٠٠٠٠-٠٠٠٠٦٠"]
+    unicode_block = [
+        "Set03:٠٠٠٠٠٠-٠٠٠٠٦٠",
+        "Set03:٠٠٠٠٦٠-٠٠٠١٢٠",
+    ]
     for profile in contract["profiles"].values():
         profile["validation_block_ids"] = unicode_block
     path = _write_index(tmp_path, contract=contract)

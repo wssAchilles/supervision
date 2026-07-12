@@ -6,8 +6,9 @@ import shutil
 import tempfile
 from collections.abc import Iterable, Sequence
 from pathlib import Path
-from typing import Any, cast
+from typing import cast
 
+from domain.speed.evidence import SpeedGroundTruthEvent
 from infrastructure.benchmarks.utfpr import UTFPRSpeedAdapter
 from infrastructure.benchmarks.utfpr_geometry import load_utfpr_geometry
 from infrastructure.benchmarks.utfpr_metric_candidate import (
@@ -19,6 +20,7 @@ from infrastructure.cv.video_processor import OpenCVVideoFrameSource, VideoFrame
 from ops.evidence.core import canonical_hash, sha256_file, write_observation_cache
 from ops.evidence.fetch_drive_asset import DriveAsset, load_manifest
 from ops.evidence.prepare_utfpr import (
+    UTFPRDatasetSetConfig,
     build_utfpr_pilot_processor,
     collect_evidence_observations,
     load_utfpr_dataset_sets,
@@ -250,7 +252,9 @@ def prepare_set03_metric_candidate_cache(
     return _publish_cache(output_dir, list(projection.observations), metadata)
 
 
-def _set03_config(configs: Sequence[Any]) -> Any:
+def _set03_config(
+    configs: Sequence[UTFPRDatasetSetConfig],
+) -> UTFPRDatasetSetConfig:
     selected = [config for config in configs if config.set_id == "Set03"]
     if len(selected) != 1:
         raise ValueError("UTFPR config must contain exactly one Set03 entry")
@@ -294,7 +298,7 @@ def _coverage_metadata(
     last_frame_index: int,
     decoded_frame_count: int,
     expected_decoded_frames: int,
-    truth_events: Sequence[Any],
+    truth_events: Sequence[SpeedGroundTruthEvent],
 ) -> dict[str, object]:
     anchors: list[int] = []
     frame_ends: list[int] = []
@@ -342,7 +346,7 @@ def _coverage_metadata(
     }
 
 
-def _verify_asset(path: Path, asset: DriveAsset | Any, label: str) -> str:
+def _verify_asset(path: Path, asset: DriveAsset, label: str) -> str:
     if path.is_symlink() or not path.is_file():
         raise ValueError(f"{label} must be a regular file: {path}")
     if path.stat().st_size != asset.size_bytes:

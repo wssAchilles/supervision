@@ -318,9 +318,9 @@ def write_observation_cache(
     observations: Iterable[Mapping[str, Any]],
     metadata: Mapping[str, Any],
 ) -> str:
-    for field in ("count", "observation_cache_hash"):
-        if field in metadata:
-            raise ValueError(f"reserved observation cache metadata field: {field}")
+    for field_name in ("count", "observation_cache_hash"):
+        if field_name in metadata:
+            raise ValueError(f"reserved observation cache metadata field: {field_name}")
     rows = [dict(row) for row in observations]
     for index, row in enumerate(rows):
         _validate_observation_fields(row, index)
@@ -929,10 +929,12 @@ def _validate_observation_fields(row: Mapping[str, Any], index: int) -> None:
             details.append("unexpected: " + ", ".join(unexpected))
         raise ValueError(f"observation {index} field mismatch: {'; '.join(details)}")
 
-    for field in ("frame_index", "tracker_id", "class_id"):
-        value = row[field]
+    for field_name in ("frame_index", "tracker_id", "class_id"):
+        value = row[field_name]
         if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-            raise ValueError(f"observation {index} {field} must be a non-negative integer")
+            raise ValueError(
+                f"observation {index} {field_name} must be a non-negative integer"
+            )
     timestamp = row["timestamp_s"]
     if (
         isinstance(timestamp, bool)
@@ -958,15 +960,17 @@ def _validate_observation_fields(row: Mapping[str, Any], index: int) -> None:
         length=2,
         label=f"observation {index} world_point",
     )
-    for field in ("detection_confidence", "calibration_quality"):
-        value = row[field]
+    for field_name in ("detection_confidence", "calibration_quality"):
+        value = row[field_name]
         if (
             isinstance(value, bool)
             or not isinstance(value, (int, float))
             or not math.isfinite(float(value))
             or not 0.0 <= float(value) <= 1.0
         ):
-            raise ValueError(f"observation {index} {field} must be within [0, 1]")
+            raise ValueError(
+                f"observation {index} {field_name} must be within [0, 1]"
+            )
 
 
 def _finite_list(value: object, *, length: int, label: str) -> list[float]:

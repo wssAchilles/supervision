@@ -25,6 +25,7 @@ from infrastructure.cv import video_processor as _video_processor
 from ops.evidence import core as _core
 from ops.evidence import publish as _publish
 from ops.evidence import replay as _replay
+from ops.evidence.prepare_utfpr import build_association_audit_rows
 
 __all__ = ("render_set01_association_audit",)
 
@@ -108,6 +109,7 @@ def render_set01_association_audit(
     if output_dir.exists() or output_dir.is_symlink():
         raise ValueError(f"output path already exists: {output_dir}")
     bundle_manifest_path = bundle_dir / "bundle_manifest.json"
+    bundle_manifest_sha256 = _sha256_file(bundle_manifest_path)
     bundle_manifest = _load_json_object(bundle_manifest_path, "bundle manifest")
     _validate_bundle_manifest(bundle_manifest, video_path=video_path)
     truth_path = bundle_dir / _BUNDLE_PATHS["truth_events_path"]
@@ -115,7 +117,6 @@ def render_set01_association_audit(
     cache_dir = bundle_dir / _BUNDLE_PATHS["observation_cache_path"]
     sample_path = bundle_dir / _BUNDLE_PATHS["audit_sample_path"]
 
-    bundle_manifest_sha256 = _sha256_file(bundle_manifest_path)
     video_sha256_before = _sha256_file(video_path)
     truth_sha256 = _sha256_file(truth_path)
     sample_sha256 = _sha256_file(sample_path)
@@ -135,9 +136,9 @@ def render_set01_association_audit(
         expected=bundle_manifest.get("audit_sample_sha256"),
     )
 
+    association_hash = _core.association_artifact_hash(association_path)
     truths = _core.load_truth_events_csv(truth_path)
     associations = _core.load_ground_truth_associations_csv(association_path)
-    association_hash = _core.association_artifact_hash(association_path)
     _require_hash(
         "association artifact hash",
         actual=association_hash,
@@ -163,6 +164,7 @@ def render_set01_association_audit(
         bundle_manifest=bundle_manifest,
         truth_by_key=truth_by_key,
         association_by_key=association_by_key,
+        canonical_rows=build_association_audit_rows(truths, associations),
     )
     max_target = max(sample.frame_index for sample in samples)
     samples_by_frame: dict[int, list[_Sample]] = defaultdict(list)
@@ -180,6 +182,7 @@ def render_set01_association_audit(
             dir=output_dir.parent,
         )
     )
+    published = False
     try:
         images_dir = part_dir / "images"
         images_dir.mkdir()
@@ -195,6 +198,18 @@ def render_set01_association_audit(
         video_sha256_after = _sha256_file(video_path)
         if video_sha256_after != video_sha256_before:
             raise ValueError("video SHA256 changed during sequential decode")
+        _recheck_source_inputs(
+            bundle_manifest_path=bundle_manifest_path,
+            bundle_manifest_sha256=bundle_manifest_sha256,
+            truth_path=truth_path,
+            truth_sha256=truth_sha256,
+            association_path=association_path,
+            association_hash=association_hash,
+            cache_dir=cache_dir,
+            cache_hash=cache_hash,
+            sample_path=sample_path,
+            sample_sha256=sample_sha256,
+        )
         status_counts = Counter(association_by_key[sample.key].status.value for sample in samples)
         audit_manifest = {
             "schema_version": 1,
@@ -237,9 +252,11 @@ def render_set01_association_audit(
             _publish.rename_directory_noreplace(part_dir, output_dir)
         except FileExistsError as exc:
             raise ValueError(f"output path already exists: {output_dir}") from exc
+        published = True
         return manifest_hash
     finally:
-        shutil.rmtree(part_dir, ignore_errors=True)
+        if not published:
+            shutil.rmtree(part_dir, ignore_errors=True)
 
 
 def _load_json_object(path: Path, label: str) -> dict[str, Any]:
@@ -357,6 +374,7 @@ def _validate_samples(
     bundle_manifest: Mapping[str, object],
     truth_by_key: Mapping[tuple[str, str, str, str], SpeedGroundTruthEvent],
     association_by_key: Mapping[tuple[str, str, str, str], GroundTruthAssociation],
+    canonical_rows: Sequence[Mapping[str, object]],
 ) -> None:
     if (
         len(samples) != 30
@@ -368,6 +386,23 @@ def _validate_samples(
         raise ValueError("audit sample must have ranks 1 through 30 in order")
     if len({sample.selection_hash for sample in samples}) != 30:
         raise ValueError("audit sample selection_hash must be unique")
+    if len({sample.key for sample in samples}) != 30:
+        raise ValueError("audit sample identity must be unique")
+    if len(canonical_rows) != len(samples):
+        raise ValueError("audit sample must match the canonical seed-0 selection")
+    for sample, expected in zip(samples, canonical_rows, strict=True):
+        expected_key = (
+            expected["dataset_id"],
+            expected["clip"],
+            expected["camera_id"],
+            expected["measurement_id"],
+        )
+        if (
+            sample.audit_rank != expected["audit_rank"]
+            or sample.selection_hash != expected["selection_hash"]
+            or sample.key != expected_key
+        ):
+            raise ValueError("audit sample must match the canonical seed-0 selection")
     status_counts = Counter(sample.association_status for sample in samples)
     if status_counts != Counter({AssociationStatus.ASSOCIATED: 22, AssociationStatus.UNMATCHED: 8}):
         raise ValueError("audit sample must contain 22 associated, 8 unmatched, and 0 ambiguous")
@@ -413,6 +448,34 @@ def _validate_samples(
         )
         if sample_association != association_identity:
             raise ValueError(f"audit sample association mismatch: {sample.measurement_id}")
+
+
+def _recheck_source_inputs(
+    *,
+    bundle_manifest_path: Path,
+    bundle_manifest_sha256: str,
+    truth_path: Path,
+    truth_sha256: str,
+    association_path: Path,
+    association_hash: str,
+    cache_dir: Path,
+    cache_hash: str,
+    sample_path: Path,
+    sample_sha256: str,
+) -> None:
+    file_checks = (
+        (bundle_manifest_path, bundle_manifest_sha256, "bundle manifest"),
+        (truth_path, truth_sha256, "truth events"),
+        (sample_path, sample_sha256, "audit sample"),
+    )
+    for path, expected, label in file_checks:
+        if _sha256_file(path) != expected:
+            raise ValueError(f"{label} changed during rendering")
+    if _core.association_artifact_hash(association_path) != association_hash:
+        raise ValueError("association artifact changed during rendering")
+    _, actual_cache_hash = _core.load_observation_cache(cache_dir)
+    if actual_cache_hash != cache_hash:
+        raise ValueError("observation cache changed during rendering")
 
 
 def _required_text(row: Mapping[str, str | None], field: str) -> str:

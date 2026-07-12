@@ -20,6 +20,7 @@ from ops.evidence.core import (
     write_observation_cache,
     write_truth_events_csv,
 )
+from ops.evidence.prepare_utfpr import build_association_audit_rows
 from ops.evidence.utfpr import association_audit
 
 SAMPLE_FIELDS = (
@@ -148,32 +149,7 @@ def _write_bundle(
     with sample_path.open("w", encoding="utf-8", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=SAMPLE_FIELDS, lineterminator="\n")
         writer.writeheader()
-        for rank, (truth, association) in enumerate(
-            zip(truths, associations, strict=True),
-            start=1,
-        ):
-            writer.writerow(
-                {
-                    "audit_rank": rank,
-                    "selection_hash": hashlib.sha256(f"selection-{rank}".encode()).hexdigest(),
-                    "dataset_id": truth.dataset_id,
-                    "clip": truth.clip,
-                    "camera_id": truth.camera_id,
-                    "measurement_id": truth.measurement_id,
-                    "frame_index": truth.frame_index,
-                    "frame_start": truth.frame_start,
-                    "frame_end": truth.frame_end,
-                    "class_name": truth.class_name,
-                    "lane_id": truth.lane_id,
-                    "gt_speed_kmh": truth.gt_speed_kmh,
-                    "anchor_bbox_xyxy": json.dumps(truth.anchor_bbox_xyxy),
-                    "association_status": association.status.value,
-                    "tracker_id": association.tracker_id or "",
-                    "spatial_compatible": association.spatial_compatible,
-                    "temporal_overlap_frames": association.temporal_overlap_frames or "",
-                    "exclusion_reason": association.exclusion_reason or "",
-                }
-            )
+        writer.writerows(build_association_audit_rows(truths, associations))
 
     bundle_manifest = {
         "schema_version": 1,
@@ -549,6 +525,7 @@ def test_existing_output_is_rejected_without_damage(
         ("count", "exactly 30"),
         ("rank", "ranks 1 through 30"),
         ("selection_hash", "selection_hash must be unique"),
+        ("canonical", "canonical seed-0 selection"),
         ("ambiguous", "22 associated, 8 unmatched, and 0 ambiguous"),
     ],
 )
@@ -568,6 +545,8 @@ def test_fixed_sample_shape_drift_fails_before_video_decode(
         rows[1]["audit_rank"] = "1"
     elif drift == "selection_hash":
         rows[1]["selection_hash"] = rows[0]["selection_hash"]
+    elif drift == "canonical":
+        rows[0]["selection_hash"] = "f" * 64
     else:
         rows[0]["association_status"] = "ambiguous"
         rows[0]["tracker_id"] = ""
@@ -612,3 +591,113 @@ def test_fixed_sample_shape_drift_fails_before_video_decode(
 
     assert decode_attempted is False
     assert not list(tmp_path.glob(".*.part"))
+
+
+def test_duplicate_sample_identity_fails_before_video_decode(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bundle_dir, video_path = _write_bundle(tmp_path)
+    sample_path = bundle_dir / "audit/association_sample.csv"
+    with sample_path.open(encoding="utf-8", newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    duplicate = dict(rows[0])
+    duplicate["audit_rank"] = rows[1]["audit_rank"]
+    duplicate["selection_hash"] = hashlib.sha256(b"unique-duplicate").hexdigest()
+    rows[1] = duplicate
+    with sample_path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=SAMPLE_FIELDS, lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(rows)
+    manifest_path = bundle_dir / "bundle_manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["audit_sample_sha256"] = _sha256(sample_path)
+    manifest_path.write_text(
+        json.dumps(manifest, sort_keys=True, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(
+        association_audit,
+        "_FRAME_SOURCE_FACTORY",
+        lambda *_args, **_kwargs: pytest.fail("video decode must not start"),
+    )
+
+    with pytest.raises(ValueError, match="identity must be unique"):
+        association_audit.render_set01_association_audit(
+            bundle_dir=bundle_dir,
+            video_path=video_path,
+            output_dir=tmp_path / "output",
+        )
+
+
+def test_source_drift_during_render_fails_and_cleans_output(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bundle_dir, video_path = _write_bundle(tmp_path)
+    sample_path = bundle_dir / "audit/association_sample.csv"
+
+    def mutate_sample(**_kwargs: object) -> list[dict[str, object]]:
+        sample_path.write_bytes(sample_path.read_bytes() + b"\n")
+        return []
+
+    monkeypatch.setattr(association_audit, "_render_images", mutate_sample)
+
+    with pytest.raises(ValueError, match="audit sample changed during rendering"):
+        association_audit.render_set01_association_audit(
+            bundle_dir=bundle_dir,
+            video_path=video_path,
+            output_dir=tmp_path / "output",
+        )
+
+    assert not (tmp_path / "output").exists()
+    assert not list(tmp_path.glob(".*.part"))
+
+
+def test_successful_publish_does_not_clean_reused_temporary_name(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bundle_dir, video_path = _write_bundle(tmp_path)
+
+    class FakeFrameSource:
+        def __init__(self, *_args: object, **_kwargs: object) -> None:
+            pass
+
+        def frames(self) -> list[VideoFrame]:
+            return [
+                VideoFrame(
+                    np.full((160, 240, 3), (1, 2, 3), dtype=np.uint8),
+                    frame_index=1,
+                    timestamp_sec=1 / 30.15,
+                ),
+                VideoFrame(
+                    np.full((160, 240, 3), (17, 33, 65), dtype=np.uint8),
+                    frame_index=2,
+                    timestamp_sec=2 / 30.15,
+                ),
+            ]
+
+    reused: dict[str, Path] = {}
+
+    def publish_then_reuse(source: Path, destination: Path) -> None:
+        source.rename(destination)
+        source.mkdir()
+        (source / "later-owner.txt").write_text("preserve", encoding="utf-8")
+        reused["path"] = source
+
+    monkeypatch.setattr(association_audit, "_FRAME_SOURCE_FACTORY", FakeFrameSource)
+    monkeypatch.setattr(
+        association_audit._publish,
+        "rename_directory_noreplace",
+        publish_then_reuse,
+    )
+
+    association_audit.render_set01_association_audit(
+        bundle_dir=bundle_dir,
+        video_path=video_path,
+        output_dir=tmp_path / "output",
+    )
+
+    assert (reused["path"] / "later-owner.txt").read_text(encoding="utf-8") == "preserve"

@@ -698,6 +698,39 @@ def test_invalid_attempt_collision_preserves_staging_and_existing_target(
     assert (existing / "owner").read_text(encoding="utf-8") == "existing\n"
 
 
+def test_nonformal_post_run_failure_keeps_original_error_and_moves_invalid(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (tmp_path / "config.yaml").write_text("schema_version: 1\n", encoding="utf-8")
+    (tmp_path / "yolo11n.pt").write_bytes(b"fixture")
+    monkeypatch.setattr(
+        run_dataset_benchmark,
+        "load_utfpr_dataset_sets",
+        lambda path: (_set_config("Set01", "dev"),),
+    )
+    monkeypatch.setattr(run_dataset_benchmark, "_admit_bundles", lambda *args, **kwargs: ())
+    monkeypatch.setattr(
+        run_dataset_benchmark,
+        "_invalidate_formal_runs",
+        lambda *args, **kwargs: pytest.fail("nonformal runs must not be formally invalidated"),
+    )
+
+    def fail_aggregate(run_dirs: object, output_dir: Path) -> None:
+        raise RuntimeError("nonformal aggregate failed")
+
+    monkeypatch.setattr(run_dataset_benchmark, "aggregate_ablation_runs", fail_aggregate)
+
+    with pytest.raises(RuntimeError, match="nonformal aggregate failed"):
+        run_dataset_benchmark.run_dataset_benchmark(_argv(tmp_path, split="dev", formal=False))
+
+    invalid = next((tmp_path / "output" / ".invalid").iterdir())
+    assert json.loads((invalid / "attempt.json").read_text(encoding="utf-8"))["status"] == (
+        "voided"
+    )
+    assert all((invalid / "runs" / profile / "manifest.json").is_file() for profile in _PROFILES)
+
+
 @pytest.mark.parametrize("anchor", ["protocol", "statistics"])
 def test_formal_anchor_recheck_precedes_bundle_access_and_attempt_creation(
     tmp_path: Path,

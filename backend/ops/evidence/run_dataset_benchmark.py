@@ -303,10 +303,11 @@ def run_dataset_benchmark(
         _write_attempt(staging, status="verified")
     except BaseException as exc:
         _write_attempt(staging, status="voided", error=str(exc))
-        try:
-            _invalidate_formal_runs(run_dirs, str(exc))
-        except BaseException as invalidation_error:
-            raise invalidation_error from exc
+        if protocol is not None:
+            try:
+                _invalidate_formal_runs(run_dirs, str(exc))
+            except BaseException as invalidation_error:
+                raise invalidation_error from exc
         _move_invalid_attempt(staging, args.output_root / ".invalid" / attempt_id)
         raise
 

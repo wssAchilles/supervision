@@ -302,8 +302,11 @@ def run_dataset_benchmark(
         _rename_directory_noreplace(aggregate_part, staging / "aggregate")
         _write_attempt(staging, status="verified")
     except BaseException as exc:
-        _invalidate_formal_runs(run_dirs, str(exc))
-        _write_attempt(staging, status="void", error=str(exc))
+        _write_attempt(staging, status="voided", error=str(exc))
+        try:
+            _invalidate_formal_runs(run_dirs, str(exc))
+        except BaseException as invalidation_error:
+            raise invalidation_error from exc
         _move_invalid_attempt(staging, args.output_root / ".invalid" / attempt_id)
         raise
 
@@ -561,7 +564,19 @@ def _bundle_path(bundle_dir: Path, value: object, field_name: str) -> Path:
     relative = PurePosixPath(value)
     if relative.is_absolute() or ".." in relative.parts:
         raise ValueError(f"bundle {field_name} must stay inside the bundle")
-    return bundle_dir.joinpath(*relative.parts)
+    candidate = bundle_dir.joinpath(*relative.parts)
+    if candidate.is_symlink():
+        raise ValueError(f"bundle {field_name} must not be a symlink")
+    try:
+        resolved_bundle = bundle_dir.resolve(strict=True)
+        resolved_candidate = candidate.resolve(strict=True)
+    except OSError as exc:
+        raise ValueError(f"bundle {field_name} must resolve to an existing path") from exc
+    try:
+        resolved_candidate.relative_to(resolved_bundle)
+    except ValueError as exc:
+        raise ValueError(f"bundle {field_name} must stay inside the bundle") from exc
+    return resolved_candidate
 
 
 def _require_fields(
@@ -612,21 +627,21 @@ def _sha256_value(value: object, field_name: str) -> str:
 
 
 def _invalidate_formal_runs(run_dirs: Sequence[Path], error: str) -> None:
+    failures: list[BaseException] = []
     for run_dir in run_dirs:
         if not (run_dir / "manifest.json").is_file():
             continue
         try:
             finalize_evidence_run(run_dir, verification_errors=[error or "dataset attempt void"])
-        except (OSError, ValueError, RuntimeError):
-            continue
+        except BaseException as exc:
+            failures.append(exc)
+    if failures:
+        raise BaseExceptionGroup("failed to invalidate formal runs", failures)
 
 
 def _move_invalid_attempt(staging: Path, invalid: Path) -> None:
     invalid.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        _rename_directory_noreplace(staging, invalid)
-    except OSError:
-        pass
+    _rename_directory_noreplace(staging, invalid)
 
 
 def _new_attempt_id() -> str:

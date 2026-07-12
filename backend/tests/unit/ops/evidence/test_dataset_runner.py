@@ -543,7 +543,9 @@ def test_real_pilot_or_pixel_proxy_manifest_is_rejected_before_replay(
         run_dataset_benchmark.run_dataset_benchmark(_fixture_argv(fixture))
 
     invalid = next((fixture.output_root / ".invalid").iterdir())
-    assert json.loads((invalid / "attempt.json").read_text(encoding="utf-8"))["status"] == ("void")
+    assert json.loads((invalid / "attempt.json").read_text(encoding="utf-8"))["status"] == (
+        "voided"
+    )
     assert not (invalid / "aggregate").exists()
 
 
@@ -586,7 +588,9 @@ def test_post_run_failure_voids_and_retains_the_complete_attempt(
     invalid = next((fixture.output_root / ".invalid").iterdir())
     assert (invalid / "runs").is_dir()
     assert not (invalid / "aggregate").exists()
-    assert json.loads((invalid / "attempt.json").read_text(encoding="utf-8"))["status"] == ("void")
+    assert json.loads((invalid / "attempt.json").read_text(encoding="utf-8"))["status"] == (
+        "voided"
+    )
     for profile in _PROFILES:
         manifest = json.loads(
             (invalid / "runs" / profile / "manifest.json").read_text(encoding="utf-8")
@@ -619,6 +623,79 @@ def test_publication_collision_preserves_existing_target_and_verified_attempt(
     assert json.loads((verified / "attempt.json").read_text(encoding="utf-8"))["status"] == (
         "verified"
     )
+
+
+def test_failed_invalid_finalization_preserves_staging_attempt(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fixture = _dataset_fixture(tmp_path)
+    _patch_fixture_config_and_clean_repo(monkeypatch, fixture)
+    monkeypatch.setattr(run_dataset_benchmark, "_new_attempt_id", lambda: "batch-id")
+    real_finalize = run_dataset_benchmark.finalize_evidence_run
+    invalidation_calls: list[str] = []
+
+    def finalize_or_fail(
+        run_dir: Path,
+        *,
+        verification_errors: Sequence[str] = (),
+    ) -> dict[str, Any]:
+        if verification_errors:
+            invalidation_calls.append(run_dir.name)
+            raise RuntimeError(f"cannot invalidate {run_dir.name}")
+        return real_finalize(run_dir)
+
+    def fail_aggregate(run_dirs: object, output_dir: Path) -> None:
+        raise RuntimeError("aggregate failed")
+
+    monkeypatch.setattr(run_dataset_benchmark, "finalize_evidence_run", finalize_or_fail)
+    monkeypatch.setattr(run_dataset_benchmark, "aggregate_ablation_runs", fail_aggregate)
+
+    with pytest.raises(ExceptionGroup, match="failed to invalidate formal runs"):
+        run_dataset_benchmark.run_dataset_benchmark(_fixture_argv(fixture))
+
+    staging = fixture.output_root / ".staging" / "batch-id"
+    assert staging.is_dir()
+    assert invalidation_calls == list(_PROFILES)
+    assert json.loads((staging / "attempt.json").read_text(encoding="utf-8"))["status"] == (
+        "voided"
+    )
+    assert not (fixture.output_root / ".invalid" / "batch-id").exists()
+    assert not (fixture.output_root / ".verified" / "batch-id").exists()
+    assert not (fixture.output_root / "batch-id").exists()
+
+
+def test_invalid_attempt_collision_preserves_staging_and_existing_target(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (tmp_path / "config.yaml").write_text("schema_version: 1\n", encoding="utf-8")
+    (tmp_path / "yolo11n.pt").write_bytes(b"fixture")
+    output_root = tmp_path / "output"
+    existing = output_root / ".invalid" / "batch-id"
+    existing.mkdir(parents=True)
+    (existing / "owner").write_text("existing\n", encoding="utf-8")
+    monkeypatch.setattr(
+        run_dataset_benchmark,
+        "load_utfpr_dataset_sets",
+        lambda path: (_set_config("Set01", "dev"),),
+    )
+    monkeypatch.setattr(run_dataset_benchmark, "_new_attempt_id", lambda: "batch-id")
+    monkeypatch.setattr(
+        run_dataset_benchmark,
+        "_admit_bundles",
+        lambda *args, **kwargs: (_ for _ in ()).throw(ValueError("admission failed")),
+    )
+
+    with pytest.raises(FileExistsError):
+        run_dataset_benchmark.run_dataset_benchmark(_argv(tmp_path, split="dev", formal=False))
+
+    staging = output_root / ".staging" / "batch-id"
+    assert staging.is_dir()
+    assert json.loads((staging / "attempt.json").read_text(encoding="utf-8"))["status"] == (
+        "voided"
+    )
+    assert (existing / "owner").read_text(encoding="utf-8") == "existing\n"
 
 
 @pytest.mark.parametrize("anchor", ["protocol", "statistics"])
@@ -731,6 +808,34 @@ def test_bundle_key_mismatch_is_rejected_before_replay(
 
     invalid = next((fixture.output_root / ".invalid").iterdir())
     assert not (invalid / "aggregate").exists()
+
+
+def test_bundle_path_rejects_intermediate_symlink_escape(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fixture = _dataset_fixture(tmp_path)
+    _patch_fixture_config_and_clean_repo(monkeypatch, fixture)
+    bundle_dir = fixture.bundle_dirs["Set05"]
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    shutil.copy2(
+        bundle_dir / "audit" / "association_sample.csv",
+        outside / "association_sample.csv",
+    )
+    (bundle_dir / "escape").symlink_to(outside, target_is_directory=True)
+    manifest_path = bundle_dir / "bundle_manifest.json"
+    payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+    payload["audit_sample_path"] = "escape/association_sample.csv"
+    manifest_path.write_text(json.dumps(payload), encoding="utf-8")
+    monkeypatch.setattr(
+        run_dataset_benchmark,
+        "replay_observations",
+        lambda *args, **kwargs: pytest.fail("replay followed a bundle path escape"),
+    )
+
+    with pytest.raises(ValueError, match="inside the bundle"):
+        run_dataset_benchmark.run_dataset_benchmark(_fixture_argv(fixture))
 
 
 def test_aggregate_association_anchor_is_checked_before_loading_observations(

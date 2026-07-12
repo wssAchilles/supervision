@@ -57,6 +57,8 @@ class IntervalCalibrationBlock:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "profile", _validated_profile(self.profile))
+        if not isinstance(self.block_id, str):
+            raise ValueError("block_id must use Set03:start-end with ASCII digits")
         match = re.fullmatch(r"Set03:([0-9]{6})-([0-9]{6})", self.block_id)
         if match is None:
             raise ValueError("block_id must use Set03:start-end with ASCII digits")
@@ -165,6 +167,8 @@ def fit_interval_calibrations_by_profile(
     }
     if len(block_id_cohorts) != 1:
         raise ValueError("all profiles must use the same Set03 block IDs")
+    if len(next(iter(block_id_cohorts))) < 2:
+        raise ValueError("calibration fit requires at least two common blocks")
 
     return {
         profile: _fit_profile_calibration(

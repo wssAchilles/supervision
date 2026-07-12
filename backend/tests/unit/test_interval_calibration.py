@@ -100,6 +100,7 @@ def test_interval_calibration_sample_rejects_invalid_values(
     ("profile", "block_id", "residuals", "message"),
     [
         ("other", "Set03:000000-000060", (1.0,), "unknown calibration profile"),
+        ("full", 1, (1.0,), "block_id must use Set03"),
         ("full", "Set03:000001-000061", (1.0,), "aligned 60 second block"),
         ("full", "Set03:000000-000060", (), "at least one residual"),
         ("full", "Set03:000000-000060", (math.nan,), "finite number"),
@@ -142,6 +143,29 @@ def test_fit_interval_calibrations_uses_linear_quantiles_and_traces_blocks() -> 
     assert full.cluster_bootstrap_seed == 0
     assert 0.0 <= full.p50_radius_ci95[0] <= full.p50_radius_ci95[1]
     assert 0.0 <= full.p90_radius_ci95[0] <= full.p90_radius_ci95[1]
+
+
+def test_fit_interval_calibrations_three_block_golden() -> None:
+    from domain.speed.interval_calibration import (
+        IntervalCalibrationBlock,
+        fit_interval_calibrations_by_profile,
+    )
+
+    residual_blocks = (
+        ("Set03:000000-000060", (0.0, 0.0, 10.0, 10.0)),
+        ("Set03:000060-000120", (0.0, 0.0, 5.0, 5.0, 10.0, 30.0)),
+        ("Set03:000120-000180", (0.0, 0.0, 27.5, 27.5, 100.0, 100.0)),
+    )
+    fits = fit_interval_calibrations_by_profile(
+        IntervalCalibrationBlock(profile, block_id, residuals)
+        for profile in _PROFILES
+        for block_id, residuals in residual_blocks
+    )
+
+    full = fits["full"]
+    assert (full.calibration.p50_radius, full.calibration.p90_radius) == (7.5, 65.0)
+    assert full.p50_radius_ci95 == (5.0, 27.5)
+    assert full.p90_radius_ci95 == (10.0, 100.0)
 
 
 def test_fit_interval_calibrations_is_deterministic_and_profile_isolated() -> None:
@@ -227,7 +251,7 @@ def test_fit_interval_calibrations_rejects_bootstrap_contract_drift(
 
 @pytest.mark.parametrize(
     "case",
-    ["empty", "missing_profile", "different_blocks", "duplicate_blocks"],
+    ["empty", "missing_profile", "single_block", "different_blocks", "duplicate_blocks"],
 )
 def test_fit_interval_calibrations_rejects_invalid_block_cohorts(case: str) -> None:
     from domain.speed.interval_calibration import (
@@ -243,6 +267,9 @@ def test_fit_interval_calibrations_rejects_invalid_block_cohorts(case: str) -> N
             [_calibration_sample(profile, 0.0, 1.0) for profile in _PROFILES if profile != "full"]
         )
         message = "four fixed profiles"
+    elif case == "single_block":
+        blocks = build_set03_calibration_blocks(_shared_profile_samples(((0.0, 1.0),)))
+        message = "at least two common blocks"
     elif case == "different_blocks":
         blocks = build_set03_calibration_blocks(
             [_calibration_sample(profile, 0.0, 1.0) for profile in _PROFILES]

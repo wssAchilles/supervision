@@ -470,6 +470,58 @@ def test_verify_cli_rejects_reanchored_interval_match_semantic_tampering(
         )
 
 
+@pytest.mark.parametrize(
+    ("tamper", "message"),
+    [
+        ("duplicate", "formal interval match_results.csv has duplicate match measurement_id"),
+        ("missing", "formal interval match_results.csv is missing truth rows"),
+        ("extra", "formal interval match_results.csv has unknown truth rows"),
+    ],
+)
+@pytest.mark.parametrize("dataset_split", ["dev", "validation"])
+def test_nonfinal_split_verify_rejects_reanchored_interval_match_set_tampering(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tamper: str,
+    message: str,
+    dataset_split: str,
+) -> None:
+    argv, _, association_path, protocol_path, statistics_path = _formal_interval_inputs(
+        tmp_path,
+        monkeypatch,
+        dataset_split=dataset_split,
+    )
+    run_dir = run_speed_benchmark._run(argv)
+    match_path = run_dir / "match_results.csv"
+    with match_path.open(newline="", encoding="utf-8") as handle:
+        rows = list(csv.DictReader(handle))
+    fieldnames = list(rows[0])
+    if tamper == "duplicate":
+        rows.append(dict(rows[0]))
+    elif tamper == "missing":
+        rows.clear()
+    else:
+        extra = dict(rows[0])
+        extra["measurement_id"] = "unknown-truth"
+        rows.append(extra)
+    with match_path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(rows)
+    _reanchor_run_output(run_dir, match_path)
+
+    with pytest.raises(SystemExit, match=message):
+        verify_run_command.main(
+            _formal_verify_argv(
+                run_dir,
+                protocol_path,
+                association_path,
+                statistics_path,
+                require_final=False,
+            )
+        )
+
+
 def test_verify_cli_rejects_finalized_interval_matching_sensitivity_artifact(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -682,6 +734,7 @@ def _formal_interval_inputs(
     association_cache_hash: str | None = None,
     association_clip: str = "set01.mp4",
     cache_clip: str = "set01.mp4",
+    dataset_split: str = "test",
 ) -> tuple[list[str], Path, Path, Path, Path]:
     truth_path, association_path, cache_dir = _interval_inputs(
         tmp_path,
@@ -698,7 +751,7 @@ def _formal_interval_inputs(
         f"""
 schema_version: 1
 protocol_id: fixture_test_v1
-dataset_split: test
+dataset_split: {dataset_split}
 configuration_hash: {configuration_hash}
 association_hash: {association_artifact_hash(association_path)}
 statistical_protocol_hash: {sha256_file(statistics_path)}
@@ -785,8 +838,10 @@ def _formal_verify_argv(
     protocol_path: Path,
     association_path: Path,
     statistics_path: Path,
+    *,
+    require_final: bool = True,
 ) -> list[str]:
-    return [
+    argv = [
         "--run-dir",
         str(run_dir),
         "--formal-protocol",
@@ -795,8 +850,10 @@ def _formal_verify_argv(
         str(association_path),
         "--statistical-protocol",
         str(statistics_path),
-        "--require-final",
     ]
+    if require_final:
+        argv.append("--require-final")
+    return argv
 
 
 def _interval_configuration() -> dict[str, object]:

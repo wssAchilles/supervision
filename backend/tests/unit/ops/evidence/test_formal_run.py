@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import csv
 import hashlib
 import json
 from collections import Counter
@@ -621,6 +622,29 @@ def test_verify_cli_requires_valid_configuration_for_formal_point_run(
         verify_run_command.main(_formal_verify_argv(paths, run_dir))
 
 
+def test_verify_cli_rejects_reanchored_formal_point_speed_without_metrics_update(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paths = _formal_cli_fixture(tmp_path)
+    run_dir = _run_formal_fixture(paths, monkeypatch)
+    match_path = run_dir / "match_results.csv"
+    with match_path.open(newline="", encoding="utf-8") as handle:
+        rows = list(csv.DictReader(handle))
+    rows[0]["predicted_speed_kmh"] = "999.0"
+    with match_path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+    manifest_path = run_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["output_file_hashes"]["match_results.csv"] = sha256_file(match_path)
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    with pytest.raises(SystemExit, match="formal point metrics differ from match_results.csv"):
+        verify_run_command.main(_formal_verify_argv(paths, run_dir))
+
+
 def test_failed_test_run_is_finalized_as_invalid_and_retained(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -962,9 +986,15 @@ def test_formal_preflight_rejects_before_manifest_or_asset_hashing(
         ("calibration_mode", None),
         ("calibration_mode", ""),
         ("calibration_mode", "utfpr_pixel_proxy"),
+        ("calibration_mode", "VISUAL_PROXY"),
+        ("calibration_mode", "metric_proxy_v2"),
+        ("calibration_mode", "manual_metric"),
         ("calibration_source", None),
         ("calibration_source", ""),
         ("calibration_source", "utfpr_pixel_proxy"),
+        ("calibration_source", "pixel_proxy"),
+        ("calibration_source", "video_manual_proxy"),
+        ("calibration_source", "camera_manual_preset"),
     ],
 )
 def test_formal_benchmark_requires_explicit_trusted_metric_cache(

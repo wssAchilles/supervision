@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
@@ -171,17 +172,26 @@ def _verify_interval_match_associations(
     association_by_key: Mapping[tuple[str, str, str, str], GroundTruthAssociation],
     matches: Sequence[SpeedGroundTruthMatch],
 ) -> list[str]:
-    match_by_key = {
-        (match.clip, match.camera_id, match.measurement_id): match
-        for match in matches
-        if match.measurement_id is not None
-    }
+    truth_keys = {(truth.clip, truth.camera_id, truth.measurement_id) for truth in truths}
+    match_keys = [(match.clip, match.camera_id, match.measurement_id) for match in matches]
+    match_counts = Counter(match_keys)
     expected_status = {
         AssociationStatus.ASSOCIATED: MatchStatus.MATCHED,
         AssociationStatus.AMBIGUOUS: MatchStatus.AMBIGUOUS,
         AssociationStatus.UNMATCHED: MatchStatus.UNMATCHED_TRUTH,
     }
     errors: list[str] = []
+    if any(count > 1 for count in match_counts.values()):
+        errors.append("formal interval match_results.csv has duplicate match measurement_id")
+    if truth_keys - set(match_keys):
+        errors.append("formal interval match_results.csv is missing truth rows")
+    if set(match_keys) - truth_keys:
+        errors.append("formal interval match_results.csv has unknown truth rows")
+    match_by_key = {
+        key: match
+        for key, match in zip(match_keys, matches, strict=True)
+        if match_counts[key] == 1 and key in truth_keys
+    }
     for truth in truths:
         match = match_by_key.get((truth.clip, truth.camera_id, truth.measurement_id))
         if match is None:

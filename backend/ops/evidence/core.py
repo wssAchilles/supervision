@@ -582,8 +582,16 @@ def verify_run(
             errors.append("invalid configuration: expected an object")
         elif manifest.get("configuration_hash") != canonical_hash(configuration):
             errors.append("configuration hash mismatch")
-        elif configuration.get("input_mode") == "interval_association":
-            errors.extend(_verify_interval_run_semantics(run_dir))
+        else:
+            interval_run = configuration.get("input_mode") == "interval_association"
+            errors.extend(
+                _verify_match_metrics(
+                    run_dir,
+                    "formal interval" if interval_run else "formal point",
+                )
+            )
+            if interval_run:
+                errors.extend(_verify_interval_run_semantics(run_dir))
     policy: EvidenceAcceptancePolicy | None = None
     policy_payload = manifest.get("acceptance_policy")
     if policy_payload is not None:
@@ -653,9 +661,7 @@ def _verify_interval_run_semantics(run_dir: Path) -> list[str]:
     try:
         truths = load_truth_events_csv(run_dir / "truth_events.csv")
         match_rows = _read_csv(run_dir / "match_results.csv")
-        matches = load_match_results_csv(run_dir / "match_results.csv")
         exclusion_rows = _read_csv(run_dir / "exclusions.csv")
-        metrics = _read_json_object(run_dir / "metrics.json", "metrics.json")
     except (csv.Error, KeyError, OSError, UnicodeError, ValueError) as exc:
         return [f"formal interval run validation failed: {exc}"]
 
@@ -674,11 +680,20 @@ def _verify_interval_run_semantics(run_dir: Path) -> list[str]:
         )
     errors.extend(_verify_interval_match_rows(match_rows, "matches"))
     errors.extend(_verify_interval_match_rows(exclusion_rows, "exclusions"))
-    if metrics != build_match_metrics(matches):
-        errors.append("formal interval metrics differ from match_results.csv")
     if (run_dir / "matching_sensitivity.json").exists():
         errors.append("formal interval run cannot contain matching_sensitivity.json")
     return errors
+
+
+def _verify_match_metrics(run_dir: Path, label: str) -> list[str]:
+    try:
+        matches = load_match_results_csv(run_dir / "match_results.csv")
+        metrics = _read_json_object(run_dir / "metrics.json", "metrics.json")
+    except (csv.Error, KeyError, OSError, UnicodeError, ValueError) as exc:
+        return [f"{label} run validation failed: {exc}"]
+    if metrics != build_match_metrics(matches):
+        return [f"{label} metrics differ from match_results.csv"]
+    return []
 
 
 def _verify_interval_match_rows(

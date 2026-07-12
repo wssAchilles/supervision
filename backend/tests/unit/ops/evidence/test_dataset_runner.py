@@ -465,7 +465,13 @@ def test_formal_test_authorizes_each_selected_set_before_bundle_access(
         return loaded
 
     def stop_at_bundle_access(*args: object, **kwargs: object) -> tuple[()]:
-        assert events == ["load", *(f"authorize:{set_id}" for set_id in _TEST_SETS)]
+        assert events == [
+            "load",
+            *(f"authorize:{set_id}" for set_id in _TEST_SETS),
+            "load",
+            "load",
+            "load",
+        ]
         raise RuntimeError("bundle access followed frozen authorization")
 
     monkeypatch.setattr(
@@ -530,6 +536,92 @@ def test_formal_test_rejects_changed_frozen_index_before_bundle_access(
     assert not fixture.output_root.exists()
 
 
+@pytest.mark.parametrize(
+    "mutation_point",
+    ["after_final_authorization", "after_attempt_creation", "before_bundle_admission"],
+)
+def test_formal_test_rechecks_frozen_index_at_each_pre_admission_boundary(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mutation_point: str,
+) -> None:
+    fixture = _dataset_fixture(tmp_path)
+    _patch_fixture_config_and_clean_repo(monkeypatch, fixture)
+    real_authorize = run_dataset_benchmark.authorize_frozen_test_set
+    real_sha256_file = run_dataset_benchmark.sha256_file
+    changed = False
+
+    def change_index() -> None:
+        nonlocal changed
+        if not changed:
+            fixture.frozen_index_path.write_text(
+                fixture.frozen_index_path.read_text(encoding="utf-8") + "\n",
+                encoding="utf-8",
+            )
+            changed = True
+
+    if mutation_point == "after_final_authorization":
+
+        def authorize_then_change(
+            path: Path,
+            set_id: str,
+            *,
+            expected_contract_sha256: str,
+            expected_source_hash: str,
+        ) -> FrozenRunIndex:
+            index = real_authorize(
+                path,
+                set_id,
+                expected_contract_sha256=expected_contract_sha256,
+                expected_source_hash=expected_source_hash,
+            )
+            if set_id == "Set05":
+                change_index()
+            return index
+
+        monkeypatch.setattr(
+            run_dataset_benchmark,
+            "authorize_frozen_test_set",
+            authorize_then_change,
+        )
+        monkeypatch.setattr(
+            run_dataset_benchmark,
+            "_new_attempt_id",
+            lambda: pytest.fail("attempt creation preceded final frozen index recheck"),
+        )
+    elif mutation_point == "after_attempt_creation":
+
+        def create_attempt_then_change() -> str:
+            change_index()
+            return "batch-id"
+
+        def reject_model_read(path: Path) -> str:
+            if path == fixture.model_path:
+                pytest.fail("model read preceded frozen index recheck")
+            return real_sha256_file(path)
+
+        monkeypatch.setattr(run_dataset_benchmark, "_new_attempt_id", create_attempt_then_change)
+        monkeypatch.setattr(run_dataset_benchmark, "sha256_file", reject_model_read)
+    else:
+
+        def hash_then_change(path: Path) -> str:
+            digest = real_sha256_file(path)
+            if path == fixture.config_path:
+                change_index()
+            return digest
+
+        monkeypatch.setattr(run_dataset_benchmark, "sha256_file", hash_then_change)
+
+    monkeypatch.setattr(
+        run_dataset_benchmark,
+        "_admit_bundles",
+        lambda *args, **kwargs: pytest.fail("bundle admission preceded frozen index recheck"),
+    )
+
+    with pytest.raises(ValueError, match="changed after authorization"):
+        run_dataset_benchmark.run_dataset_benchmark(_fixture_argv(fixture))
+
+
 def test_formal_test_rejects_external_contract_mismatch_before_bundle_access(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -585,6 +677,69 @@ def test_nonformal_dev_and_validation_do_not_require_frozen_authorization(
 
     with pytest.raises(RuntimeError, match="admission reached"):
         run_dataset_benchmark.run_dataset_benchmark(_argv(tmp_path, split=split, formal=False))
+
+
+@pytest.mark.parametrize(
+    ("set_id", "split"),
+    [("Set01", "dev"), ("Set03", "validation")],
+)
+def test_formal_dev_and_validation_keep_raw_statistical_protocol(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    set_id: str,
+    split: str,
+) -> None:
+    config = _set_config(set_id, split)
+    (tmp_path / "config.yaml").write_text("schema_version: 1\n", encoding="utf-8")
+    (tmp_path / "yolo11n.pt").write_bytes(b"fixture")
+    statistics_path = tmp_path / "statistics.yaml"
+    statistics_path.write_text("schema_version: 1\n", encoding="utf-8")
+    protocol_path = tmp_path / "formal.yaml"
+    protocol_path.write_text(
+        yaml.safe_dump(
+            {
+                "schema_version": 1,
+                "protocol_id": "fixture",
+                "dataset_split": split,
+                "configuration_hash": canonical_hash(
+                    run_dataset_benchmark._dataset_configuration(split, (config,))
+                ),
+                "association_hash": "2" * 64,
+                "statistical_protocol_hash": sha256_file(statistics_path),
+                "parameters_frozen": True,
+                "test_access_authorized": True,
+                "acceptance_policy": EvidenceAcceptancePolicy(
+                    policy_id="fixture",
+                    minimum_matches=0,
+                ).to_manifest(),
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        run_dataset_benchmark,
+        "load_utfpr_dataset_sets",
+        lambda path: (config,),
+    )
+    monkeypatch.setattr(
+        run_dataset_benchmark,
+        "repository_provenance",
+        lambda *args, **kwargs: {"git_commit": "abc", "git_dirty": False},
+    )
+    monkeypatch.setattr(
+        run_dataset_benchmark.FrozenRunIndex,
+        "from_yaml",
+        classmethod(lambda cls, path: pytest.fail("non-test formal split loaded frozen index")),
+    )
+    monkeypatch.setattr(
+        run_dataset_benchmark,
+        "_admit_bundles",
+        lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("admission reached")),
+    )
+
+    with pytest.raises(RuntimeError, match="admission reached"):
+        run_dataset_benchmark.run_dataset_benchmark(_argv(tmp_path, split=split, formal=True))
 
 
 def test_pilot_bundle_admission_fails_before_any_replay(

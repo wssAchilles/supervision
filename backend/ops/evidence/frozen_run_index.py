@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
+import stat
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -125,27 +127,21 @@ class FrozenRunIndex:
             raise ValueError("dataset_id must be utfpr")
         if self.validation_set != "Set03":
             raise ValueError("validation_set must be Set03")
-        if (
-            type(self.validation_block_seconds) is not int
-            or self.validation_block_seconds != 60
-        ):
+        if type(self.validation_block_seconds) is not int or self.validation_block_seconds != 60:
             raise ValueError("validation_block_seconds must be integer 60")
         if self.authorized_test_sets != _AUTHORIZED_TEST_SETS:
             raise ValueError("authorized_test_sets must be Set02, Set04, Set05 in order")
         if tuple(self.profiles) != _PROFILE_NAMES:
             raise ValueError("profiles must contain the four fixed profiles in order")
         if any(
-            not isinstance(profile, FrozenProfileCalibration)
-            for profile in self.profiles.values()
+            not isinstance(profile, FrozenProfileCalibration) for profile in self.profiles.values()
         ):
             raise ValueError("profiles must contain FrozenProfileCalibration values")
         _require_sha256(self.contract_sha256, "contract_sha256")
         _require_sha256(self.source_hash, "source_hash")
         if not isinstance(self.source_path, Path) or not self.source_path.is_absolute():
             raise ValueError("source_path must be an absolute Path")
-        block_cohorts = {
-            profile.validation_block_ids for profile in self.profiles.values()
-        }
+        block_cohorts = {profile.validation_block_ids for profile in self.profiles.values()}
         if len(block_cohorts) != 1:
             raise ValueError("all profiles must use the same validation_block_ids")
         object.__setattr__(self, "profiles", MappingProxyType(dict(self.profiles)))
@@ -153,8 +149,7 @@ class FrozenRunIndex:
     @classmethod
     def from_yaml(cls, path: Path) -> FrozenRunIndex:
         try:
-            source_path = path.resolve(strict=True)
-            source = source_path.read_bytes()
+            source_path, source = _read_regular_file_without_symlinks(path)
             payload = _mapping(
                 yaml.load(source.decode("utf-8"), Loader=_UniqueKeyLoader),
                 "frozen run index",
@@ -246,6 +241,74 @@ def authorize_frozen_test_set(
     return index
 
 
+def _read_regular_file_without_symlinks(path: Path) -> tuple[Path, bytes]:
+    source_path = Path(os.path.abspath(path))
+    if len(source_path.parts) < 2:
+        raise ValueError("frozen run index must be a regular file")
+    directory_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+    directory_fd = os.open(source_path.anchor, directory_flags)
+    try:
+        for component in source_path.parts[1:-1]:
+            next_fd = _open_verified_component(directory_fd, component, directory=True)
+            os.close(directory_fd)
+            directory_fd = next_fd
+        file_fd = _open_verified_component(directory_fd, source_path.name, directory=False)
+        try:
+            with os.fdopen(file_fd, "rb") as handle:
+                before = os.fstat(handle.fileno())
+                source = handle.read()
+                after = os.fstat(handle.fileno())
+        except BaseException:
+            try:
+                os.close(file_fd)
+            except OSError:
+                pass
+            raise
+    finally:
+        os.close(directory_fd)
+    if _stat_snapshot(before) != _stat_snapshot(after):
+        raise ValueError("frozen run index changed while reading")
+    return source_path, source
+
+
+def _open_verified_component(parent_fd: int, name: str, *, directory: bool) -> int:
+    before = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+    if stat.S_ISLNK(before.st_mode):
+        raise ValueError("frozen run index path must not contain a symbolic link")
+    expected_type = stat.S_ISDIR if directory else stat.S_ISREG
+    if not expected_type(before.st_mode):
+        if directory:
+            raise ValueError("frozen run index parent directory is invalid")
+        raise ValueError("frozen run index must be a regular file")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    if directory:
+        flags |= getattr(os, "O_DIRECTORY", 0)
+    descriptor = os.open(name, flags, dir_fd=parent_fd)
+    try:
+        opened = os.fstat(descriptor)
+        if not expected_type(opened.st_mode) or _file_identity(before) != _file_identity(opened):
+            raise ValueError("frozen run index path changed while opening")
+    except BaseException:
+        os.close(descriptor)
+        raise
+    return descriptor
+
+
+def _file_identity(path_stat: os.stat_result) -> tuple[int, int, int]:
+    return (path_stat.st_dev, path_stat.st_ino, stat.S_IFMT(path_stat.st_mode))
+
+
+def _stat_snapshot(path_stat: os.stat_result) -> tuple[int, ...]:
+    return (
+        path_stat.st_dev,
+        path_stat.st_ino,
+        path_stat.st_mode,
+        path_stat.st_size,
+        path_stat.st_mtime_ns,
+        path_stat.st_ctime_ns,
+    )
+
+
 def _mapping(value: object, label: str) -> dict[str, Any]:
     if not isinstance(value, dict) or not all(isinstance(key, str) for key in value):
         raise ValueError(f"{label} must be a YAML object with string keys")
@@ -290,9 +353,7 @@ def _validated_block_ids(value: object) -> tuple[str, ...]:
     for block_id in value:
         match = re.fullmatch(r"Set03:([0-9]{6})-([0-9]{6})", block_id)
         if match is None:
-            raise ValueError(
-                "validation_block_ids must use Set03:start-end with ASCII digits"
-            )
+            raise ValueError("validation_block_ids must use Set03:start-end with ASCII digits")
         start, end = (int(number) for number in match.groups())
         if start % 60 != 0 or end - start != 60:
             raise ValueError("validation_block_ids must use aligned 60 second blocks")

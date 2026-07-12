@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import hashlib
+import os
+import threading
 from datetime import date
 from pathlib import Path
 
@@ -41,6 +43,64 @@ def test_frozen_run_index_loads_strict_utfpr_calibration_contract(tmp_path: Path
     assert index.contract_sha256 == canonical_hash(_valid_contract())
     assert index.source_hash == hashlib.sha256(path.read_bytes()).hexdigest()
     assert index.source_path == path.resolve()
+
+
+@pytest.mark.parametrize("link_kind", ["leaf", "ancestor"])
+def test_frozen_run_index_rejects_symlinked_path_components(
+    tmp_path: Path,
+    link_kind: str,
+) -> None:
+    from ops.evidence.frozen_run_index import FrozenRunIndex
+
+    real_dir = tmp_path / "real"
+    real_dir.mkdir()
+    target = _write_index(real_dir)
+    if link_kind == "leaf":
+        path = tmp_path / "frozen_run_index.yaml"
+        path.symlink_to(target)
+    else:
+        linked_dir = tmp_path / "linked"
+        linked_dir.symlink_to(real_dir, target_is_directory=True)
+        path = linked_dir / target.name
+
+    with pytest.raises(ValueError, match="symbolic link"):
+        FrozenRunIndex.from_yaml(path)
+
+
+def test_frozen_run_index_rejects_directory(tmp_path: Path) -> None:
+    from ops.evidence.frozen_run_index import FrozenRunIndex
+
+    path = tmp_path / "frozen_run_index.yaml"
+    path.mkdir()
+
+    with pytest.raises(ValueError, match="regular file"):
+        FrozenRunIndex.from_yaml(path)
+
+
+@pytest.mark.skipif(not Path("/dev/null").exists(), reason="requires a POSIX device file")
+def test_frozen_run_index_rejects_device_file() -> None:
+    from ops.evidence.frozen_run_index import FrozenRunIndex
+
+    with pytest.raises(ValueError, match="regular file"):
+        FrozenRunIndex.from_yaml(Path("/dev/null"))
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="requires POSIX FIFO support")
+def test_frozen_run_index_rejects_fifo_without_blocking(tmp_path: Path) -> None:
+    from ops.evidence.frozen_run_index import FrozenRunIndex
+
+    path = tmp_path / "frozen_run_index.yaml"
+    os.mkfifo(path)
+    writer = os.open(path, os.O_RDWR | os.O_NONBLOCK)
+    os.write(writer, b"{}\n")
+    close_writer = threading.Timer(0.05, os.close, args=(writer,))
+    close_writer.start()
+    try:
+        with pytest.raises(ValueError, match="regular file"):
+            FrozenRunIndex.from_yaml(path)
+    finally:
+        close_writer.join(timeout=1.0)
+        assert not close_writer.is_alive()
 
 
 @pytest.mark.parametrize(
@@ -203,9 +263,7 @@ def test_frozen_run_index_requires_shared_validation_blocks_across_profiles(
     from ops.evidence.frozen_run_index import FrozenRunIndex
 
     contract = _valid_contract()
-    contract["profiles"]["full"]["validation_block_ids"] = [
-        "Set03:000120-000180"
-    ]
+    contract["profiles"]["full"]["validation_block_ids"] = ["Set03:000120-000180"]
     path = _write_index(tmp_path, contract=contract)
 
     with pytest.raises(ValueError, match="same validation_block_ids"):

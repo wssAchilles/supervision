@@ -160,6 +160,7 @@ def run_dataset_benchmark(
     repo_root = Path(__file__).resolve().parents[3]
     repository_state: Mapping[str, Any] | None = None
     formal_fields: dict[str, Any] = {}
+    frozen_index: FrozenRunIndex | None = None
     if protocol is not None:
         repository_state = repository_provenance(
             repo_root,
@@ -198,16 +199,19 @@ def run_dataset_benchmark(
                     expected_source_hash=frozen_index.source_hash,
                 )
 
+    _recheck_frozen_run_index(frozen_index)
     attempt_id = _new_attempt_id()
     staging = args.output_root / ".staging" / attempt_id
     staging.mkdir(parents=True, exist_ok=False)
     _write_attempt(staging, status="running")
     run_dirs: list[Path] = []
     try:
+        _recheck_frozen_run_index(frozen_index)
         if args.model.is_symlink() or not args.model.is_file():
             raise ValueError(f"model must be a regular file: {args.model}")
         model_hash = sha256_file(args.model)
         config_source_hash = sha256_file(args.config)
+        _recheck_frozen_run_index(frozen_index)
         admissions = _admit_bundles(
             args.bundle_root,
             selected,
@@ -380,6 +384,13 @@ def _recheck_formal_anchors(
     if sha256_file(statistical_protocol_path) != protocol.statistical_protocol_hash:
         raise SystemExit("formal statistical_protocol_hash differs from frozen protocol")
     return formal_fields
+
+
+def _recheck_frozen_run_index(index: FrozenRunIndex | None) -> None:
+    if index is None:
+        return
+    if FrozenRunIndex.from_yaml(index.source_path).source_hash != index.source_hash:
+        raise ValueError("frozen run index changed after authorization")
 
 
 def _admit_bundles(

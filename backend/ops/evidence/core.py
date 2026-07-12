@@ -913,6 +913,15 @@ def aggregate_ablation_runs(run_dirs: Iterable[Path], output_dir: Path) -> None:
         if not isinstance(dataset_hashes, Mapping) or not dataset_hashes:
             raise ValueError(f"dataset_file_hashes must be a non-empty mapping: {run_dir}")
         dataset_hashes = dict(dataset_hashes)
+        for clip, file_hash in dataset_hashes.items():
+            if (
+                not isinstance(file_hash, str)
+                or len(file_hash) != 64
+                or any(character not in "0123456789abcdef" for character in file_hash)
+            ):
+                raise ValueError(
+                    f"dataset_file_hashes[{clip}] must be a lowercase SHA256: {run_dir}"
+                )
         clip_keys = set(dataset_hashes)
         inputs: dict[str, object] = {"dataset_file_hashes": dataset_hashes}
         for mapping_field, scalar_field in (
@@ -941,7 +950,7 @@ def aggregate_ablation_runs(run_dirs: Iterable[Path], output_dir: Path) -> None:
                 "ablation runs must share dataset, cache, association, "
                 "model, and configuration hashes"
             )
-        rows.append({"profile": profile, **metrics})
+        rows.append({**metrics, "profile": profile})
     if len(rows) != len(order) or {str(row["profile"]) for row in rows} != set(order):
         raise ValueError("ablation export requires all four fixed profiles exactly once")
     assert shared_inputs is not None

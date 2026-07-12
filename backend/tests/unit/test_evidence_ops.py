@@ -1327,7 +1327,7 @@ def _write_ablation_run_set(tmp_path: Path) -> list[Path]:
         "association_hashes": association_hashes,
         "association_hash": canonical_hash(association_hashes),
         "dataset_file_hashes": {
-            clip: f"dataset-bundle-{index}" for index, clip in enumerate(_ABLATION_CLIPS)
+            clip: f"{index + 1:064x}" for index, clip in enumerate(_ABLATION_CLIPS)
         },
         "model_weights_hash": "model-weights",
         "configuration_hash": "dataset-configuration",
@@ -1360,6 +1360,19 @@ def _write_run_manifest(run_dir: Path, manifest: dict[str, object]) -> None:
         json.dumps(manifest, indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
     )
+
+
+def _write_hashed_run_json(run_dir: Path, name: str, payload: dict[str, object]) -> None:
+    path = run_dir / name
+    path.write_text(
+        json.dumps(payload, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    manifest = _read_run_manifest(run_dir)
+    output_hashes = manifest["output_file_hashes"]
+    assert isinstance(output_hashes, dict)
+    output_hashes[name] = sha256_file(path)
+    _write_run_manifest(run_dir, manifest)
 
 
 def test_ablation_export_requires_shared_observation_cache(tmp_path: Path) -> None:
@@ -1395,18 +1408,25 @@ def test_ablation_export_rejects_manifest_ablation_profile_drift(tmp_path: Path)
     ablation_path = run_dir / "ablation.json"
     ablation = json.loads(ablation_path.read_text(encoding="utf-8"))
     ablation["profile"] = "full"
-    ablation_path.write_text(
-        json.dumps(ablation, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
-    manifest = _read_run_manifest(run_dir)
-    output_hashes = manifest["output_file_hashes"]
-    assert isinstance(output_hashes, dict)
-    output_hashes["ablation.json"] = sha256_file(ablation_path)
-    _write_run_manifest(run_dir, manifest)
+    _write_hashed_run_json(run_dir, "ablation.json", ablation)
 
     with pytest.raises(ValueError, match="ablation.json profile"):
         aggregate_ablation_runs(run_dirs, tmp_path / "aggregate")
+
+
+def test_ablation_export_uses_manifest_profile_when_metrics_contains_profile(
+    tmp_path: Path,
+) -> None:
+    run_dirs = _write_ablation_run_set(tmp_path)
+    metrics_path = run_dirs[0] / "metrics.json"
+    metrics = json.loads(metrics_path.read_text(encoding="utf-8"))
+    metrics["profile"] = "full"
+    _write_hashed_run_json(run_dirs[0], "metrics.json", metrics)
+
+    aggregate_ablation_runs(run_dirs, tmp_path / "aggregate")
+
+    payload = json.loads((tmp_path / "aggregate" / "ablation.json").read_text())
+    assert [row["profile"] for row in payload["runs"]] == list(_ABLATION_PROFILES)
 
 
 @pytest.mark.parametrize(
@@ -1494,12 +1514,34 @@ def test_ablation_export_rejects_invalid_dataset_inputs(
                 elif mutation == "extra_clip":
                     value["extra.mp4"] = "extra"
                 else:
-                    value[_ABLATION_CLIPS[0]] = "drifted"
+                    value[_ABLATION_CLIPS[0]] = (
+                        "f" * 64 if field_name == "dataset_file_hashes" else "drifted"
+                    )
                 scalar_field = _ABLATION_HASH_SCALARS.get(field_name)
                 if scalar_field is not None:
                     manifest[scalar_field] = canonical_hash(value)
             else:
                 manifest[field_name] = "drifted"
+        _write_run_manifest(run_dir, manifest)
+
+    with pytest.raises(ValueError):
+        aggregate_ablation_runs(run_dirs, tmp_path / "aggregate")
+
+
+@pytest.mark.parametrize(
+    "invalid_digest",
+    [1, True, 1.0, "A" * 64, "a" * 63, "g" * 64],
+)
+def test_ablation_export_rejects_invalid_dataset_file_hash(
+    tmp_path: Path,
+    invalid_digest: object,
+) -> None:
+    run_dirs = _write_ablation_run_set(tmp_path)
+    for run_dir in run_dirs:
+        manifest = _read_run_manifest(run_dir)
+        dataset_hashes = manifest["dataset_file_hashes"]
+        assert isinstance(dataset_hashes, dict)
+        dataset_hashes[_ABLATION_CLIPS[0]] = invalid_digest
         _write_run_manifest(run_dir, manifest)
 
     with pytest.raises(ValueError):

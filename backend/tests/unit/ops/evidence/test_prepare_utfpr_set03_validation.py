@@ -171,6 +171,79 @@ def test_prepare_set03_validation_bundle_rejects_copied_manifest_whitespace_drif
     assert not list(tmp_path.glob(".*.part"))
 
 
+def test_prepare_set03_validation_bundle_rejects_file_added_before_cache_copy(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ops.evidence import prepare_utfpr_set03_validation as command
+
+    fixture = _write_fixture(tmp_path)
+    original_copytree = command.shutil.copytree
+
+    def copytree_after_source_injection(source: Path, destination: Path) -> Path:
+        (source / "bundle_manifest.json").write_text("{}\n", encoding="utf-8")
+        return original_copytree(source, destination)
+
+    monkeypatch.setattr(command.shutil, "copytree", copytree_after_source_injection)
+    monkeypatch.setattr(
+        command,
+        "load_utfpr_pilot_config",
+        lambda path, *, set_id: SimpleNamespace(
+            source_hash=sha256_file(path),
+            min_anchor_coverage=0.90,
+            ambiguity_coverage_margin=0.05,
+        ),
+    )
+
+    with pytest.raises(ValueError, match="frozen cache schema"):
+        command.prepare_set03_validation_bundle(
+            fixture.config_path,
+            cache_dir=fixture.cache_dir,
+            truth_path=fixture.truth_path,
+            output_dir=fixture.output_dir,
+        )
+
+    assert not fixture.output_dir.exists()
+    assert not list(tmp_path.glob(".*.part"))
+
+
+def test_prepare_set03_validation_bundle_rejects_extra_file_in_copied_cache(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ops.evidence import prepare_utfpr_set03_validation as command
+
+    fixture = _write_fixture(tmp_path)
+    original_copytree = command.shutil.copytree
+
+    def copytree_and_add_file(source: Path, destination: Path) -> Path:
+        copied = original_copytree(source, destination)
+        (destination / "bundle_manifest.json").write_text("{}\n", encoding="utf-8")
+        return copied
+
+    monkeypatch.setattr(command.shutil, "copytree", copytree_and_add_file)
+    monkeypatch.setattr(
+        command,
+        "load_utfpr_pilot_config",
+        lambda path, *, set_id: SimpleNamespace(
+            source_hash=sha256_file(path),
+            min_anchor_coverage=0.90,
+            ambiguity_coverage_margin=0.05,
+        ),
+    )
+
+    with pytest.raises(ValueError, match="frozen cache schema"):
+        command.prepare_set03_validation_bundle(
+            fixture.config_path,
+            cache_dir=fixture.cache_dir,
+            truth_path=fixture.truth_path,
+            output_dir=fixture.output_dir,
+        )
+
+    assert not fixture.output_dir.exists()
+    assert not list(tmp_path.glob(".*.part"))
+
+
 def test_prepare_set03_validation_bundle_rejects_uncovered_truth_hash_drift(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

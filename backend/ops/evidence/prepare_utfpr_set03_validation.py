@@ -156,6 +156,7 @@ def prepare_set03_validation_bundle(
     try:
         copied_cache = temporary / "observation_cache"
         shutil.copytree(cache_dir, copied_cache)
+        _require_cache_directory(copied_cache)
         if (
             sha256_file(copied_cache / "cache_manifest.json")
             != cache_manifest_hash

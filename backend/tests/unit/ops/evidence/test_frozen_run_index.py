@@ -314,19 +314,35 @@ def test_frozen_run_index_rejects_profile_contract_drift(
 
 
 @pytest.mark.parametrize(
-    "block_ids",
+    ("block_ids", "message"),
     [
-        [],
-        ["Set02:000000-000060"],
-        ["Set03:000000-000059"],
-        ["Set03:000001-000061"],
-        ["Set03:000000-000060", "Set03:000000-000060"],
-        ["Set03:000060-000120", "Set03:000000-000060"],
+        ([], "at least two"),
+        (
+            ["Set02:000000-000060", "Set03:000060-000120"],
+            "ASCII digits",
+        ),
+        (
+            ["Set03:000000-000059", "Set03:000060-000120"],
+            "aligned 60 second blocks",
+        ),
+        (
+            ["Set03:000001-000061", "Set03:000060-000120"],
+            "aligned 60 second blocks",
+        ),
+        (
+            ["Set03:000000-000060", "Set03:000000-000060"],
+            "unique and sorted",
+        ),
+        (
+            ["Set03:000060-000120", "Set03:000000-000060"],
+            "unique and sorted",
+        ),
     ],
 )
 def test_frozen_run_index_rejects_invalid_validation_blocks(
     tmp_path: Path,
     block_ids: list[str],
+    message: str,
 ) -> None:
     from ops.evidence.frozen_run_index import FrozenRunIndex
 
@@ -334,7 +350,7 @@ def test_frozen_run_index_rejects_invalid_validation_blocks(
     contract["profiles"]["full"]["validation_block_ids"] = block_ids
     path = _write_index(tmp_path, contract=contract)
 
-    with pytest.raises(ValueError, match="validation_block_ids"):
+    with pytest.raises(ValueError, match=message):
         FrozenRunIndex.from_yaml(path)
 
 

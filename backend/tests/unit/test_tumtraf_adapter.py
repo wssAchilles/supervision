@@ -111,6 +111,77 @@ def test_load_r2_frame_rejects_4x3_camera_matrix(tmp_path: Path) -> None:
         load_r2_frame(path, subset="R2_S1")
 
 
+def test_load_r2_frame_preserves_stream_coordinate_system_when_names_differ(
+    tmp_path: Path,
+) -> None:
+    payload = _r2_payload()
+    stream = payload["openlabel"]["streams"].pop("s110_camera_basler_south1_8mm")
+    payload["openlabel"]["streams"]["camera_stream_alias"] = stream
+    path = tmp_path / "1688626890_123456789_s110_lidar_ouster_south.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    frame = load_r2_frame(path, subset="R2_S1")
+
+    intrinsics = frame.calibration.camera_intrinsics["camera_stream_alias"]
+    assert intrinsics.coordinate_system == "s110_camera_basler_south1_8mm"
+    assert (
+        frame.calibration.stream_coordinate_systems["camera_stream_alias"]
+        == "s110_camera_basler_south1_8mm"
+    )
+
+
+def test_load_r2_frame_rejects_disconnected_referenced_camera_root(tmp_path: Path) -> None:
+    payload = _r2_payload()
+    payload["openlabel"]["coordinate_systems"]["s110_camera_basler_south1_8mm"]["parent"] = ""
+    path = tmp_path / "1688626890_123456789_s110_lidar_ouster_south.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="referenced coordinate systems are disconnected"):
+        load_r2_frame(path, subset="R2_S1")
+
+
+@pytest.mark.parametrize("target", ["pose", "transform"])
+@pytest.mark.parametrize("matrix_kind", ["zero", "singular", "bad_last_row"])
+def test_load_r2_frame_rejects_invalid_homogeneous_transform_matrices(
+    tmp_path: Path,
+    target: str,
+    matrix_kind: str,
+) -> None:
+    payload = _r2_payload()
+    if matrix_kind == "zero":
+        matrix = [[0, 0, 0, 0] for _ in range(4)]
+        expected = "homogeneous last row"
+    elif matrix_kind == "singular":
+        matrix = [
+            [1, 0, 0, 0],
+            [0, 1, 0, 0],
+            [0, 0, 0, 0],
+            [0, 0, 0, 1],
+        ]
+        expected = "invertible"
+    else:
+        matrix = [
+            [1, 0, 0, 0],
+            [0, 1, 0, 0],
+            [0, 0, 1, 0],
+            [0, 0, 0, 2],
+        ]
+        expected = "homogeneous last row"
+    if target == "pose":
+        payload["openlabel"]["coordinate_systems"]["s110_lidar_ouster_south"][
+            "pose_wrt_parent"
+        ]["matrix4x4"] = matrix
+    else:
+        payload["openlabel"]["frames"]["321"]["frame_properties"]["transforms"][
+            "south_to_base"
+        ]["transform_src_to_dst"]["matrix4x4"] = matrix
+    path = tmp_path / "1688626890_123456789_s110_lidar_ouster_south.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(ValueError, match=expected):
+        load_r2_frame(path, subset="R2_S1")
+
+
 def test_load_r2_frame_accepts_static_pose_without_frame_transform(tmp_path: Path) -> None:
     payload = _r2_payload()
     payload["openlabel"]["frames"]["321"]["frame_properties"]["transforms"] = {}
@@ -167,12 +238,15 @@ def test_load_r2_frame_accepts_current_frame_transform_without_static_pose(
             "south_to_base"
         ]
         transform["src"], transform["dst"] = transform["dst"], transform["src"]
+        transform["transform_src_to_dst"]["matrix4x4"][0][3] = 2
     path = tmp_path / "1688626890_123456789_s110_lidar_ouster_south.json"
     path.write_text(json.dumps(payload), encoding="utf-8")
 
     frame = load_r2_frame(path, subset="R2_S1")
 
     assert frame.calibration.coordinate_systems["s110_lidar_ouster_south"].matrix4x4 is None
+    if reverse:
+        assert frame.calibration.frame_transforms["south_to_base"].matrix4x4[3] == 2.0
 
 
 def test_load_r2_frame_rejects_non_root_without_pose_or_current_frame_transform(

@@ -20,6 +20,7 @@ _MIN_DURATION_NS = 1_000_000_000
 _MIN_POINTS = 10
 _MIN_PATH_LENGTH_M = 2.0
 _SPEED_METHOD = "time_resampled_savgol_w5_p2_median_step_speed_v2"
+_HOMOGENEOUS_MATRIX_ATOL = 1e-9
 
 
 @dataclass(frozen=True)
@@ -40,6 +41,7 @@ class CameraIntrinsics:
     camera_matrix_3x4: tuple[float, ...]
     width_px: int
     height_px: int
+    coordinate_system: str
 
 
 @dataclass(frozen=True)
@@ -47,6 +49,7 @@ class EmbeddedCalibration:
     coordinate_systems: dict[str, CoordinateSystemPose]
     frame_transforms: dict[str, FrameTransform]
     camera_intrinsics: dict[str, CameraIntrinsics]
+    stream_coordinate_systems: dict[str, str]
 
 
 @dataclass(frozen=True)
@@ -138,17 +141,27 @@ def load_r2_frame(path: Path, *, subset: str) -> R2Frame:
         )
         for uuid, raw_object in sorted(objects.items())
     )
+    referenced_coordinate_systems = set(calibration.stream_coordinate_systems.values())
     for sample in samples:
-        _require_declared_coordinate_system(
-            sample.coordinate_system,
-            calibration.coordinate_systems,
-            f"object {sample.uuid} cuboid",
+        referenced_coordinate_systems.add(
+            _require_declared_coordinate_system(
+                sample.coordinate_system,
+                calibration.coordinate_systems,
+                f"object {sample.uuid} cuboid",
+            )
         )
-        _require_declared_coordinate_system(
-            sample.sensor_id,
-            calibration.coordinate_systems,
-            f"object {sample.uuid} sensor_id",
+        referenced_coordinate_systems.add(
+            _require_declared_coordinate_system(
+                sample.sensor_id,
+                calibration.coordinate_systems,
+                f"object {sample.uuid} sensor_id",
+            )
         )
+    _validate_referenced_coordinate_system_connectivity(
+        referenced_coordinate_systems,
+        calibration.coordinate_systems,
+        calibration.frame_transforms,
+    )
     return R2Frame(
         subset=subset,
         frame_id=str(frame_id),
@@ -281,11 +294,9 @@ def _parse_calibration(
         pose_matrix = None
         if raw_pose is not None:
             pose = _mapping(raw_pose, f"coordinate_systems.{name}.pose_wrt_parent")
-            pose_matrix = _matrix(
+            pose_matrix = _transform_matrix4x4(
                 pose.get("matrix4x4"),
                 f"coordinate_systems.{name}.pose_wrt_parent.matrix4x4",
-                rows=4,
-                columns=4,
             )
         coordinate_systems[str(name)] = CoordinateSystemPose(parent, pose_matrix)
 
@@ -308,25 +319,25 @@ def _parse_calibration(
         frame_transforms[str(name)] = FrameTransform(
             source=source,
             destination=destination,
-            matrix4x4=_matrix(
+            matrix4x4=_transform_matrix4x4(
                 transform_value.get("matrix4x4"),
                 f"frame transform {name}.transform_src_to_dst.matrix4x4",
-                rows=4,
-                columns=4,
             ),
         )
 
     _validate_coordinate_system_graph(coordinate_systems, frame_transforms)
 
     camera_intrinsics: dict[str, CameraIntrinsics] = {}
+    stream_coordinate_systems: dict[str, str] = {}
     streams = _mapping(openlabel.get("streams", {}), "openlabel.streams")
     for name, raw_stream in sorted(streams.items()):
         stream = _mapping(raw_stream, f"stream {name}")
-        _require_declared_coordinate_system(
+        coordinate_system = _require_declared_coordinate_system(
             stream.get("coordinate_system"),
             coordinate_systems,
             f"stream {name}",
         )
+        stream_coordinate_systems[str(name)] = coordinate_system
         properties = _mapping(stream.get("stream_properties", {}), f"stream {name} properties")
         raw_intrinsics = properties.get("intrinsics_pinhole")
         if raw_intrinsics is None:
@@ -341,8 +352,14 @@ def _parse_calibration(
             ),
             width_px=_positive_int(intrinsics.get("width_px"), f"stream {name} width_px"),
             height_px=_positive_int(intrinsics.get("height_px"), f"stream {name} height_px"),
+            coordinate_system=coordinate_system,
         )
-    return EmbeddedCalibration(coordinate_systems, frame_transforms, camera_intrinsics)
+    return EmbeddedCalibration(
+        coordinate_systems=coordinate_systems,
+        frame_transforms=frame_transforms,
+        camera_intrinsics=camera_intrinsics,
+        stream_coordinate_systems=stream_coordinate_systems,
+    )
 
 
 def _split_track(samples: list[R2ObjectSample]) -> list[list[R2ObjectSample]]:
@@ -450,6 +467,37 @@ def _validate_coordinate_system_graph(
             current = coordinate_systems[current].parent
 
 
+def _validate_referenced_coordinate_system_connectivity(
+    referenced: set[str],
+    coordinate_systems: Mapping[str, CoordinateSystemPose],
+    frame_transforms: Mapping[str, FrameTransform],
+) -> None:
+    if len(referenced) < 2:
+        return
+    neighbors = {name: set[str]() for name in coordinate_systems}
+    for name, coordinate in coordinate_systems.items():
+        if coordinate.parent is not None and coordinate.matrix4x4 is not None:
+            neighbors[name].add(coordinate.parent)
+            neighbors[coordinate.parent].add(name)
+    for transform in frame_transforms.values():
+        neighbors[transform.source].add(transform.destination)
+        neighbors[transform.destination].add(transform.source)
+
+    reachable: set[str] = set()
+    pending = [next(iter(referenced))]
+    while pending:
+        current = pending.pop()
+        if current in reachable:
+            continue
+        reachable.add(current)
+        pending.extend(neighbors[current] - reachable)
+    disconnected = sorted(referenced - reachable)
+    if disconnected:
+        raise ValueError(
+            "referenced coordinate systems are disconnected: " + ", ".join(disconnected)
+        )
+
+
 def _require_declared_coordinate_system(
     value: Any,
     coordinate_systems: Mapping[str, CoordinateSystemPose],
@@ -528,6 +576,26 @@ def _matrix(
     ):
         raise ValueError(f"{field} must be a {rows}x{columns} matrix")
     return tuple(_finite_float(item, field) for row in raw_rows for item in row)
+
+
+def _transform_matrix4x4(value: Any, field: str) -> tuple[float, ...]:
+    matrix = _matrix(value, field, rows=4, columns=4)
+    array = np.asarray(matrix, dtype=float).reshape(4, 4)
+    if not np.allclose(
+        array[3],
+        (0.0, 0.0, 0.0, 1.0),
+        atol=_HOMOGENEOUS_MATRIX_ATOL,
+        rtol=0.0,
+    ):
+        raise ValueError(
+            f"{field} must have homogeneous last row [0, 0, 0, 1] "
+            f"within atol={_HOMOGENEOUS_MATRIX_ATOL:g}"
+        )
+    try:
+        np.linalg.inv(array)
+    except np.linalg.LinAlgError as exc:
+        raise ValueError(f"{field} must be invertible") from exc
+    return matrix
 
 
 def _reject_duplicate_json_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:

@@ -78,10 +78,10 @@ def _lane_id(element: ET.Element, tag: str) -> int:
 def _polygon(element: ET.Element, field: str) -> Polygon:
     points: list[Point] = []
     for name in _POLYGON_POINT_NAMES:
-        point = element.find(name)
-        if point is None:
-            raise ValueError(f"UTFPR {field} is missing {name}")
-        points.append(_point(point, f"{field} {name}"))
+        matches = element.findall(name)
+        if len(matches) != 1:
+            raise ValueError(f"UTFPR {field} must contain exactly one {name}")
+        points.append(_point(matches[0], f"{field} {name}"))
     return (
         points[0],
         points[1],

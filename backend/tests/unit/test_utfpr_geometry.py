@@ -35,15 +35,26 @@ def test_load_utfpr_geometry_reorders_polygons_and_scales_lane_matrices(
         (1100.0, 1100.0),
         (1000.0, 1100.0),
     )
-    expected = np.array(
-        [[2.0, 0.0, 12.0], [0.0, 3.0, 18.0], [0.0, 0.0, 1.0]],
-        dtype=np.float64,
+    expected_matrices = (
+        np.array(
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            dtype=np.float64,
+        ),
+        np.array(
+            [[2.0, 0.0, 12.0], [0.0, 3.0, 18.0], [0.0, 0.0, 1.0]],
+            dtype=np.float64,
+        ),
+        np.array(
+            [[0.5, 0.0, 4.0], [0.0, 0.25, 8.0], [0.0, 0.0, 1.0]],
+            dtype=np.float64,
+        ),
     )
-    np.testing.assert_array_equal(lanes[1].image_to_ipm_px, expected)
-    np.testing.assert_allclose(
-        lanes[1].image_to_ipm_metric,
-        np.diag([1.0 / 60.0, 1.0 / 60.0, 1.0]) @ expected,
-    )
+    for lane, expected in zip(lanes, expected_matrices, strict=True):
+        np.testing.assert_array_equal(lane.image_to_ipm_px, expected)
+        np.testing.assert_allclose(
+            lane.image_to_ipm_metric,
+            np.diag([1.0 / 60.0, 1.0 / 60.0, 1.0]) @ expected,
+        )
 
 
 @pytest.mark.parametrize(
@@ -82,6 +93,24 @@ def test_load_utfpr_geometry_rejects_missing_polygon_point(tmp_path: Path) -> No
         module.load_utfpr_geometry(lanes_path, matrix_path)
 
 
+@pytest.mark.parametrize("tag", ["lane", "measure"])
+@pytest.mark.parametrize("name", ["pTopLeft", "pTopRight", "pBotLeft", "pBotRight"])
+def test_load_utfpr_geometry_rejects_duplicate_polygon_point(
+    tmp_path: Path,
+    tag: str,
+    name: str,
+) -> None:
+    module = _geometry()
+    lanes_path, matrix_path = _write_geometry_fixture(tmp_path)
+    root = ET.parse(lanes_path).getroot()
+    polygon = _required_element(root, f"./lanes/{tag}[@id='2']")
+    polygon.append(copy.deepcopy(_required_element(polygon, name)))
+    ET.ElementTree(root).write(lanes_path, encoding="unicode")
+
+    with pytest.raises(ValueError, match=name):
+        module.load_utfpr_geometry(lanes_path, matrix_path)
+
+
 def test_load_utfpr_geometry_rejects_non_finite_polygon_coordinate(tmp_path: Path) -> None:
     module = _geometry()
     lanes_path, matrix_path = _write_geometry_fixture(tmp_path)
@@ -105,26 +134,45 @@ def test_load_utfpr_geometry_rejects_non_finite_matrix_entry(tmp_path: Path) -> 
         module.load_utfpr_geometry(lanes_path, matrix_path)
 
 
-@pytest.mark.parametrize("invalid_shape", ["count", "rows", "columns"])
-def test_load_utfpr_geometry_rejects_invalid_matrix_count_or_shape(
+@pytest.mark.parametrize("extra", [False, True], ids=["missing", "extra"])
+def test_load_utfpr_geometry_rejects_invalid_matrix_count(
     tmp_path: Path,
-    invalid_shape: str,
+    extra: bool,
 ) -> None:
     module = _geometry()
     lanes_path, matrix_path = _write_geometry_fixture(tmp_path)
     blocks = _matrix_blocks()
-    if invalid_shape == "count":
-        blocks.pop()
-        error = "three"
-    elif invalid_shape == "rows":
-        blocks[0] = "1 0 0\n0 1 0"
-        error = "3x3"
+    if extra:
+        blocks.append(blocks[-1])
     else:
-        blocks[0] = "1 0\n0 1\n0 0"
-        error = "3x3"
+        blocks.pop()
     matrix_path.write_text("\n\n".join(blocks), encoding="utf-8")
 
-    with pytest.raises(ValueError, match=error):
+    with pytest.raises(ValueError, match="three"):
+        module.load_utfpr_geometry(lanes_path, matrix_path)
+
+
+@pytest.mark.parametrize(
+    "invalid_block",
+    [
+        "1 0 0\n0 1 0",
+        "1 0 0\n0 1 0\n0 0 1\n0 0 0",
+        "1 0\n0 1\n0 0",
+        "1 0 0 0\n0 1 0 0\n0 0 1 0",
+    ],
+    ids=["missing-row", "extra-row", "missing-column", "extra-column"],
+)
+def test_load_utfpr_geometry_rejects_invalid_matrix_shape(
+    tmp_path: Path,
+    invalid_block: str,
+) -> None:
+    module = _geometry()
+    lanes_path, matrix_path = _write_geometry_fixture(tmp_path)
+    blocks = _matrix_blocks()
+    blocks[0] = invalid_block
+    matrix_path.write_text("\n\n".join(blocks), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="3x3"):
         module.load_utfpr_geometry(lanes_path, matrix_path)
 
 

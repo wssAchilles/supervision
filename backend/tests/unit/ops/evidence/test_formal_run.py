@@ -646,6 +646,95 @@ def test_formal_gate_rejects_before_reading_inputs_or_matching(
     assert not paths["output_root"].exists()
 
 
+def test_formal_interval_preflight_rejects_before_reading_interval_inputs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paths = _formal_cli_fixture(tmp_path)
+    cache_dir = tmp_path / "interval-cache"
+    cache_dir.mkdir()
+    (cache_dir / "cache_manifest.json").write_text(
+        json.dumps({"observation_cache_hash": _CACHE_HASH}),
+        encoding="utf-8",
+    )
+    argv = list(paths["argv"])
+    predictions_index = argv.index("--predictions")
+    argv[predictions_index : predictions_index + 2] = [
+        "--observation-cache",
+        str(cache_dir),
+    ]
+    interval_config = {
+        "profile": "full",
+        "max_time_diff_s": None,
+        "ambiguity_margin_s": None,
+        "input_mode": "interval_association",
+        "clip": None,
+        "camera_id": None,
+        "line_id": None,
+        "measurement_line": None,
+        "random_seed": 0,
+        "interval_aggregation": {
+            "window": "inclusive_frame_start_frame_end",
+            "validity": "physics_valid",
+            "per_frame_statistic": "median_speed_kmh",
+            "window_statistic": "median_of_frame_medians",
+            "tracklet_scope": "tracklet_parent_connected_component",
+        },
+    }
+    configuration_hash = canonical_hash(interval_config)
+    protocol_path = paths["protocol_path"]
+    protocol_path.write_text(
+        protocol_path.read_text(encoding="utf-8").replace(
+            str(paths["configuration_hash"]),
+            configuration_hash,
+        ),
+        encoding="utf-8",
+    )
+    calls: Counter[str] = Counter()
+
+    def counted(name: str, result: object):
+        def call(*args: object, **kwargs: object) -> object:
+            calls[name] += 1
+            return result
+
+        return call
+
+    monkeypatch.setattr(
+        run_speed_benchmark,
+        "repository_provenance",
+        lambda *args, **kwargs: _provenance(
+            configuration_hash=configuration_hash,
+            git_dirty=True,
+        ),
+    )
+    monkeypatch.setattr(
+        run_speed_benchmark,
+        "load_truth_events_csv",
+        counted("truth", []),
+    )
+    monkeypatch.setattr(
+        run_speed_benchmark,
+        "load_ground_truth_associations_csv",
+        counted("associations", []),
+    )
+    monkeypatch.setattr(
+        run_speed_benchmark,
+        "load_observation_cache",
+        counted("observation_cache", ([], _CACHE_HASH)),
+    )
+    monkeypatch.setattr(
+        run_speed_benchmark,
+        "replay_observations",
+        counted("replay", ([], [])),
+    )
+
+    with pytest.raises(SystemExit, match="formal run requires git_dirty=false"):
+        run_speed_benchmark.main(argv)
+
+    assert calls == Counter()
+    assert not paths["output_root"].exists()
+
+
 @pytest.mark.parametrize("source_mode", ["manifest", "replay"])
 @pytest.mark.parametrize(
     ("gate_case", "message"),

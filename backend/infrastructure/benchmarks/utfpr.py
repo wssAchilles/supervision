@@ -3,11 +3,20 @@ from __future__ import annotations
 import math
 import re
 import xml.etree.ElementTree as ET
+from collections.abc import Iterable, Mapping
 from pathlib import Path
+from typing import Any
 
-from domain.speed.evidence import SpeedGroundTruthEvent
+from domain.speed.evidence import (
+    AssociationStatus,
+    GroundTruthAssociation,
+    SpeedGroundTruthEvent,
+)
+from domain.tracking.service import bbox_iou
 
 _CLOUD_COPY_SUFFIX = re.compile(r"\s*(?:（\s*副本(?:\s*\d+)?\s*）|\(\s*副本(?:\s*\d+)?\s*\))\s*$")
+_ROAD_VEHICLE_CLASSES = frozenset({"bus", "car", "truck", "van", "vehicle"})
+_MOTORCYCLE_CLASSES = frozenset({"motorbike", "motorcycle"})
 
 
 def canonicalize_utfpr_clip(clip: str) -> str:
@@ -114,6 +123,116 @@ class UTFPRSpeedAdapter:
         )
 
 
+def build_utfpr_associations(
+    truth_events: Iterable[SpeedGroundTruthEvent],
+    observations: Iterable[Mapping[str, Any]],
+    *,
+    min_anchor_iou: float,
+    ambiguity_iou_margin: float,
+) -> list[GroundTruthAssociation]:
+    """Freeze profile-independent UTFPR truth-to-track associations."""
+    if not 0.0 <= min_anchor_iou <= 1.0:
+        raise ValueError("min_anchor_iou must be between 0 and 1")
+    if not 0.0 <= ambiguity_iou_margin <= 1.0:
+        raise ValueError("ambiguity_iou_margin must be between 0 and 1")
+
+    truths = list(truth_events)
+    identities = {(truth.clip, truth.camera_id) for truth in truths}
+    if len(identities) > 1:
+        raise ValueError("UTFPR associations require one clip and camera per observation cache")
+    rows = list(observations)
+    by_frame: dict[int, list[Mapping[str, Any]]] = {}
+    for row in rows:
+        by_frame.setdefault(int(row["frame_index"]), []).append(row)
+
+    associations: list[GroundTruthAssociation] = []
+    for truth in truths:
+        if (
+            truth.frame_index is None
+            or truth.frame_start is None
+            or truth.frame_end is None
+            or truth.anchor_bbox_xyxy is None
+        ):
+            raise ValueError("UTFPR association truth requires anchor bbox and radar interval")
+        anchor_bbox = list(truth.anchor_bbox_xyxy)
+        candidate_ious: dict[int, float] = {}
+        for row in by_frame.get(truth.frame_index, []):
+            if not _class_compatible(truth.class_name, row.get("class_name")):
+                continue
+            tracker_id = int(row["tracker_id"])
+            bbox = _observation_bbox(row)
+            candidate_ious[tracker_id] = max(
+                candidate_ious.get(tracker_id, 0.0),
+                bbox_iou(anchor_bbox, bbox),
+            )
+        ranked = sorted(candidate_ious.items(), key=lambda item: (-item[1], item[0]))
+        if not ranked:
+            associations.append(
+                _excluded_association(
+                    truth,
+                    reason="no_compatible_anchor_candidate",
+                    spatial_compatible=False,
+                )
+            )
+            continue
+        tracker_id, top_iou = ranked[0]
+        if top_iou < min_anchor_iou:
+            associations.append(
+                _excluded_association(
+                    truth,
+                    reason="anchor_iou_below_threshold",
+                    spatial_compatible=False,
+                )
+            )
+            continue
+        if len(ranked) > 1 and top_iou - ranked[1][1] <= ambiguity_iou_margin:
+            associations.append(
+                GroundTruthAssociation(
+                    dataset_id=truth.dataset_id,
+                    clip=truth.clip,
+                    camera_id=truth.camera_id,
+                    measurement_id=truth.measurement_id,
+                    status=AssociationStatus.AMBIGUOUS,
+                    spatial_compatible=True,
+                    exclusion_reason="ambiguous_anchor_iou",
+                )
+            )
+            continue
+
+        overlap_frames = {
+            int(row["frame_index"])
+            for row in rows
+            if int(row["tracker_id"]) == tracker_id
+            and truth.frame_start <= int(row["frame_index"]) <= truth.frame_end
+        }
+        if not overlap_frames:
+            associations.append(
+                _excluded_association(
+                    truth,
+                    reason="no_temporal_overlap",
+                    spatial_compatible=True,
+                    temporal_overlap_frames=0,
+                )
+            )
+            continue
+        associations.append(
+            GroundTruthAssociation(
+                dataset_id=truth.dataset_id,
+                clip=truth.clip,
+                camera_id=truth.camera_id,
+                measurement_id=truth.measurement_id,
+                status=AssociationStatus.ASSOCIATED,
+                tracker_id=tracker_id,
+                spatial_compatible=True,
+                temporal_overlap_frames=len(overlap_frames),
+            )
+        )
+    return sorted(
+        associations,
+        key=lambda item: (item.clip, item.camera_id, item.measurement_id),
+    )
+
+
 def _parse_root(path: Path) -> ET.Element:
     try:
         root = ET.parse(path).getroot()
@@ -122,6 +241,42 @@ def _parse_root(path: Path) -> ET.Element:
     if root.tag != "GroundTruthRoot":
         raise ValueError("UTFPR XML root must be GroundTruthRoot")
     return root
+
+
+def _observation_bbox(row: Mapping[str, Any]) -> list[float]:
+    bbox = row.get("bbox")
+    if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
+        raise ValueError("observation bbox must contain four coordinates")
+    coordinates = [float(value) for value in bbox]
+    if not all(math.isfinite(value) for value in coordinates):
+        raise ValueError("observation bbox coordinates must be finite")
+    return coordinates
+
+
+def _class_compatible(truth_class: str, observed_class: Any) -> bool:
+    observed = str(observed_class or "").strip().casefold()
+    if truth_class.casefold() == "motorcycle":
+        return observed in _MOTORCYCLE_CLASSES
+    return observed in _ROAD_VEHICLE_CLASSES
+
+
+def _excluded_association(
+    truth: SpeedGroundTruthEvent,
+    *,
+    reason: str,
+    spatial_compatible: bool,
+    temporal_overlap_frames: int | None = None,
+) -> GroundTruthAssociation:
+    return GroundTruthAssociation(
+        dataset_id=truth.dataset_id,
+        clip=truth.clip,
+        camera_id=truth.camera_id,
+        measurement_id=truth.measurement_id,
+        status=AssociationStatus.UNMATCHED,
+        spatial_compatible=spatial_compatible,
+        temporal_overlap_frames=temporal_overlap_frames,
+        exclusion_reason=reason,
+    )
 
 
 def _attribute(element: ET.Element, name: str) -> str:

@@ -432,6 +432,12 @@ def verify_run(
     except ValueError as exc:
         return [str(exc)]
     errors: list[str] = []
+    configuration = manifest.get("configuration")
+    if configuration is not None:
+        if not isinstance(configuration, dict):
+            errors.append("invalid configuration: expected an object")
+        elif manifest.get("configuration_hash") != canonical_hash(configuration):
+            errors.append("configuration hash mismatch")
     policy: EvidenceAcceptancePolicy | None = None
     policy_payload = manifest.get("acceptance_policy")
     if policy_payload is not None:

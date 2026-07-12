@@ -1,9 +1,15 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from infrastructure.benchmarks.utfpr import UTFPRSpeedAdapter, canonicalize_utfpr_clip
+from domain.speed.evidence import AssociationStatus
+from infrastructure.benchmarks.utfpr import (
+    UTFPRSpeedAdapter,
+    build_utfpr_associations,
+    canonicalize_utfpr_clip,
+)
 
 FIXTURE = Path(__file__).parents[1] / "fixtures" / "benchmarks" / "utfpr" / "set01_minimal.xml"
 
@@ -96,6 +102,106 @@ def test_load_ground_truth_is_deterministic() -> None:
 
     assert first == second
     assert len({event.measurement_id for event in first}) == len(first)
+
+
+def test_build_utfpr_associations_uses_anchor_geometry_not_truth_speed() -> None:
+    truth = UTFPRSpeedAdapter().load_ground_truth(
+        FIXTURE,
+        set_id="Set01",
+        clip="set01.mp4",
+    )[1]
+    observations = [
+        _observation(71, 7, [1632.0, 930.0, 1738.0, 965.0]),
+        _observation(71, 8, [1200.0, 700.0, 1280.0, 730.0]),
+        _observation(72, 7, [1630.0, 928.0, 1736.0, 963.0]),
+    ]
+
+    association = build_utfpr_associations(
+        [truth],
+        observations,
+        min_anchor_iou=0.5,
+        ambiguity_iou_margin=0.05,
+    )[0]
+    changed_speed = build_utfpr_associations(
+        [replace(truth, gt_speed_kmh=5.0)],
+        observations,
+        min_anchor_iou=0.5,
+        ambiguity_iou_margin=0.05,
+    )[0]
+
+    assert association == changed_speed
+    assert association.status is AssociationStatus.ASSOCIATED
+    assert association.tracker_id == 7
+    assert association.temporal_overlap_frames == 2
+
+
+def test_build_utfpr_associations_marks_near_equal_anchor_candidates_ambiguous() -> None:
+    truth = UTFPRSpeedAdapter().load_ground_truth(
+        FIXTURE,
+        set_id="Set01",
+        clip="set01.mp4",
+    )[1]
+    observations = [
+        _observation(71, 7, [1632.0, 930.0, 1738.0, 965.0]),
+        _observation(71, 8, [1633.0, 930.0, 1739.0, 965.0]),
+    ]
+
+    association = build_utfpr_associations(
+        [truth],
+        observations,
+        min_anchor_iou=0.5,
+        ambiguity_iou_margin=0.05,
+    )[0]
+
+    assert association.status is AssociationStatus.AMBIGUOUS
+    assert association.tracker_id is None
+    assert association.exclusion_reason == "ambiguous_anchor_iou"
+
+
+def test_build_utfpr_associations_rejects_anchor_without_window_overlap() -> None:
+    truth = UTFPRSpeedAdapter().load_ground_truth(
+        FIXTURE,
+        set_id="Set01",
+        clip="set01.mp4",
+    )[1]
+    truth = replace(truth, frame_index=60)
+
+    association = build_utfpr_associations(
+        [truth],
+        [_observation(60, 7, [1632.0, 930.0, 1738.0, 965.0])],
+        min_anchor_iou=0.5,
+        ambiguity_iou_margin=0.05,
+    )[0]
+
+    assert association.status is AssociationStatus.UNMATCHED
+    assert association.spatial_compatible is True
+    assert association.temporal_overlap_frames == 0
+    assert association.exclusion_reason == "no_temporal_overlap"
+
+
+def test_build_utfpr_associations_rejects_obvious_class_conflict() -> None:
+    truth = UTFPRSpeedAdapter().load_ground_truth(
+        FIXTURE,
+        set_id="Set01",
+        clip="set01.mp4",
+    )[1]
+
+    association = build_utfpr_associations(
+        [truth],
+        [
+            _observation(
+                71,
+                7,
+                [1632.0, 930.0, 1738.0, 965.0],
+                class_name="pedestrian",
+            )
+        ],
+        min_anchor_iou=0.5,
+        ambiguity_iou_margin=0.05,
+    )[0]
+
+    assert association.status is AssociationStatus.UNMATCHED
+    assert association.exclusion_reason == "no_compatible_anchor_candidate"
 
 
 def test_load_ground_truth_canonicalizes_explicit_cloud_copy_suffix() -> None:
@@ -295,3 +401,18 @@ def _write_xml(tmp_path: Path, payload: str) -> Path:
     path = tmp_path / "ground_truth.xml"
     path.write_text(payload, encoding="utf-8")
     return path
+
+
+def _observation(
+    frame_index: int,
+    tracker_id: int,
+    bbox: list[float],
+    *,
+    class_name: str = "car",
+) -> dict[str, object]:
+    return {
+        "frame_index": frame_index,
+        "tracker_id": tracker_id,
+        "bbox": bbox,
+        "class_name": class_name,
+    }

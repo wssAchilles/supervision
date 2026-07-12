@@ -110,6 +110,27 @@ PYTHONPATH=backend uv run python -m ops.evidence.fetch_drive_asset \
 边界：IPM 坐标单位是 `px`；`60 px/m` 目前只作为 candidate，不是 trusted calibration。
 这些资产仅限研究使用，再分发许可未确认，因此 not redistributable；不得提交原始文件。
 
+Set03 度量候选缓存使用版本化参数 `data/tests/utfpr_set03_metric_candidate.yaml`：
+
+```bash
+PYTHONPATH=backend uv run --locked --all-extras python \
+  -m ops.evidence.prepare_utfpr_metric_candidate \
+  --config data/tests/utfpr_evidence.yaml \
+  --parameters data/tests/utfpr_set03_metric_candidate.yaml \
+  --data-root data/cache/evidence/raw \
+  --model yolo11n.pt \
+  --lanes data/cache/evidence/raw/utfpr/Set03/lanes.xml \
+  --matrix data/cache/evidence/raw/utfpr/Set03/matrix.txt \
+  --output-dir data/cache/evidence/utfpr/Set03/metric_candidate_full
+```
+
+官方哈希对应的视频按 1-based 顺序解码为 24,301 帧；最后一个 eligible truth 的
+关联锚点是 24,294，但物理测量窗口结束于 24,334。缓存必须精确到达冻结 EOF，并记录
+未完整覆盖窗口的数量和 measurement ID 哈希。后续关联保留该事件在固定 eligible truth
+分母中，但以 `truth_window_outside_decoded_range` 排除；禁止用尾部的部分窗口计算速度。
+候选缓存始终保持 `calibration_trusted=false`、`metric_speed_admitted=false`，验证后准入
+合同完成前不得进入正式 runner 或论文主表。
+
 ### 历史 BrnoCompSpeed 适配器
 
 公开数据不纳入 Git。版本化配置 `data/tests/brnocompspeed_evidence.yaml` 固定 session1/2/3 为 dev/validation/test，每个地点包含 left/center/right 三个视角和官方 SHA1。准备阶段会额外生成 SHA256，原始长视频与缓存目录均受 `.gitignore` 保护。

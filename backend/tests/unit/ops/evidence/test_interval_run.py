@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -195,6 +196,33 @@ def test_formal_interval_runner_rejects_source_mismatch_before_replay(
     assert not output_root.exists()
 
 
+def test_formal_interval_finalize_rejects_invalid_match_semantics(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    argv, output_root, _, _, _ = _formal_interval_inputs(tmp_path, monkeypatch)
+    original_build = run_speed_benchmark.build_interval_matches
+
+    def invalid_matches(*args: object, **kwargs: object):
+        return [
+            replace(match, predicted_frame_index=99)
+            for match in original_build(*args, **kwargs)
+        ]
+
+    monkeypatch.setattr(run_speed_benchmark, "build_interval_matches", invalid_matches)
+
+    with pytest.raises(SystemExit, match="formal interval matches cannot contain predicted frames"):
+        run_speed_benchmark._run(argv)
+
+    run_dirs = list(output_root.iterdir())
+    assert len(run_dirs) == 1
+    manifest = json.loads((run_dirs[0] / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["formal_status"] == "invalid"
+    assert "formal interval matches cannot contain predicted frames" in manifest[
+        "formal_verification_errors"
+    ]
+
+
 def test_verify_cli_rejects_finalized_interval_without_configuration(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -320,6 +348,40 @@ def test_verify_cli_rejects_finalized_interval_matching_sensitivity_artifact(
     with pytest.raises(
         SystemExit,
         match="formal interval run cannot contain matching_sensitivity.json",
+    ):
+        verify_run_command.main(
+            _formal_verify_argv(
+                run_dir,
+                protocol_path,
+                association_path,
+                statistics_path,
+            )
+        )
+
+
+def test_verify_cli_rejects_finalized_interval_exclusion_point_fields(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    argv, _, association_path, protocol_path, statistics_path = _formal_interval_inputs(
+        tmp_path,
+        monkeypatch,
+    )
+    run_dir = run_speed_benchmark._run(argv)
+    with (run_dir / "match_results.csv").open(newline="", encoding="utf-8") as handle:
+        row = next(csv.DictReader(handle))
+    row["status"] = "unmatched_prediction"
+    row["predicted_frame_index"] = "99"
+    exclusions_path = run_dir / "exclusions.csv"
+    with exclusions_path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(row))
+        writer.writeheader()
+        writer.writerow(row)
+    _reanchor_run_output(run_dir, exclusions_path)
+
+    with pytest.raises(
+        SystemExit,
+        match="formal interval exclusions cannot contain unmatched predictions",
     ):
         verify_run_command.main(
             _formal_verify_argv(

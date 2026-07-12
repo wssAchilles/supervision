@@ -536,6 +536,8 @@ def verify_run(
             errors.append("invalid configuration: expected an object")
         elif manifest.get("configuration_hash") != canonical_hash(configuration):
             errors.append("configuration hash mismatch")
+        elif configuration.get("input_mode") == "interval_association":
+            errors.extend(_verify_interval_run_semantics(run_dir))
     policy: EvidenceAcceptancePolicy | None = None
     policy_payload = manifest.get("acceptance_policy")
     if policy_payload is not None:
@@ -598,6 +600,58 @@ def verify_run(
                 errors.append(f"hash mismatch: {name}")
     if require_final and policy is not None:
         errors.extend(_verify_acceptance_policy(run_dir, policy))
+    return errors
+
+
+def _verify_interval_run_semantics(run_dir: Path) -> list[str]:
+    try:
+        truths = load_truth_events_csv(run_dir / "truth_events.csv")
+        match_rows = _read_csv(run_dir / "match_results.csv")
+        exclusion_rows = _read_csv(run_dir / "exclusions.csv")
+    except (csv.Error, KeyError, OSError, UnicodeError, ValueError) as exc:
+        return [f"formal interval run validation failed: {exc}"]
+
+    errors: list[str] = []
+    invalid_truths = [
+        truth.measurement_id
+        for truth in truths
+        if truth.frame_start is None
+        or truth.frame_end is None
+        or truth.frame_end <= truth.frame_start
+        or truth.anchor_bbox_xyxy is None
+    ]
+    if invalid_truths:
+        errors.append(
+            "formal interval truth requires a valid window anchor: "
+            + ", ".join(invalid_truths)
+        )
+    errors.extend(_verify_interval_match_rows(match_rows, "matches"))
+    errors.extend(_verify_interval_match_rows(exclusion_rows, "exclusions"))
+    if (run_dir / "matching_sensitivity.json").exists():
+        errors.append("formal interval run cannot contain matching_sensitivity.json")
+    return errors
+
+
+def _verify_interval_match_rows(
+    rows: Sequence[Mapping[str, str]],
+    artifact: str,
+) -> list[str]:
+    errors: list[str] = []
+    crossing_fields = (
+        "truth_crossing_time_s",
+        "predicted_crossing_time_s",
+        "time_delta_s",
+    )
+    if any(
+        str(row.get(field_name) or "").strip()
+        for row in rows
+        for field_name in crossing_fields
+    ):
+        errors.append(f"formal interval {artifact} cannot contain crossing times")
+    if any(str(row.get("predicted_frame_index") or "").strip() for row in rows):
+        errors.append(f"formal interval {artifact} cannot contain predicted frames")
+    if any(row.get("status") == "unmatched_prediction" for row in rows):
+        errors.append(f"formal interval {artifact} cannot contain unmatched predictions")
     return errors
 
 

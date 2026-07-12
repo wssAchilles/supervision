@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import argparse
-import csv
 import json
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -125,9 +124,7 @@ def _verify_interval_association(
         actual_association_hash = association_artifact_hash(association_path)
         truths = load_truth_events_csv(run_dir / "truth_events.csv")
         associations = load_ground_truth_associations_csv(association_path)
-        with (run_dir / "match_results.csv").open(newline="", encoding="utf-8") as handle:
-            match_rows = list(csv.DictReader(handle))
-    except (csv.Error, KeyError, OSError, UnicodeError, ValueError) as exc:
+    except (KeyError, OSError, UnicodeError, ValueError) as exc:
         return [f"formal interval association validation failed: {exc}"]
 
     errors: list[str] = []
@@ -135,36 +132,6 @@ def _verify_interval_association(
         errors.append("formal association_hash differs from frozen protocol")
     if sidecar["observation_cache_hash"] != run_manifest.get("observation_cache_hash"):
         errors.append("formal interval association cache hash differs from run")
-    invalid_truths = [
-        truth.measurement_id
-        for truth in truths
-        if truth.frame_start is None
-        or truth.frame_end is None
-        or truth.frame_end <= truth.frame_start
-        or truth.anchor_bbox_xyxy is None
-    ]
-    if invalid_truths:
-        errors.append(
-            "formal interval truth requires a valid window anchor: "
-            + ", ".join(invalid_truths)
-        )
-    crossing_fields = (
-        "truth_crossing_time_s",
-        "predicted_crossing_time_s",
-        "time_delta_s",
-    )
-    if any(
-        str(row.get(field_name) or "").strip()
-        for row in match_rows
-        for field_name in crossing_fields
-    ):
-        errors.append("formal interval matches cannot contain crossing times")
-    if any(str(row.get("predicted_frame_index") or "").strip() for row in match_rows):
-        errors.append("formal interval matches cannot contain predicted frames")
-    if any(row.get("status") == "unmatched_prediction" for row in match_rows):
-        errors.append("formal interval matches cannot contain unmatched predictions")
-    if (run_dir / "matching_sensitivity.json").exists():
-        errors.append("formal interval run cannot contain matching_sensitivity.json")
     identities = {(truth.dataset_id, truth.clip, truth.camera_id) for truth in truths}
     if len(identities) != 1:
         errors.append("formal interval truth requires exactly one dataset, clip and camera")

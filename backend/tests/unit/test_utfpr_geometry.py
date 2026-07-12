@@ -1,26 +1,20 @@
 from __future__ import annotations
 
 import copy
-import importlib
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from types import ModuleType
 
 import numpy as np
 import pytest
-
-
-def _geometry() -> ModuleType:
-    return importlib.import_module("infrastructure.benchmarks.utfpr_geometry")
+from infrastructure.benchmarks.utfpr_geometry import UTFPRLaneGeometry, load_utfpr_geometry
 
 
 def test_load_utfpr_geometry_reorders_polygons_and_scales_lane_matrices(
     tmp_path: Path,
 ) -> None:
-    module = _geometry()
     lanes_path, matrix_path = _write_geometry_fixture(tmp_path)
 
-    lanes = module.load_utfpr_geometry(lanes_path, matrix_path)
+    lanes = load_utfpr_geometry(lanes_path, matrix_path)
 
     assert tuple(lane.lane_id for lane in lanes) == (1, 2, 3)
     assert lanes[0].lane_polygon_px == (
@@ -57,6 +51,33 @@ def test_load_utfpr_geometry_reorders_polygons_and_scales_lane_matrices(
         )
 
 
+def test_load_utfpr_geometry_returns_read_only_matrices(tmp_path: Path) -> None:
+    lanes_path, matrix_path = _write_geometry_fixture(tmp_path)
+
+    lane = load_utfpr_geometry(lanes_path, matrix_path)[0]
+
+    for matrix in (lane.image_to_ipm_px, lane.image_to_ipm_metric):
+        assert not matrix.flags.writeable
+        with pytest.raises(ValueError, match="read-only"):
+            matrix[0, 0] = matrix[0, 0]
+
+
+def test_utfpr_lane_geometry_equality_does_not_compare_ndarrays(tmp_path: Path) -> None:
+    lanes_path, matrix_path = _write_geometry_fixture(tmp_path)
+
+    lane = load_utfpr_geometry(lanes_path, matrix_path)[0]
+    duplicate = UTFPRLaneGeometry(
+        lane_id=lane.lane_id,
+        lane_polygon_px=lane.lane_polygon_px,
+        measure_polygon_px=lane.measure_polygon_px,
+        image_to_ipm_px=lane.image_to_ipm_px.copy(),
+        image_to_ipm_metric=lane.image_to_ipm_metric.copy(),
+    )
+
+    assert lane == lane
+    assert lane != duplicate
+
+
 @pytest.mark.parametrize(
     ("tag", "duplicate"),
     [("lane", False), ("lane", True), ("measure", False), ("measure", True)],
@@ -66,7 +87,6 @@ def test_load_utfpr_geometry_rejects_missing_or_duplicate_lane_records(
     tag: str,
     duplicate: bool,
 ) -> None:
-    module = _geometry()
     lanes_path, matrix_path = _write_geometry_fixture(tmp_path)
     root = ET.parse(lanes_path).getroot()
     lanes = _required_element(root, "lanes")
@@ -78,11 +98,10 @@ def test_load_utfpr_geometry_rejects_missing_or_duplicate_lane_records(
     ET.ElementTree(root).write(lanes_path, encoding="unicode")
 
     with pytest.raises(ValueError, match=tag):
-        module.load_utfpr_geometry(lanes_path, matrix_path)
+        load_utfpr_geometry(lanes_path, matrix_path)
 
 
 def test_load_utfpr_geometry_rejects_missing_polygon_point(tmp_path: Path) -> None:
-    module = _geometry()
     lanes_path, matrix_path = _write_geometry_fixture(tmp_path)
     root = ET.parse(lanes_path).getroot()
     lane = _required_element(root, "./lanes/lane[@id='2']")
@@ -90,7 +109,7 @@ def test_load_utfpr_geometry_rejects_missing_polygon_point(tmp_path: Path) -> No
     ET.ElementTree(root).write(lanes_path, encoding="unicode")
 
     with pytest.raises(ValueError, match="pBotLeft"):
-        module.load_utfpr_geometry(lanes_path, matrix_path)
+        load_utfpr_geometry(lanes_path, matrix_path)
 
 
 @pytest.mark.parametrize("tag", ["lane", "measure"])
@@ -100,7 +119,6 @@ def test_load_utfpr_geometry_rejects_duplicate_polygon_point(
     tag: str,
     name: str,
 ) -> None:
-    module = _geometry()
     lanes_path, matrix_path = _write_geometry_fixture(tmp_path)
     root = ET.parse(lanes_path).getroot()
     polygon = _required_element(root, f"./lanes/{tag}[@id='2']")
@@ -108,11 +126,46 @@ def test_load_utfpr_geometry_rejects_duplicate_polygon_point(
     ET.ElementTree(root).write(lanes_path, encoding="unicode")
 
     with pytest.raises(ValueError, match=name):
-        module.load_utfpr_geometry(lanes_path, matrix_path)
+        load_utfpr_geometry(lanes_path, matrix_path)
+
+
+@pytest.mark.parametrize("tag", ["lane", "measure"])
+def test_load_utfpr_geometry_rejects_duplicate_polygon_coordinates(
+    tmp_path: Path,
+    tag: str,
+) -> None:
+    lanes_path, matrix_path = _write_geometry_fixture(tmp_path)
+    root = ET.parse(lanes_path).getroot()
+    polygon = _required_element(root, f"./lanes/{tag}[@id='2']")
+    top_left = _required_element(polygon, "pTopLeft")
+    top_right = _required_element(polygon, "pTopRight")
+    top_right.set("x", top_left.get("x", ""))
+    top_right.set("y", top_left.get("y", ""))
+    ET.ElementTree(root).write(lanes_path, encoding="unicode")
+
+    with pytest.raises(ValueError, match="duplicate coordinates"):
+        load_utfpr_geometry(lanes_path, matrix_path)
+
+
+@pytest.mark.parametrize("tag", ["lane", "measure"])
+def test_load_utfpr_geometry_rejects_zero_area_polygon(
+    tmp_path: Path,
+    tag: str,
+) -> None:
+    lanes_path, matrix_path = _write_geometry_fixture(tmp_path)
+    root = ET.parse(lanes_path).getroot()
+    polygon = _required_element(root, f"./lanes/{tag}[@id='2']")
+    for index, name in enumerate(("pTopLeft", "pTopRight", "pBotRight", "pBotLeft")):
+        point = _required_element(polygon, name)
+        point.set("x", str(index))
+        point.set("y", str(index))
+    ET.ElementTree(root).write(lanes_path, encoding="unicode")
+
+    with pytest.raises(ValueError, match="non-zero area"):
+        load_utfpr_geometry(lanes_path, matrix_path)
 
 
 def test_load_utfpr_geometry_rejects_non_finite_polygon_coordinate(tmp_path: Path) -> None:
-    module = _geometry()
     lanes_path, matrix_path = _write_geometry_fixture(tmp_path)
     root = ET.parse(lanes_path).getroot()
     point = _required_element(root, "./lanes/measure[@id='3']/pTopRight")
@@ -120,18 +173,27 @@ def test_load_utfpr_geometry_rejects_non_finite_polygon_coordinate(tmp_path: Pat
     ET.ElementTree(root).write(lanes_path, encoding="unicode")
 
     with pytest.raises(ValueError, match="finite"):
-        module.load_utfpr_geometry(lanes_path, matrix_path)
+        load_utfpr_geometry(lanes_path, matrix_path)
 
 
 def test_load_utfpr_geometry_rejects_non_finite_matrix_entry(tmp_path: Path) -> None:
-    module = _geometry()
     lanes_path, matrix_path = _write_geometry_fixture(tmp_path)
     blocks = _matrix_blocks()
     blocks[1] = "nan 0 12\n0 3 18\n0 0 1"
     matrix_path.write_text("\n\n".join(blocks), encoding="utf-8")
 
     with pytest.raises(ValueError, match="finite"):
-        module.load_utfpr_geometry(lanes_path, matrix_path)
+        load_utfpr_geometry(lanes_path, matrix_path)
+
+
+def test_load_utfpr_geometry_rejects_rank_deficient_matrix(tmp_path: Path) -> None:
+    lanes_path, matrix_path = _write_geometry_fixture(tmp_path)
+    blocks = _matrix_blocks()
+    blocks[1] = "1 0 0\n2 0 0\n0 0 1"
+    matrix_path.write_text("\n\n".join(blocks), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="full rank"):
+        load_utfpr_geometry(lanes_path, matrix_path)
 
 
 @pytest.mark.parametrize("extra", [False, True], ids=["missing", "extra"])
@@ -139,7 +201,6 @@ def test_load_utfpr_geometry_rejects_invalid_matrix_count(
     tmp_path: Path,
     extra: bool,
 ) -> None:
-    module = _geometry()
     lanes_path, matrix_path = _write_geometry_fixture(tmp_path)
     blocks = _matrix_blocks()
     if extra:
@@ -149,7 +210,7 @@ def test_load_utfpr_geometry_rejects_invalid_matrix_count(
     matrix_path.write_text("\n\n".join(blocks), encoding="utf-8")
 
     with pytest.raises(ValueError, match="three"):
-        module.load_utfpr_geometry(lanes_path, matrix_path)
+        load_utfpr_geometry(lanes_path, matrix_path)
 
 
 @pytest.mark.parametrize(
@@ -166,14 +227,13 @@ def test_load_utfpr_geometry_rejects_invalid_matrix_shape(
     tmp_path: Path,
     invalid_block: str,
 ) -> None:
-    module = _geometry()
     lanes_path, matrix_path = _write_geometry_fixture(tmp_path)
     blocks = _matrix_blocks()
     blocks[0] = invalid_block
     matrix_path.write_text("\n\n".join(blocks), encoding="utf-8")
 
     with pytest.raises(ValueError, match="3x3"):
-        module.load_utfpr_geometry(lanes_path, matrix_path)
+        load_utfpr_geometry(lanes_path, matrix_path)
 
 
 def _write_geometry_fixture(tmp_path: Path) -> tuple[Path, Path]:

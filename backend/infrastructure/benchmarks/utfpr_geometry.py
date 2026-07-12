@@ -16,13 +16,17 @@ _LANE_IDS = (1, 2, 3)
 _POLYGON_POINT_NAMES = ("pTopLeft", "pTopRight", "pBotRight", "pBotLeft")
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class UTFPRLaneGeometry:
     lane_id: int
     lane_polygon_px: Polygon
     measure_polygon_px: Polygon
     image_to_ipm_px: NDArray[np.float64]
     image_to_ipm_metric: NDArray[np.float64]
+
+    def __post_init__(self) -> None:
+        self.image_to_ipm_px.setflags(write=False)
+        self.image_to_ipm_metric.setflags(write=False)
 
 
 def load_utfpr_geometry(
@@ -82,12 +86,21 @@ def _polygon(element: ET.Element, field: str) -> Polygon:
         if len(matches) != 1:
             raise ValueError(f"UTFPR {field} must contain exactly one {name}")
         points.append(_point(matches[0], f"{field} {name}"))
-    return (
+    polygon: Polygon = (
         points[0],
         points[1],
         points[2],
         points[3],
     )
+    if len(set(polygon)) != len(polygon):
+        raise ValueError(f"UTFPR {field} must not contain duplicate coordinates")
+    area_twice = sum(
+        point[0] * next_point[1] - next_point[0] * point[1]
+        for point, next_point in zip(polygon, polygon[1:] + polygon[:1], strict=True)
+    )
+    if area_twice == 0.0:
+        raise ValueError(f"UTFPR {field} must have non-zero area")
+    return polygon
 
 
 def _point(element: ET.Element, field: str) -> Point:
@@ -136,5 +149,7 @@ def _matrices(path: Path) -> tuple[NDArray[np.float64], ...]:
             raise ValueError(f"UTFPR lane {lane_id} matrix must be numeric") from exc
         if not np.isfinite(matrix).all():
             raise ValueError(f"UTFPR lane {lane_id} matrix must be finite")
+        if np.linalg.matrix_rank(matrix) < 3:
+            raise ValueError(f"UTFPR lane {lane_id} matrix must have full rank")
         matrices.append(matrix)
     return tuple(matrices)

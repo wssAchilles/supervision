@@ -91,6 +91,8 @@ def prepare_set03_validation_bundle(
     runtime = load_utfpr_pilot_config(config_path, set_id="Set01")
     if runtime.source_hash != config_hash:
         raise ValueError("UTFPR config changed while loading validation settings")
+    if runtime.ambiguity_coverage_margin != 0.05:
+        raise ValueError("UTFPR Set03 ambiguity_coverage_margin must be 0.05")
     observations, cache_hash = load_observation_cache(cache_dir)
     cache_manifest = load_observation_cache_manifest(cache_dir)
     frame_start, frame_end = _validate_candidate_cache_manifest(
@@ -256,7 +258,7 @@ def _validate_candidate_cache_manifest(
         or len(frame_range) != 2
         or any(type(value) is not int for value in frame_range)
         or frame_range[0] != 1
-        or frame_range[1] < frame_range[0]
+        or frame_range[1] != 24301
     ):
         raise ValueError("candidate cache frame_range is invalid")
     decoded_count = manifest.get("decoded_frame_count")
@@ -264,8 +266,8 @@ def _validate_candidate_cache_manifest(
     if (
         type(decoded_count) is not int
         or type(expected_count) is not int
-        or decoded_count != expected_count
-        or decoded_count != frame_range[1]
+        or decoded_count != 24301
+        or expected_count != 24301
     ):
         raise ValueError("candidate cache decoded frame contract is invalid")
     for field_name in (

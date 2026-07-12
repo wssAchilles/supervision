@@ -110,6 +110,66 @@ def test_prepare_set03_validation_bundle_rejects_uncovered_truth_hash_drift(
     assert not list(tmp_path.glob(".*.part"))
 
 
+def test_prepare_set03_validation_bundle_rejects_truncated_candidate_cache(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ops.evidence import prepare_utfpr_set03_validation as command
+
+    fixture = _write_fixture(tmp_path)
+    _rewrite_cache_manifest(
+        fixture.cache_dir,
+        {
+            "frame_range": [1, 20000],
+            "decoded_frame_count": 20000,
+            "expected_decoded_frame_count": 20000,
+        },
+    )
+    monkeypatch.setattr(
+        command,
+        "load_utfpr_pilot_config",
+        lambda path, *, set_id: SimpleNamespace(
+            source_hash=sha256_file(path),
+            min_anchor_coverage=0.90,
+            ambiguity_coverage_margin=0.05,
+        ),
+    )
+
+    with pytest.raises(ValueError, match="frame_range"):
+        command.prepare_set03_validation_bundle(
+            fixture.config_path,
+            cache_dir=fixture.cache_dir,
+            truth_path=fixture.truth_path,
+            output_dir=fixture.output_dir,
+        )
+
+
+def test_prepare_set03_validation_bundle_rejects_nonfrozen_ambiguity_margin(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ops.evidence import prepare_utfpr_set03_validation as command
+
+    fixture = _write_fixture(tmp_path)
+    monkeypatch.setattr(
+        command,
+        "load_utfpr_pilot_config",
+        lambda path, *, set_id: SimpleNamespace(
+            source_hash=sha256_file(path),
+            min_anchor_coverage=0.90,
+            ambiguity_coverage_margin=0.07,
+        ),
+    )
+
+    with pytest.raises(ValueError, match="ambiguity_coverage_margin"):
+        command.prepare_set03_validation_bundle(
+            fixture.config_path,
+            cache_dir=fixture.cache_dir,
+            truth_path=fixture.truth_path,
+            output_dir=fixture.output_dir,
+        )
+
+
 def test_prepare_set03_validation_bundle_rejects_clip_drift(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

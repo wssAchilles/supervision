@@ -62,6 +62,7 @@ class DetectionService:
             device=self.device,
             conf=self.confidence_threshold,
             iou=self.iou_threshold,
+            verbose=False,
         )
         return self._from_ultralytics_result(results[0])
 

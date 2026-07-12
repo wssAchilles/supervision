@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 from domain.calibration.camera_model import CoordinateSpaceContract
@@ -56,6 +58,29 @@ def test_detection_service_converts_injected_predictions() -> None:
     assert len(detections.items) == 1
     assert detections.frame_index == 7
     assert detections.items[0].class_name == "car"
+
+
+def test_detection_service_disables_ultralytics_per_frame_logging() -> None:
+    calls: list[dict[str, object]] = []
+
+    class Model:
+        def __call__(self, _frame: object, **kwargs: object) -> list[object]:
+            calls.append(kwargs)
+            return [SimpleNamespace(names={}, boxes=None)]
+
+    service = DetectionService(model_path="synthetic.pt")
+    service._model = Model()
+
+    service.detect(frame=object())
+
+    assert calls == [
+        {
+            "device": "mps",
+            "conf": 0.25,
+            "iou": 0.45,
+            "verbose": False,
+        }
+    ]
 
 
 def test_tracking_service_preserves_tracker_id_for_overlapping_detection() -> None:

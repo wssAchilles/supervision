@@ -1,6 +1,6 @@
 schema_version: 1
 dataset_id: utfpr
-asset_manifest: data/tests/thesis_datasets.yaml
+asset_manifest: thesis_datasets.yaml
 
 protocol:
   fps_override: 30.15

@@ -137,3 +137,68 @@ def test_build_utfpr_pilot_processor_disables_metric_speed_and_uses_locked_fps(
         "minimum_matching_threshold": 0.8,
         "frame_rate": 30.15,
     }
+
+
+def test_load_utfpr_pilot_config_resolves_versioned_drive_assets() -> None:
+    config = prepare_utfpr.load_utfpr_pilot_config(
+        Path("data/tests/utfpr_evidence.yaml"),
+        set_id="Set01",
+    )
+
+    assert config.set_id == "Set01"
+    assert config.split == "dev"
+    assert config.camera_id == "utfpr_set01"
+    assert config.fps_override == 30.15
+    assert config.chunk_size == 300
+    assert config.video_asset.local_path == "utfpr/Set01/Set01_video01.h264"
+    assert config.video_asset.role == "main_benchmark_video"
+    assert config.truth_asset.local_path == "utfpr/Set01/Set01_video01.xml"
+    assert config.truth_asset.role == "official_radar_annotation"
+    assert config.pilot_only is True
+
+
+def test_load_utfpr_pilot_config_rejects_duplicate_yaml_keys(tmp_path: Path) -> None:
+    source_dir = Path("data/tests")
+    config_text = (source_dir / "utfpr_evidence.yaml").read_text(encoding="utf-8")
+    config_text = config_text.replace(
+        "  fps_override: 30.15",
+        "  fps_override: 25.0\n  fps_override: 30.15",
+        1,
+    )
+    config_path = tmp_path / "utfpr_evidence.yaml"
+    config_path.write_text(config_text, encoding="utf-8")
+    (tmp_path / "thesis_datasets.yaml").write_bytes(
+        (source_dir / "thesis_datasets.yaml").read_bytes()
+    )
+
+    with pytest.raises(ValueError, match="duplicate YAML key: fps_override"):
+        prepare_utfpr.load_utfpr_pilot_config(config_path, set_id="Set01")
+
+
+@pytest.mark.parametrize(
+    ("source", "replacement", "message"),
+    [
+        (
+            "    allowed_class_ids: [2, 3, 5, 7]",
+            "    allowed_class_ids: [0, 2, 3, 5, 7]",
+            "vehicle class IDs",
+        ),
+        ("    type: ByteTrack", "    type: OtherTracker", "tracker type"),
+    ],
+)
+def test_load_utfpr_pilot_config_rejects_runtime_contract_drift(
+    tmp_path: Path,
+    source: str,
+    replacement: str,
+    message: str,
+) -> None:
+    source_dir = Path("data/tests")
+    config_text = (source_dir / "utfpr_evidence.yaml").read_text(encoding="utf-8")
+    config_path = tmp_path / "utfpr_evidence.yaml"
+    config_path.write_text(config_text.replace(source, replacement, 1), encoding="utf-8")
+    (tmp_path / "thesis_datasets.yaml").write_bytes(
+        (source_dir / "thesis_datasets.yaml").read_bytes()
+    )
+
+    with pytest.raises(ValueError, match=message):
+        prepare_utfpr.load_utfpr_pilot_config(config_path, set_id="Set01")

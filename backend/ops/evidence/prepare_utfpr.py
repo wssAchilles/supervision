@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
+import yaml
 from domain.calibration.models import CalibrationPoint, HomographyResult
 from domain.calibration.service import CalibrationService
 from domain.detection.service import DetectionService
@@ -12,7 +14,51 @@ from domain.zones.models import ZoneConfig
 from infrastructure.cv.supervision_adapter import SupervisionRuntimeAdapter
 from infrastructure.cv.video_processor import SupervisionVideoProcessor, VideoFrame
 
+from ops.evidence.fetch_drive_asset import DriveAsset, load_manifest
+
 _UTFPR_VEHICLE_CLASS_IDS = {2, 3, 5, 7}
+
+
+class _UniqueKeyLoader(yaml.SafeLoader):
+    pass
+
+
+def _construct_unique_mapping(
+    loader: _UniqueKeyLoader,
+    node: yaml.nodes.MappingNode,
+    deep: bool = False,
+) -> dict[Any, Any]:
+    mapping: dict[Any, Any] = {}
+    for key_node, value_node in node.value:
+        key = loader.construct_object(key_node, deep=deep)
+        if key in mapping:
+            raise ValueError(f"duplicate YAML key: {key}")
+        mapping[key] = loader.construct_object(value_node, deep=deep)
+    return mapping
+
+
+_UniqueKeyLoader.add_constructor(
+    yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG,
+    _construct_unique_mapping,
+)
+
+
+@dataclass(frozen=True)
+class UTFPRPilotConfig:
+    set_id: str
+    split: str
+    camera_id: str
+    fps_override: float
+    chunk_size: int
+    model_name: str
+    confidence_threshold: float
+    allowed_class_ids: tuple[int, ...]
+    min_anchor_iou: float
+    ambiguity_iou_margin: float
+    pilot_only: bool
+    asset_manifest_path: Path
+    video_asset: DriveAsset
+    truth_asset: DriveAsset
 
 
 class EvidenceObservationProcessor(Protocol):
@@ -26,6 +72,73 @@ class EvidenceObservationProcessor(Protocol):
 
     def evidence_observations(self) -> list[dict[str, object]]:
         ...
+
+
+def load_utfpr_pilot_config(config_path: Path, *, set_id: str) -> UTFPRPilotConfig:
+    payload = _mapping(
+        yaml.load(config_path.read_text(encoding="utf-8"), Loader=_UniqueKeyLoader),
+        "UTFPR config",
+    )
+    if payload.get("schema_version") != 1 or payload.get("dataset_id") != "utfpr":
+        raise ValueError("UTFPR config requires schema_version 1 and dataset_id utfpr")
+    protocol = _mapping(payload.get("protocol"), "UTFPR protocol")
+    if (
+        protocol.get("iframe_role") != "association_anchor_only"
+        or protocol.get("truth_speed_definition") != "radar_frame_window_average"
+        or protocol.get("measurement_geometry") != "radar_frame_window_no_line"
+    ):
+        raise ValueError("UTFPR protocol semantics differ from the frozen pilot contract")
+    fps_override = float(protocol["fps_override"])
+
+    observation = _mapping(payload.get("observation"), "UTFPR observation config")
+    chunk_size = int(observation["chunk_size"])
+    if chunk_size <= 0:
+        raise ValueError("UTFPR observation chunk_size must be positive")
+    if observation.get("calibration_mode") != "utfpr_pixel_proxy":
+        raise ValueError("UTFPR pilot requires utfpr_pixel_proxy calibration")
+    if observation.get("pilot_only") is not True:
+        raise ValueError("UTFPR pixel proxy must remain pilot_only")
+    detector = _mapping(observation.get("detector"), "UTFPR detector config")
+    tracker = _mapping(observation.get("tracker"), "UTFPR tracker config")
+    allowed_class_ids = tuple(int(value) for value in detector["allowed_class_ids"])
+    if allowed_class_ids != tuple(sorted(_UTFPR_VEHICLE_CLASS_IDS)):
+        raise ValueError("UTFPR detector vehicle class IDs differ from runtime contract")
+    if tracker.get("type") != "ByteTrack":
+        raise ValueError("UTFPR tracker type must be ByteTrack")
+    if float(tracker.get("frame_rate", 0.0)) != fps_override:
+        raise ValueError("UTFPR tracker frame_rate must equal fps_override")
+
+    association = _mapping(payload.get("association"), "UTFPR association config")
+    sets = _mapping(payload.get("sets"), "UTFPR sets config")
+    selected = _mapping(sets.get(set_id), f"UTFPR set {set_id}")
+    split = str(selected["split"])
+    asset_manifest_path = config_path.parent / str(payload["asset_manifest"])
+    asset_manifest = load_manifest(asset_manifest_path)
+    video_asset = asset_manifest.asset("utfpr", str(selected["video_asset"]))
+    truth_asset = asset_manifest.asset("utfpr", str(selected["truth_asset"]))
+    if video_asset.split != split or truth_asset.split != split:
+        raise ValueError(f"UTFPR asset split differs from config for {set_id}")
+    if video_asset.role != "main_benchmark_video":
+        raise ValueError("UTFPR video asset role must be main_benchmark_video")
+    if truth_asset.role != "official_radar_annotation":
+        raise ValueError("UTFPR truth asset role must be official_radar_annotation")
+
+    return UTFPRPilotConfig(
+        set_id=set_id,
+        split=split,
+        camera_id=str(selected["camera_id"]),
+        fps_override=fps_override,
+        chunk_size=chunk_size,
+        model_name=str(detector["model_name"]),
+        confidence_threshold=float(detector["confidence_threshold"]),
+        allowed_class_ids=allowed_class_ids,
+        min_anchor_iou=float(association["min_anchor_iou"]),
+        ambiguity_iou_margin=float(association["ambiguity_iou_margin"]),
+        pilot_only=True,
+        asset_manifest_path=asset_manifest_path,
+        video_asset=video_asset,
+        truth_asset=truth_asset,
+    )
 
 
 def inspect_video_frame_dimensions(video_path: Path) -> tuple[int, int]:
@@ -128,3 +241,9 @@ def collect_evidence_observations(
         observations.extend(processor.evidence_observations())
         reset_evidence_geometry_state = False
     return observations
+
+
+def _mapping(value: Any, label: str) -> dict[str, Any]:
+    if not isinstance(value, dict) or not all(isinstance(key, str) for key in value):
+        raise ValueError(f"{label} must be an object with string keys")
+    return value

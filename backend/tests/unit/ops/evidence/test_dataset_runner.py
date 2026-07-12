@@ -1,0 +1,755 @@
+from __future__ import annotations
+
+import json
+import shutil
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+import yaml
+from domain.speed.evidence import (
+    AssociationStatus,
+    GroundTruthAssociation,
+    MatchStatus,
+    PredictedCrossingEvent,
+    SpeedExperimentProfile,
+    SpeedGroundTruthEvent,
+    SpeedGroundTruthMatch,
+)
+from ops.evidence import run_dataset_benchmark
+from ops.evidence.core import (
+    EvidenceAcceptancePolicy,
+    association_artifact_hash,
+    canonical_hash,
+    repository_provenance,
+    sha256_file,
+    write_ground_truth_associations_csv,
+    write_observation_cache,
+    write_truth_events_csv,
+)
+from ops.evidence.formal import FormalRunProtocol
+
+_PROFILES = ("baseline_regression", "kalman", "adaptive_fusion", "full")
+_TEST_SETS = ("Set02", "Set04", "Set05")
+
+
+@dataclass(frozen=True)
+class _DatasetFixture:
+    configs: tuple[SimpleNamespace, ...]
+    config_path: Path
+    bundle_root: Path
+    model_path: Path
+    output_root: Path
+    protocol_path: Path
+    statistics_path: Path
+    bundle_dirs: dict[str, Path]
+    cache_hashes: dict[str, str]
+    association_hashes: dict[str, str]
+
+
+def _set_config(set_id: str, split: str) -> SimpleNamespace:
+    return SimpleNamespace(
+        set_id=set_id,
+        split=split,
+        camera_id=f"utfpr_{set_id.lower()}",
+        video_asset=SimpleNamespace(asset_id=f"{set_id}_video01.h264"),
+        truth_asset=SimpleNamespace(asset_id=f"{set_id}_video01.xml"),
+    )
+
+
+def _protocol(split: str) -> FormalRunProtocol:
+    return FormalRunProtocol(
+        schema_version=1,
+        protocol_id="fixture",
+        dataset_split=split,
+        configuration_hash="1" * 64,
+        association_hash="2" * 64,
+        statistical_protocol_hash="3" * 64,
+        parameters_frozen=True,
+        test_access_authorized=True,
+        acceptance_policy=EvidenceAcceptancePolicy(policy_id="fixture", minimum_matches=0),
+    )
+
+
+def _argv(tmp_path: Path, *, split: str, formal: bool) -> list[str]:
+    values = [
+        "--config",
+        str(tmp_path / "config.yaml"),
+        "--bundle-root",
+        str(tmp_path / "bundles"),
+        "--split",
+        split,
+        "--model",
+        str(tmp_path / "yolo11n.pt"),
+        "--output-root",
+        str(tmp_path / "output"),
+    ]
+    if formal:
+        values.extend(
+            [
+                "--formal-protocol",
+                str(tmp_path / "formal.yaml"),
+                "--statistical-protocol",
+                str(tmp_path / "statistics.yaml"),
+            ]
+        )
+    return values
+
+
+def _batch_configuration(configs: tuple[SimpleNamespace, ...]) -> dict[str, object]:
+    return {
+        "dataset_id": "utfpr",
+        "dataset_split": "test",
+        "input_mode": "interval_association",
+        "profiles": list(_PROFILES),
+        "clips": sorted(config.video_asset.asset_id for config in configs),
+        "random_seed": 0,
+        "interval_aggregation": {
+            "window": "inclusive_frame_start_frame_end",
+            "validity": "physics_valid",
+            "per_frame_statistic": "median_speed_kmh",
+            "window_statistic": "median_of_frame_medians",
+            "tracklet_scope": "tracklet_parent_connected_component",
+        },
+    }
+
+
+def _dataset_fixture(tmp_path: Path) -> _DatasetFixture:
+    configs = tuple(_set_config(set_id, "test") for set_id in _TEST_SETS)
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text("schema_version: 1\n", encoding="utf-8")
+    config_hash = sha256_file(config_path)
+    model_path = tmp_path / "yolo11n.pt"
+    model_path.write_bytes(b"fixture model")
+    model_hash = sha256_file(model_path)
+    bundle_root = tmp_path / "bundles"
+    bundle_root.mkdir()
+    bundle_dirs: dict[str, Path] = {}
+    cache_hashes: dict[str, str] = {}
+    association_hashes: dict[str, str] = {}
+    for config in configs:
+        clip = config.video_asset.asset_id
+        bundle_dir = bundle_root / config.set_id
+        bundle_dirs[config.set_id] = bundle_dir
+        cache_dir = bundle_dir / "observation_cache"
+        video_hash = canonical_hash({"video": config.set_id})
+        truth_hash = canonical_hash({"truth": config.set_id})
+        cache_hash = write_observation_cache(
+            cache_dir,
+            [],
+            {
+                "dataset_id": "utfpr",
+                "set_id": config.set_id,
+                "split": config.split,
+                "clip": clip,
+                "camera_id": config.camera_id,
+                "model_hash": model_hash,
+                "video_hash": video_hash,
+                "truth_hash": truth_hash,
+                "calibration_config_hash": config_hash,
+                "detector_config": {"model_name": model_path.name},
+                "tracker_config": {"type": "ByteTrack", "frame_rate": 30.15},
+                "frame_range": [0, 1],
+                "command": "fixture",
+                "pilot_only": False,
+                "calibration_source": "video_manual_preset",
+                "calibration_mode": "metric_homography",
+                "metric_speed_admitted": True,
+                "metric_units": "km/h",
+                "calibration_trusted": True,
+            },
+        )
+        cache_hashes[clip] = cache_hash
+        truth = SpeedGroundTruthEvent(
+            dataset_id="utfpr",
+            clip=clip,
+            camera_id=config.camera_id,
+            measurement_id=f"{config.set_id}-measurement",
+            measurement_line="radar_frame_window",
+            gt_speed_kmh=40.0,
+            source="utfpr_official_radar",
+            frame_index=0,
+            frame_start=0,
+            frame_end=1,
+            anchor_bbox_xyxy=(0.0, 0.0, 10.0, 10.0),
+            eligible_group=config.set_id,
+        )
+        truth_path = bundle_dir / "truth_events.csv"
+        write_truth_events_csv(truth_path, [truth])
+        association_path = bundle_dir / "associations.csv"
+        write_ground_truth_associations_csv(
+            association_path,
+            [
+                GroundTruthAssociation(
+                    dataset_id="utfpr",
+                    clip=clip,
+                    camera_id=config.camera_id,
+                    measurement_id=truth.measurement_id,
+                    status=AssociationStatus.UNMATCHED,
+                    exclusion_reason="fixture_unmatched",
+                )
+            ],
+            observation_cache_hash=cache_hash,
+        )
+        association_hash = association_artifact_hash(association_path)
+        association_hashes[clip] = association_hash
+        audit_path = bundle_dir / "audit" / "association_sample.csv"
+        audit_path.parent.mkdir()
+        audit_path.write_text("fixture\n", encoding="utf-8")
+        manifest = {
+            "schema_version": 1,
+            "dataset_id": "utfpr",
+            "set_id": config.set_id,
+            "split": config.split,
+            "clip": clip,
+            "camera_id": config.camera_id,
+            "configuration_hash": config_hash,
+            "model_hash": model_hash,
+            "video_hash": video_hash,
+            "truth_hash": truth_hash,
+            "observation_cache_path": "observation_cache",
+            "observation_cache_hash": cache_hash,
+            "truth_events_path": truth_path.name,
+            "truth_events_sha256": sha256_file(truth_path),
+            "eligible_truth_count": 1,
+            "association_path": association_path.name,
+            "association_artifact_hash": association_hash,
+            "association_status_counts": {"unmatched": 1},
+            "audit_sample_path": "audit/association_sample.csv",
+            "audit_sample_sha256": sha256_file(audit_path),
+            "audit_sample_count": 1,
+            "audit_sample_target": 30,
+            "audit_sample_seed": 0,
+            "pilot_only": False,
+            "calibration_source": "video_manual_preset",
+            "calibration_mode": "metric_homography",
+            "metric_speed_admitted": True,
+            "metric_units": "km/h",
+        }
+        (bundle_dir / "bundle_manifest.json").write_text(
+            json.dumps(manifest, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+
+    statistics_path = tmp_path / "statistics.yaml"
+    statistics_path.write_text("schema_version: 1\n", encoding="utf-8")
+    protocol_path = tmp_path / "formal.yaml"
+    protocol_path.write_text(
+        yaml.safe_dump(
+            {
+                "schema_version": 1,
+                "protocol_id": "fixture",
+                "dataset_split": "test",
+                "configuration_hash": canonical_hash(_batch_configuration(configs)),
+                "association_hash": canonical_hash(dict(sorted(association_hashes.items()))),
+                "statistical_protocol_hash": sha256_file(statistics_path),
+                "parameters_frozen": True,
+                "test_access_authorized": True,
+                "acceptance_policy": EvidenceAcceptancePolicy(
+                    policy_id="fixture",
+                    minimum_matches=0,
+                ).to_manifest(),
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+    return _DatasetFixture(
+        configs=configs,
+        config_path=config_path,
+        bundle_root=bundle_root,
+        model_path=model_path,
+        output_root=tmp_path / "output",
+        protocol_path=protocol_path,
+        statistics_path=statistics_path,
+        bundle_dirs=bundle_dirs,
+        cache_hashes=dict(sorted(cache_hashes.items())),
+        association_hashes=dict(sorted(association_hashes.items())),
+    )
+
+
+def _fixture_argv(fixture: _DatasetFixture) -> list[str]:
+    return [
+        "--config",
+        str(fixture.config_path),
+        "--bundle-root",
+        str(fixture.bundle_root),
+        "--split",
+        "test",
+        "--model",
+        str(fixture.model_path),
+        "--output-root",
+        str(fixture.output_root),
+        "--formal-protocol",
+        str(fixture.protocol_path),
+        "--statistical-protocol",
+        str(fixture.statistics_path),
+    ]
+
+
+def _patch_fixture_config_and_clean_repo(
+    monkeypatch: pytest.MonkeyPatch,
+    fixture: _DatasetFixture,
+) -> None:
+    monkeypatch.setattr(
+        run_dataset_benchmark,
+        "load_utfpr_dataset_sets",
+        lambda path: fixture.configs,
+    )
+
+    def clean_repository_provenance(
+        repo_root: Path,
+        *,
+        config: Mapping[str, Any],
+        dataset_paths: Iterable[Path] = (),
+        model_path: Path | None = None,
+        observation_cache_hash: str | None = None,
+        command: str = "",
+        random_seed: int = 0,
+        include_asset_hashes: bool = True,
+        repository_state: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        return repository_provenance(
+            repo_root,
+            config=config,
+            dataset_paths=dataset_paths,
+            model_path=model_path,
+            observation_cache_hash=observation_cache_hash,
+            command=command,
+            random_seed=random_seed,
+            include_asset_hashes=include_asset_hashes,
+            repository_state={"git_commit": "abc123", "git_dirty": False},
+        )
+
+    monkeypatch.setattr(
+        run_dataset_benchmark,
+        "repository_provenance",
+        clean_repository_provenance,
+    )
+
+
+def test_formal_test_preflight_runs_before_bundle_or_attempt_access(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        run_dataset_benchmark,
+        "load_utfpr_dataset_sets",
+        lambda path: (_set_config("Set02", "test"),),
+    )
+    monkeypatch.setattr(
+        run_dataset_benchmark.FormalRunProtocol,
+        "from_yaml",
+        classmethod(lambda cls, path: _protocol("test")),
+    )
+    monkeypatch.setattr(
+        run_dataset_benchmark,
+        "repository_provenance",
+        lambda *args, **kwargs: {"git_commit": "abc", "git_dirty": True},
+    )
+    monkeypatch.setattr(
+        run_dataset_benchmark,
+        "_admit_bundles",
+        lambda *args, **kwargs: pytest.fail("bundle access preceded formal preflight"),
+    )
+
+    with pytest.raises(SystemExit, match="git_dirty=false"):
+        run_dataset_benchmark.run_dataset_benchmark(_argv(tmp_path, split="test", formal=True))
+
+    assert not (tmp_path / "output").exists()
+
+
+def test_pilot_bundle_admission_fails_before_any_replay(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (tmp_path / "config.yaml").write_text("schema_version: 1\n", encoding="utf-8")
+    (tmp_path / "yolo11n.pt").write_bytes(b"fixture")
+    monkeypatch.setattr(
+        run_dataset_benchmark,
+        "load_utfpr_dataset_sets",
+        lambda path: (_set_config("Set01", "dev"),),
+    )
+    monkeypatch.setattr(
+        run_dataset_benchmark,
+        "_admit_bundles",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            ValueError("dataset bundle rejects pilot_only/pixel_proxy")
+        ),
+    )
+    monkeypatch.setattr(
+        run_dataset_benchmark,
+        "replay_observations",
+        lambda *args, **kwargs: pytest.fail("replay preceded complete bundle admission"),
+    )
+
+    with pytest.raises(ValueError, match="pilot_only/pixel_proxy"):
+        run_dataset_benchmark.run_dataset_benchmark(_argv(tmp_path, split="dev", formal=False))
+
+    assert list((tmp_path / "output" / ".invalid").iterdir())
+    assert not list((tmp_path / "output").glob("*/aggregate"))
+
+
+def test_formal_runner_loads_each_bundle_once_and_writes_four_cross_bundle_runs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fixture = _dataset_fixture(tmp_path)
+    _patch_fixture_config_and_clean_repo(monkeypatch, fixture)
+    load_calls: list[str] = []
+    replay_calls: list[tuple[str, str]] = []
+    lifecycle: list[str] = []
+    real_load = run_dataset_benchmark.load_observation_cache
+    real_replay = run_dataset_benchmark.replay_observations
+    real_write = run_dataset_benchmark.write_evidence_run
+    real_verify = run_dataset_benchmark.verify_run
+    real_aggregate = run_dataset_benchmark.aggregate_ablation_runs
+
+    def matched_rows(
+        truth_events: Iterable[SpeedGroundTruthEvent],
+        associations: Iterable[GroundTruthAssociation],
+        frame_reports: Iterable[Mapping[str, Any]],
+        *,
+        run_id: str,
+    ) -> list[SpeedGroundTruthMatch]:
+        del associations, frame_reports
+        truth = next(iter(truth_events))
+        return [
+            SpeedGroundTruthMatch(
+                run_id=run_id,
+                status=MatchStatus.MATCHED,
+                clip=truth.clip,
+                camera_id=truth.camera_id,
+                measurement_line=truth.measurement_line,
+                measurement_id=truth.measurement_id,
+                tracker_id=1,
+                gt_speed_kmh=truth.gt_speed_kmh,
+                predicted_speed_kmh=truth.gt_speed_kmh,
+                class_name=truth.class_name,
+                lane_id=truth.lane_id,
+                truth_frame_index=truth.frame_index,
+                eligible_group=truth.eligible_group,
+            )
+        ]
+
+    def tracked_load(path: Path) -> tuple[list[dict[str, Any]], str]:
+        load_calls.append(path.parent.name)
+        return real_load(path)
+
+    def tracked_replay(
+        observations: Iterable[Mapping[str, Any]],
+        *,
+        profile: SpeedExperimentProfile,
+        clip: str,
+        camera_id: str,
+        measurement_line: tuple[str, tuple[float, float], tuple[float, float]] | None,
+    ) -> tuple[list[PredictedCrossingEvent], list[dict[str, Any]]]:
+        replay_calls.append((profile.name, clip))
+        return real_replay(
+            observations,
+            profile=profile,
+            clip=clip,
+            camera_id=camera_id,
+            measurement_line=measurement_line,
+        )
+
+    def tracked_write(run_dir: Path, **kwargs: Any) -> dict[str, Any]:
+        lifecycle.append(f"write:{run_dir.name}")
+        return real_write(run_dir, **kwargs)
+
+    def tracked_verify(run_dir: Path, **kwargs: Any) -> list[str]:
+        lifecycle.append(f"verify:{run_dir.name}")
+        assert kwargs == {
+            "require_clean": True,
+            "require_final": True,
+            "require_formal": True,
+            "expected_policy": FormalRunProtocol.from_yaml(fixture.protocol_path).acceptance_policy,
+        }
+        assert all((run_dir.parent / profile).is_dir() for profile in _PROFILES)
+        return real_verify(run_dir, **kwargs)
+
+    def aggregate(run_dirs: Iterable[Path], output_dir: Path) -> None:
+        assert not [path for path in fixture.output_root.iterdir() if not path.name.startswith(".")]
+        real_aggregate(run_dirs, output_dir)
+
+    monkeypatch.setattr(run_dataset_benchmark, "load_observation_cache", tracked_load)
+    monkeypatch.setattr(run_dataset_benchmark, "replay_observations", tracked_replay)
+    monkeypatch.setattr(run_dataset_benchmark, "build_interval_matches", matched_rows)
+    monkeypatch.setattr(run_dataset_benchmark, "write_evidence_run", tracked_write)
+    monkeypatch.setattr(run_dataset_benchmark, "verify_run", tracked_verify)
+    monkeypatch.setattr(run_dataset_benchmark, "aggregate_ablation_runs", aggregate)
+
+    attempt = run_dataset_benchmark.run_dataset_benchmark(_fixture_argv(fixture))
+
+    assert attempt.parent == fixture.output_root
+    assert json.loads((attempt / "attempt.json").read_text(encoding="utf-8"))["status"] == (
+        "verified"
+    )
+    assert load_calls == list(_TEST_SETS)
+    assert replay_calls == [
+        (profile, f"{set_id}_video01.h264") for profile in _PROFILES for set_id in _TEST_SETS
+    ]
+    assert lifecycle == [
+        *(f"write:{profile}" for profile in _PROFILES),
+        *(f"verify:{profile}" for profile in _PROFILES),
+    ]
+    run_dirs = [attempt / "runs" / profile for profile in _PROFILES]
+    assert all(path.is_dir() for path in run_dirs)
+    assert (attempt / "aggregate" / "ablation.json").is_file()
+    manifests = [
+        json.loads((run_dir / "manifest.json").read_text(encoding="utf-8")) for run_dir in run_dirs
+    ]
+    expected_cache_scalar = canonical_hash(fixture.cache_hashes)
+    expected_association_scalar = canonical_hash(fixture.association_hashes)
+    expected_keys = sorted(fixture.cache_hashes)
+    for manifest in manifests:
+        assert list(manifest["observation_cache_hashes"]) == expected_keys
+        assert list(manifest["association_hashes"]) == expected_keys
+        assert list(manifest["dataset_file_hashes"]) == expected_keys
+        assert manifest["observation_cache_hash"] == expected_cache_scalar
+        assert manifest["association_hash"] == expected_association_scalar
+        assert manifest["formal_finalized"] is True
+        assert manifest["formal_status"] == "verified"
+
+
+@pytest.mark.parametrize("manifest_name", ["bundle_manifest.json", "cache_manifest.json"])
+def test_real_pilot_or_pixel_proxy_manifest_is_rejected_before_replay(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    manifest_name: str,
+) -> None:
+    fixture = _dataset_fixture(tmp_path)
+    _patch_fixture_config_and_clean_repo(monkeypatch, fixture)
+    set05 = fixture.bundle_dirs["Set05"]
+    path = (
+        set05 / manifest_name
+        if manifest_name == "bundle_manifest.json"
+        else set05 / "observation_cache" / manifest_name
+    )
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["pilot_only"] = True
+    payload["calibration_mode"] = "utfpr_pixel_proxy"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    monkeypatch.setattr(
+        run_dataset_benchmark,
+        "replay_observations",
+        lambda *args, **kwargs: pytest.fail("replay preceded complete bundle admission"),
+    )
+
+    with pytest.raises((SystemExit, ValueError), match="pilot_only|pixel_proxy"):
+        run_dataset_benchmark.run_dataset_benchmark(_fixture_argv(fixture))
+
+    invalid = next((fixture.output_root / ".invalid").iterdir())
+    assert json.loads((invalid / "attempt.json").read_text(encoding="utf-8"))["status"] == ("void")
+    assert not (invalid / "aggregate").exists()
+
+
+@pytest.mark.parametrize("failure", ["finalize", "aggregate"])
+def test_post_run_failure_voids_and_retains_the_complete_attempt(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: str,
+) -> None:
+    fixture = _dataset_fixture(tmp_path)
+    _patch_fixture_config_and_clean_repo(monkeypatch, fixture)
+    if failure == "finalize":
+        real_finalize = run_dataset_benchmark.finalize_evidence_run
+        calls = 0
+
+        def fail_once(
+            run_dir: Path,
+            *,
+            verification_errors: Sequence[str] = (),
+        ) -> dict[str, Any]:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise RuntimeError("finalize failed")
+            return real_finalize(run_dir, verification_errors=verification_errors)
+
+        monkeypatch.setattr(run_dataset_benchmark, "finalize_evidence_run", fail_once)
+    else:
+
+        def fail_aggregate(run_dirs: object, output_dir: Path) -> None:
+            output_dir.mkdir(parents=True, exist_ok=False)
+            (output_dir / "partial").write_text("partial\n", encoding="utf-8")
+            raise RuntimeError("aggregate failed")
+
+        monkeypatch.setattr(run_dataset_benchmark, "aggregate_ablation_runs", fail_aggregate)
+
+    with pytest.raises(RuntimeError, match=f"{failure} failed"):
+        run_dataset_benchmark.run_dataset_benchmark(_fixture_argv(fixture))
+
+    invalid = next((fixture.output_root / ".invalid").iterdir())
+    assert (invalid / "runs").is_dir()
+    assert not (invalid / "aggregate").exists()
+    assert json.loads((invalid / "attempt.json").read_text(encoding="utf-8"))["status"] == ("void")
+    for profile in _PROFILES:
+        manifest = json.loads(
+            (invalid / "runs" / profile / "manifest.json").read_text(encoding="utf-8")
+        )
+        assert manifest["formal_status"] == "invalid"
+
+
+def test_publication_collision_preserves_existing_target_and_verified_attempt(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fixture = _dataset_fixture(tmp_path)
+    _patch_fixture_config_and_clean_repo(monkeypatch, fixture)
+    monkeypatch.setattr(run_dataset_benchmark, "_new_attempt_id", lambda: "batch-id")
+    target = fixture.output_root / "batch-id"
+    target.mkdir(parents=True)
+    (target / "owner").write_text("existing\n", encoding="utf-8")
+
+    def aggregate(run_dirs: object, output_dir: Path) -> None:
+        output_dir.mkdir(parents=True, exist_ok=False)
+
+    monkeypatch.setattr(run_dataset_benchmark, "aggregate_ablation_runs", aggregate)
+
+    with pytest.raises((FileExistsError, ValueError)):
+        run_dataset_benchmark.run_dataset_benchmark(_fixture_argv(fixture))
+
+    assert (target / "owner").read_text(encoding="utf-8") == "existing\n"
+    verified = fixture.output_root / ".verified" / "batch-id"
+    assert verified.is_dir()
+    assert json.loads((verified / "attempt.json").read_text(encoding="utf-8"))["status"] == (
+        "verified"
+    )
+
+
+@pytest.mark.parametrize("anchor", ["protocol", "statistics"])
+def test_formal_anchor_recheck_precedes_bundle_access_and_attempt_creation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    anchor: str,
+) -> None:
+    fixture = _dataset_fixture(tmp_path)
+    _patch_fixture_config_and_clean_repo(monkeypatch, fixture)
+    real_preflight = run_dataset_benchmark.validate_formal_preflight
+
+    def mutate_after_preflight(
+        repository_state: Mapping[str, object],
+        protocol: FormalRunProtocol,
+        *,
+        configuration_hash: str,
+    ) -> list[str]:
+        errors = real_preflight(
+            repository_state,
+            protocol,
+            configuration_hash=configuration_hash,
+        )
+        path = fixture.protocol_path if anchor == "protocol" else fixture.statistics_path
+        path.write_text(path.read_text(encoding="utf-8") + "# changed\n", encoding="utf-8")
+        return errors
+
+    monkeypatch.setattr(
+        run_dataset_benchmark,
+        "validate_formal_preflight",
+        mutate_after_preflight,
+    )
+    monkeypatch.setattr(
+        run_dataset_benchmark,
+        "_admit_bundles",
+        lambda *args, **kwargs: pytest.fail("bundle access preceded anchor recheck"),
+    )
+
+    with pytest.raises(SystemExit, match="protocol file changed|statistical_protocol_hash"):
+        run_dataset_benchmark.run_dataset_benchmark(_fixture_argv(fixture))
+
+    assert not fixture.output_root.exists()
+
+
+def test_explicit_test_authorization_is_checked_before_bundle_access(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fixture = _dataset_fixture(tmp_path)
+    _patch_fixture_config_and_clean_repo(monkeypatch, fixture)
+    monkeypatch.setattr(
+        run_dataset_benchmark,
+        "_admit_bundles",
+        lambda *args, **kwargs: pytest.fail("bundle access preceded injected authorization"),
+    )
+
+    def reject(protocol: FormalRunProtocol) -> None:
+        raise PermissionError("frozen authorization denied")
+
+    with pytest.raises(PermissionError, match="authorization denied"):
+        run_dataset_benchmark.run_dataset_benchmark(
+            _fixture_argv(fixture),
+            authorize_test_access=reject,
+        )
+
+    assert not fixture.output_root.exists()
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    ["missing_bundle", "extra_bundle", "duplicate_key", "missing_key", "extra_key"],
+)
+def test_bundle_key_mismatch_is_rejected_before_replay(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mutation: str,
+) -> None:
+    fixture = _dataset_fixture(tmp_path)
+    _patch_fixture_config_and_clean_repo(monkeypatch, fixture)
+    manifest_path = fixture.bundle_dirs["Set05"] / "bundle_manifest.json"
+    if mutation == "missing_bundle":
+        shutil.rmtree(fixture.bundle_dirs["Set05"])
+    elif mutation == "extra_bundle":
+        (fixture.bundle_root / "Set06").mkdir()
+    elif mutation == "duplicate_key":
+        source = manifest_path.read_text(encoding="utf-8")
+        manifest_path.write_text(
+            source.replace(
+                '"schema_version": 1',
+                '"schema_version": 1, "schema_version": 1',
+                1,
+            ),
+            encoding="utf-8",
+        )
+    else:
+        payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if mutation == "missing_key":
+            payload.pop("camera_id")
+        else:
+            payload["unexpected"] = True
+        manifest_path.write_text(json.dumps(payload), encoding="utf-8")
+    monkeypatch.setattr(
+        run_dataset_benchmark,
+        "replay_observations",
+        lambda *args, **kwargs: pytest.fail("replay preceded complete bundle admission"),
+    )
+
+    with pytest.raises((SystemExit, ValueError), match="bundle.*key|duplicate bundle"):
+        run_dataset_benchmark.run_dataset_benchmark(_fixture_argv(fixture))
+
+    invalid = next((fixture.output_root / ".invalid").iterdir())
+    assert not (invalid / "aggregate").exists()
+
+
+def test_aggregate_association_anchor_is_checked_before_loading_observations(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fixture = _dataset_fixture(tmp_path)
+    _patch_fixture_config_and_clean_repo(monkeypatch, fixture)
+    payload = yaml.safe_load(fixture.protocol_path.read_text(encoding="utf-8"))
+    payload["association_hash"] = "f" * 64
+    fixture.protocol_path.write_text(
+        yaml.safe_dump(payload, sort_keys=False),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        run_dataset_benchmark,
+        "load_observation_cache",
+        lambda *args, **kwargs: pytest.fail("observations loaded before association anchor"),
+    )
+
+    with pytest.raises(SystemExit, match="association_hash differs"):
+        run_dataset_benchmark.run_dataset_benchmark(_fixture_argv(fixture))

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import json
+import os
 from dataclasses import replace
 from pathlib import Path
 
@@ -310,6 +311,94 @@ def test_association_manifest_binds_csv_to_observation_cache(tmp_path: Path) -> 
         "association_csv_sha256": sha256_file(path),
     }
     assert association_artifact_hash(path) != sha256_file(path)
+
+
+@pytest.mark.parametrize(
+    ("invalid_input", "message"),
+    [
+        ("identity", "exactly one dataset, clip and camera"),
+        ("cache_hash", "must be a SHA256 hex digest"),
+    ],
+)
+def test_association_artifact_validation_preserves_existing_pair(
+    tmp_path: Path,
+    invalid_input: str,
+    message: str,
+) -> None:
+    path = tmp_path / "associations.csv"
+    manifest_path = path.with_name(f"{path.name}.manifest.json")
+    write_ground_truth_associations_csv(
+        path,
+        [_associated()],
+        observation_cache_hash="a" * 64,
+    )
+    expected_csv = path.read_bytes()
+    expected_manifest = manifest_path.read_bytes()
+    associations = [replace(_associated(), tracker_id=8)]
+    cache_hash = "invalid"
+    if invalid_input == "identity":
+        associations = [
+            _associated(),
+            replace(_associated("truth-2"), clip="other.mp4"),
+        ]
+        cache_hash = "b" * 64
+
+    with pytest.raises(ValueError, match=message):
+        write_ground_truth_associations_csv(
+            path,
+            associations,
+            observation_cache_hash=cache_hash,
+        )
+
+    assert path.read_bytes() == expected_csv
+    assert manifest_path.read_bytes() == expected_manifest
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_association_artifact_publish_failure_leaves_no_partial_or_stale_pair(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    existing: bool,
+) -> None:
+    path = tmp_path / "associations.csv"
+    manifest_path = path.with_name(f"{path.name}.manifest.json")
+    expected_csv = expected_manifest = None
+    if existing:
+        write_ground_truth_associations_csv(
+            path,
+            [_associated()],
+            observation_cache_hash="a" * 64,
+        )
+        expected_csv = path.read_bytes()
+        expected_manifest = manifest_path.read_bytes()
+    original_replace = os.replace
+    failed = False
+
+    def fail_manifest_publish(source: str | Path, destination: str | Path) -> None:
+        nonlocal failed
+        if Path(destination) == manifest_path and not failed:
+            failed = True
+            raise OSError("manifest publish failed")
+        original_replace(source, destination)
+
+    monkeypatch.setattr(os, "replace", fail_manifest_publish)
+
+    with pytest.raises(OSError, match="manifest publish failed"):
+        write_ground_truth_associations_csv(
+            path,
+            [replace(_associated(), tracker_id=8)],
+            observation_cache_hash="b" * 64,
+        )
+
+    if existing:
+        assert path.read_bytes() == expected_csv
+        assert manifest_path.read_bytes() == expected_manifest
+        assert {item.name for item in tmp_path.iterdir()} == {
+            path.name,
+            manifest_path.name,
+        }
+    else:
+        assert list(tmp_path.iterdir()) == []
 
 
 def test_association_csv_load_rejects_duplicate_associated_trackers(tmp_path: Path) -> None:

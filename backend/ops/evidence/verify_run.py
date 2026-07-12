@@ -2,15 +2,24 @@ from __future__ import annotations
 
 import argparse
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from ops.evidence.core import association_artifact_hash, sha256_file, verify_run
+from ops.evidence.core import (
+    association_artifact_hash,
+    ground_truth_association_manifest_path,
+    load_ground_truth_association_manifest,
+    load_ground_truth_associations_csv,
+    load_truth_events_csv,
+    sha256_file,
+    verify_run,
+)
 from ops.evidence.formal import (
     FormalRunProtocol,
     requires_final_acceptance,
     validate_formal_provenance,
 )
+from ops.evidence.replay import validate_interval_association_coverage
 
 _FORMAL_ANCHOR_ERROR = (
     "formal run verification requires --formal-protocol, "
@@ -34,6 +43,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     if not isinstance(manifest, dict):
         manifest = {}
     formal = manifest.get("formal") is True
+    interval_association = _is_interval_association(manifest)
     anchor_paths = (
         args.formal_protocol,
         args.association_file,
@@ -66,6 +76,15 @@ def main(argv: Sequence[str] | None = None) -> None:
         errors.extend(validate_formal_provenance(manifest, protocol))
         if not args.association_file.is_file():
             errors.append("formal run requires an existing association file")
+        elif interval_association:
+            errors.extend(
+                _verify_interval_association(
+                    args.run_dir,
+                    manifest,
+                    args.association_file,
+                    protocol.association_hash,
+                )
+            )
         elif association_artifact_hash(args.association_file) != protocol.association_hash:
             errors.append("formal association_hash differs from frozen protocol")
         if not args.statistical_protocol.is_file():
@@ -75,6 +94,51 @@ def main(argv: Sequence[str] | None = None) -> None:
     if errors:
         raise SystemExit("\n".join(errors))
     print("evidence run verified")
+
+
+def _is_interval_association(manifest: Mapping[str, object]) -> bool:
+    configuration = manifest.get("configuration")
+    return isinstance(configuration, Mapping) and (
+        configuration.get("input_mode") == "interval_association"
+    )
+
+
+def _verify_interval_association(
+    run_dir: Path,
+    run_manifest: Mapping[str, object],
+    association_path: Path,
+    expected_association_hash: str | None,
+) -> list[str]:
+    sidecar_path = ground_truth_association_manifest_path(association_path)
+    if not sidecar_path.is_file():
+        return ["formal interval run requires association manifest"]
+    try:
+        sidecar = load_ground_truth_association_manifest(association_path)
+        actual_association_hash = association_artifact_hash(association_path)
+        truths = load_truth_events_csv(run_dir / "truth_events.csv")
+        associations = load_ground_truth_associations_csv(association_path)
+    except (KeyError, OSError, UnicodeError, ValueError) as exc:
+        return [f"formal interval association validation failed: {exc}"]
+
+    errors: list[str] = []
+    if actual_association_hash != expected_association_hash:
+        errors.append("formal association_hash differs from frozen protocol")
+    if sidecar["observation_cache_hash"] != run_manifest.get("observation_cache_hash"):
+        errors.append("formal interval association cache hash differs from run")
+    identities = {(truth.dataset_id, truth.clip, truth.camera_id) for truth in truths}
+    if len(identities) != 1:
+        errors.append("formal interval truth requires exactly one dataset, clip and camera")
+    elif next(iter(identities)) != (
+        sidecar["dataset_id"],
+        sidecar["clip"],
+        sidecar["camera_id"],
+    ):
+        errors.append("formal interval association identity differs from truth")
+    try:
+        validate_interval_association_coverage(truths, associations)
+    except ValueError as exc:
+        errors.append(f"formal interval association validation failed: {exc}")
+    return errors
 
 
 if __name__ == "__main__":

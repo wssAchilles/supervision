@@ -11,6 +11,7 @@ from domain.speed.evidence import (
     SpeedGroundTruthEvent,
 )
 from ops.evidence import run_speed_benchmark
+from ops.evidence import verify_run as verify_run_command
 from ops.evidence.core import (
     association_artifact_hash,
     canonical_hash,
@@ -175,58 +176,13 @@ def test_formal_interval_runner_rejects_source_mismatch_before_replay(
     association_cache_hash: str | None,
     message: str,
 ) -> None:
-    truth_path, association_path, cache_dir = _interval_inputs(
+    argv, output_root, _, _, _ = _formal_interval_inputs(
         tmp_path,
+        monkeypatch,
         association_clip=association_clip,
         cache_clip=cache_clip,
         association_cache_hash=association_cache_hash,
     )
-    configuration_hash = canonical_hash(_interval_configuration())
-    cache_manifest = json.loads(
-        (cache_dir / "cache_manifest.json").read_text(encoding="utf-8")
-    )
-    statistics_path = tmp_path / "statistics.yaml"
-    statistics_path.write_bytes(b"statistics")
-    protocol_path = tmp_path / "formal.yaml"
-    protocol_path.write_text(
-        f"""
-schema_version: 1
-protocol_id: fixture_test_v1
-dataset_split: test
-configuration_hash: {configuration_hash}
-association_hash: {association_artifact_hash(association_path)}
-statistical_protocol_hash: {sha256_file(statistics_path)}
-parameters_frozen: true
-test_access_authorized: true
-acceptance_policy:
-  policy_id: fixture_policy_v1
-  minimum_matches: 1
-  minimum_groups: {{}}
-  minimum_matches_per_group: {{}}
-  required_group_values: {{}}
-  expected_eligible_truth_by_group: {{}}
-  require_clean: true
-  reject_proxy_ground_truth: true
-""".strip(),
-        encoding="utf-8",
-    )
-    output_root = tmp_path / "outputs"
-
-    def provenance(*args: object, **kwargs: object) -> dict[str, object]:
-        return {
-            "git_commit": "abc123",
-            "git_dirty": False,
-            "dependency_lock_hash": "d" * 64,
-            "model_name": "fixture.pt",
-            "model_weights_hash": "e" * 64,
-            "dataset_file_hashes": {"truth.csv": "1" * 64},
-            "configuration_hash": configuration_hash,
-            "observation_cache_hash": cache_manifest["observation_cache_hash"],
-            "command": "python -m ops.evidence.run_speed_benchmark --formal",
-            "random_seed": 0,
-        }
-
-    monkeypatch.setattr(run_speed_benchmark, "repository_provenance", provenance)
     monkeypatch.setattr(
         run_speed_benchmark,
         "replay_observations",
@@ -234,27 +190,77 @@ acceptance_policy:
     )
 
     with pytest.raises(ValueError, match=message):
-        run_speed_benchmark._run(
-            [
-                "--truth-events",
-                str(truth_path),
-                "--observation-cache",
-                str(cache_dir),
-                "--association-file",
-                str(association_path),
-                "--profile",
-                "baseline_regression",
-                "--output-root",
-                str(output_root),
-                "--formal",
-                "--formal-protocol",
-                str(protocol_path),
-                "--statistical-protocol",
-                str(statistics_path),
-            ]
-        )
+        run_speed_benchmark._run(argv)
 
     assert not output_root.exists()
+
+
+@pytest.mark.parametrize(
+    ("tamper", "message"),
+    [
+        ("cache_hash", "formal interval association cache hash differs from run"),
+        ("missing_sidecar", "formal interval run requires association manifest"),
+        ("identity", "formal interval association identity differs from truth"),
+        ("coverage", "association coverage mismatch"),
+        ("duplicate_tracker", "duplicate associated tracker_id"),
+    ],
+)
+def test_verify_cli_rejects_reanchored_interval_association_tampering(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tamper: str,
+    message: str,
+) -> None:
+    argv, _, association_path, protocol_path, statistics_path = _formal_interval_inputs(
+        tmp_path,
+        monkeypatch,
+    )
+    run_dir = run_speed_benchmark._run(argv)
+    verify_argv = _formal_verify_argv(
+        run_dir,
+        protocol_path,
+        association_path,
+        statistics_path,
+    )
+    if tamper == "cache_hash":
+        assert verify_run_command.main(verify_argv) is None
+    sidecar_path = association_path.with_name(f"{association_path.name}.manifest.json")
+    sidecar = json.loads(sidecar_path.read_text(encoding="utf-8"))
+    if tamper == "missing_sidecar":
+        sidecar_path.unlink()
+        association_hash = sha256_file(association_path)
+    elif tamper == "cache_hash":
+        sidecar["observation_cache_hash"] = "f" * 64
+        sidecar_path.write_text(json.dumps(sidecar), encoding="utf-8")
+        association_hash = association_artifact_hash(association_path)
+    elif tamper == "identity":
+        sidecar["clip"] = "other.mp4"
+        sidecar_path.write_text(json.dumps(sidecar), encoding="utf-8")
+        association_hash = association_artifact_hash(association_path)
+    else:
+        with association_path.open(newline="", encoding="utf-8") as handle:
+            rows = list(csv.DictReader(handle))
+        if tamper == "coverage":
+            rows[0]["measurement_id"] = "other-truth"
+        else:
+            duplicate = dict(rows[0])
+            duplicate["measurement_id"] = "other-truth"
+            rows.append(duplicate)
+        with association_path.open("w", newline="", encoding="utf-8") as handle:
+            writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
+            writer.writeheader()
+            writer.writerows(rows)
+        sidecar["association_csv_sha256"] = sha256_file(association_path)
+        sidecar_path.write_text(json.dumps(sidecar), encoding="utf-8")
+        association_hash = association_artifact_hash(association_path)
+    _reanchor_formal_association(
+        run_dir,
+        protocol_path,
+        association_hash,
+    )
+
+    with pytest.raises(SystemExit, match=message):
+        verify_run_command.main(verify_argv)
 
 
 def _interval_inputs(
@@ -322,6 +328,124 @@ def _interval_inputs(
         observation_cache_hash=association_cache_hash or cache_hash,
     )
     return truth_path, association_path, cache_dir
+
+
+def _formal_interval_inputs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    association_cache_hash: str | None = None,
+    association_clip: str = "set01.mp4",
+    cache_clip: str = "set01.mp4",
+) -> tuple[list[str], Path, Path, Path, Path]:
+    truth_path, association_path, cache_dir = _interval_inputs(
+        tmp_path,
+        association_cache_hash=association_cache_hash,
+        association_clip=association_clip,
+        cache_clip=cache_clip,
+    )
+    configuration_hash = canonical_hash(_interval_configuration())
+    cache_manifest = json.loads(
+        (cache_dir / "cache_manifest.json").read_text(encoding="utf-8")
+    )
+    statistics_path = tmp_path / "statistics.yaml"
+    statistics_path.write_bytes(b"statistics")
+    protocol_path = tmp_path / "formal.yaml"
+    protocol_path.write_text(
+        f"""
+schema_version: 1
+protocol_id: fixture_test_v1
+dataset_split: test
+configuration_hash: {configuration_hash}
+association_hash: {association_artifact_hash(association_path)}
+statistical_protocol_hash: {sha256_file(statistics_path)}
+parameters_frozen: true
+test_access_authorized: true
+acceptance_policy:
+  policy_id: fixture_policy_v1
+  minimum_matches: 1
+  minimum_groups: {{}}
+  minimum_matches_per_group: {{}}
+  required_group_values: {{}}
+  expected_eligible_truth_by_group: {{}}
+  require_clean: true
+  reject_proxy_ground_truth: true
+""".strip(),
+        encoding="utf-8",
+    )
+    output_root = tmp_path / "outputs"
+
+    def provenance(*args: object, **kwargs: object) -> dict[str, object]:
+        return {
+            "git_commit": "abc123",
+            "git_dirty": False,
+            "dependency_lock_hash": "d" * 64,
+            "model_name": "fixture.pt",
+            "model_weights_hash": "e" * 64,
+            "dataset_file_hashes": {"truth.csv": "1" * 64},
+            "configuration_hash": configuration_hash,
+            "observation_cache_hash": cache_manifest["observation_cache_hash"],
+            "command": "python -m ops.evidence.run_speed_benchmark --formal",
+            "random_seed": 0,
+        }
+
+    monkeypatch.setattr(run_speed_benchmark, "repository_provenance", provenance)
+    argv = [
+        "--truth-events",
+        str(truth_path),
+        "--observation-cache",
+        str(cache_dir),
+        "--association-file",
+        str(association_path),
+        "--profile",
+        "baseline_regression",
+        "--output-root",
+        str(output_root),
+        "--formal",
+        "--formal-protocol",
+        str(protocol_path),
+        "--statistical-protocol",
+        str(statistics_path),
+    ]
+    return argv, output_root, association_path, protocol_path, statistics_path
+
+
+def _reanchor_formal_association(
+    run_dir: Path,
+    protocol_path: Path,
+    association_hash: str,
+) -> None:
+    manifest_path = run_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    protocol_path.write_text(
+        protocol_path.read_text(encoding="utf-8").replace(
+            f"association_hash: {manifest['association_hash']}",
+            f"association_hash: {association_hash}",
+        ),
+        encoding="utf-8",
+    )
+    manifest["association_hash"] = association_hash
+    manifest["formal_protocol_hash"] = sha256_file(protocol_path)
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+
+def _formal_verify_argv(
+    run_dir: Path,
+    protocol_path: Path,
+    association_path: Path,
+    statistics_path: Path,
+) -> list[str]:
+    return [
+        "--run-dir",
+        str(run_dir),
+        "--formal-protocol",
+        str(protocol_path),
+        "--association-file",
+        str(association_path),
+        "--statistical-protocol",
+        str(statistics_path),
+        "--require-final",
+    ]
 
 
 def _interval_configuration() -> dict[str, object]:

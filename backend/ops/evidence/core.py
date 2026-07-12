@@ -4,8 +4,10 @@ import csv
 import hashlib
 import json
 import math
+import os
 import platform
 import subprocess
+import tempfile
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
@@ -312,27 +314,45 @@ def write_ground_truth_associations_csv(
 ) -> None:
     rows = list(associations)
     _reject_duplicate_associations(rows)
-    _write_csv(path, [asdict(item) for item in sorted(rows, key=_association_sort_key)])
     if observation_cache_hash is None:
+        _write_csv(path, [asdict(item) for item in sorted(rows, key=_association_sort_key)])
         return
     identities = {(item.dataset_id, item.clip, item.camera_id) for item in rows}
     if len(identities) != 1:
         raise ValueError("association manifest requires exactly one dataset, clip and camera")
     dataset_id, clip, camera_id = next(iter(identities))
-    _write_json(
-        ground_truth_association_manifest_path(path),
-        {
-            "schema_version": 1,
-            "dataset_id": dataset_id,
-            "clip": clip,
-            "camera_id": camera_id,
-            "observation_cache_hash": _sha256_value(
-                observation_cache_hash,
-                "observation_cache_hash",
-            ),
-            "association_csv_sha256": sha256_file(path),
-        },
-    )
+    cache_hash = _sha256_value(observation_cache_hash, "observation_cache_hash")
+    manifest_path = ground_truth_association_manifest_path(path)
+    temporary_paths: list[Path] = []
+    try:
+        csv_temporary = _temporary_sibling(path)
+        temporary_paths.append(csv_temporary)
+        manifest_temporary = _temporary_sibling(manifest_path)
+        temporary_paths.append(manifest_temporary)
+        _write_csv(
+            csv_temporary,
+            [asdict(item) for item in sorted(rows, key=_association_sort_key)],
+        )
+        _write_json(
+            manifest_temporary,
+            {
+                "schema_version": 1,
+                "dataset_id": dataset_id,
+                "clip": clip,
+                "camera_id": camera_id,
+                "observation_cache_hash": cache_hash,
+                "association_csv_sha256": sha256_file(csv_temporary),
+            },
+        )
+        _publish_files(
+            (
+                (csv_temporary, path),
+                (manifest_temporary, manifest_path),
+            )
+        )
+    finally:
+        for temporary_path in temporary_paths:
+            temporary_path.unlink(missing_ok=True)
 
 
 def ground_truth_association_manifest_path(path: Path) -> Path:
@@ -975,6 +995,37 @@ def _write_json(path: Path, value: Any) -> None:
         json.dumps(value, indent=2, sort_keys=True, ensure_ascii=False) + "\n",
         encoding="utf-8",
     )
+
+
+def _temporary_sibling(path: Path) -> Path:
+    descriptor, temporary = tempfile.mkstemp(
+        dir=path.parent,
+        prefix=f".{path.name}.",
+        suffix=".tmp",
+    )
+    os.close(descriptor)
+    return Path(temporary)
+
+
+def _publish_files(files: Sequence[tuple[Path, Path]]) -> None:
+    published: list[tuple[Path, bytes | None]] = []
+    try:
+        for source, destination in files:
+            previous = destination.read_bytes() if destination.exists() else None
+            published.append((destination, previous))
+            os.replace(source, destination)
+    except BaseException:
+        for destination, previous in reversed(published):
+            if previous is None:
+                destination.unlink(missing_ok=True)
+                continue
+            restore = _temporary_sibling(destination)
+            try:
+                restore.write_bytes(previous)
+                os.replace(restore, destination)
+            finally:
+                restore.unlink(missing_ok=True)
+        raise
 
 
 def _truth_event_row(event: SpeedGroundTruthEvent) -> dict[str, Any]:

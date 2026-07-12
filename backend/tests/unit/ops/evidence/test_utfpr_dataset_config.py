@@ -126,9 +126,11 @@ def test_load_utfpr_dataset_sets_rejects_protocol_drift(
         [30.15],
         {"value": 30.15},
         None,
+        10**1000,
         float("nan"),
         float("inf"),
     ],
+    ids=["string", "bool", "list", "mapping", "null", "huge_int", "nan", "inf"],
 )
 def test_load_utfpr_dataset_sets_rejects_non_numeric_or_non_finite_fps(
     tmp_path: Path,

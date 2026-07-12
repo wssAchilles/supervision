@@ -176,8 +176,8 @@ def _validate_utfpr_protocol(payload: Mapping[str, Any]) -> float:
     if (
         isinstance(fps_override, bool)
         or not isinstance(fps_override, (int, float))
-        or not math.isfinite(fps_override)
         or fps_override != _UTFPR_FPS
+        or not math.isfinite(fps_override)
     ):
         raise ValueError("UTFPR fps_override must be 30.15")
     return _UTFPR_FPS

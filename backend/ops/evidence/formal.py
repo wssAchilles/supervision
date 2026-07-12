@@ -206,6 +206,24 @@ def validate_formal_preflight(
     return errors
 
 
+def validate_formal_observation_cache_manifest(
+    manifest: Mapping[str, object],
+) -> list[str]:
+    errors: list[str] = []
+    if manifest.get("pilot_only") is not False:
+        errors.append("formal observation cache requires pilot_only=false")
+    for field_name in ("metric_speed_admitted", "calibration_trusted"):
+        if manifest.get(field_name) is not True:
+            errors.append(f"formal observation cache requires {field_name}=true")
+    for field_name in ("calibration_mode", "calibration_source"):
+        value = manifest.get(field_name)
+        if not isinstance(value, str) or not value.strip():
+            errors.append(f"formal observation cache requires non-empty {field_name}")
+        elif value.strip().casefold() == "utfpr_pixel_proxy":
+            errors.append(f"formal observation cache rejects utfpr_pixel_proxy {field_name}")
+    return errors
+
+
 def requires_final_acceptance(protocol: FormalRunProtocol) -> bool:
     return protocol.dataset_split in {"test", "external_test"}
 

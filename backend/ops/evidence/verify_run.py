@@ -5,12 +5,21 @@ import json
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
+from domain.speed.evidence import (
+    AssociationStatus,
+    GroundTruthAssociation,
+    MatchStatus,
+    SpeedGroundTruthEvent,
+    SpeedGroundTruthMatch,
+)
+
 from ops.evidence.core import (
     association_artifact_hash,
     canonical_hash,
     ground_truth_association_manifest_path,
     load_ground_truth_association_manifest,
     load_ground_truth_associations_csv,
+    load_match_results_csv,
     load_truth_events_csv,
     sha256_file,
     verify_run,
@@ -121,9 +130,10 @@ def _verify_interval_association(
         return ["formal interval run requires association manifest"]
     try:
         sidecar = load_ground_truth_association_manifest(association_path)
-        actual_association_hash = association_artifact_hash(association_path)
         truths = load_truth_events_csv(run_dir / "truth_events.csv")
         associations = load_ground_truth_associations_csv(association_path)
+        matches = load_match_results_csv(run_dir / "match_results.csv")
+        actual_association_hash = association_artifact_hash(association_path)
     except (KeyError, OSError, UnicodeError, ValueError) as exc:
         return [f"formal interval association validation failed: {exc}"]
 
@@ -142,9 +152,47 @@ def _verify_interval_association(
     ):
         errors.append("formal interval association identity differs from truth")
     try:
-        validate_interval_association_coverage(truths, associations)
+        association_by_key = validate_interval_association_coverage(truths, associations)
     except ValueError as exc:
         errors.append(f"formal interval association validation failed: {exc}")
+    else:
+        errors.extend(
+            _verify_interval_match_associations(
+                truths,
+                association_by_key,
+                matches,
+            )
+        )
+    return errors
+
+
+def _verify_interval_match_associations(
+    truths: Sequence[SpeedGroundTruthEvent],
+    association_by_key: Mapping[tuple[str, str, str, str], GroundTruthAssociation],
+    matches: Sequence[SpeedGroundTruthMatch],
+) -> list[str]:
+    match_by_key = {
+        (match.clip, match.camera_id, match.measurement_id): match
+        for match in matches
+        if match.measurement_id is not None
+    }
+    expected_status = {
+        AssociationStatus.ASSOCIATED: MatchStatus.MATCHED,
+        AssociationStatus.AMBIGUOUS: MatchStatus.AMBIGUOUS,
+        AssociationStatus.UNMATCHED: MatchStatus.UNMATCHED_TRUTH,
+    }
+    errors: list[str] = []
+    for truth in truths:
+        match = match_by_key.get((truth.clip, truth.camera_id, truth.measurement_id))
+        if match is None:
+            continue
+        association = association_by_key[
+            (truth.dataset_id, truth.clip, truth.camera_id, truth.measurement_id)
+        ]
+        if match.status is not expected_status[association.status]:
+            errors.append("formal interval match status differs from frozen association")
+        if match.tracker_id != association.tracker_id:
+            errors.append("formal interval match tracker differs from frozen association")
     return errors
 
 

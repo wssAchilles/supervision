@@ -306,6 +306,50 @@ def load_ground_truth_associations_csv(path: Path) -> list[GroundTruthAssociatio
     return sorted(associations, key=_association_sort_key)
 
 
+def load_match_results_csv(path: Path) -> list[SpeedGroundTruthMatch]:
+    return [
+        SpeedGroundTruthMatch(
+            run_id=row["run_id"],
+            status=MatchStatus(row["status"]),
+            clip=row["clip"],
+            camera_id=row["camera_id"],
+            measurement_line=row["measurement_line"],
+            measurement_id=_optional_text(row.get("measurement_id")),
+            tracker_id=_verification_optional_int(row.get("tracker_id"), "tracker_id"),
+            truth_crossing_time_s=_verification_optional_float(
+                row.get("truth_crossing_time_s"), "truth_crossing_time_s"
+            ),
+            predicted_crossing_time_s=_verification_optional_float(
+                row.get("predicted_crossing_time_s"), "predicted_crossing_time_s"
+            ),
+            time_delta_s=_verification_optional_float(row.get("time_delta_s"), "time_delta_s"),
+            gt_speed_kmh=_verification_optional_float(row.get("gt_speed_kmh"), "gt_speed_kmh"),
+            predicted_speed_kmh=_verification_optional_float(
+                row.get("predicted_speed_kmh"), "predicted_speed_kmh"
+            ),
+            class_name=_optional_text(row.get("class_name")),
+            lane_id=_optional_text(row.get("lane_id")),
+            truth_frame_index=_verification_optional_int(
+                row.get("truth_frame_index"), "truth_frame_index"
+            ),
+            predicted_frame_index=_verification_optional_int(
+                row.get("predicted_frame_index"), "predicted_frame_index"
+            ),
+            speed_uncertainty_kmh=_verification_optional_float(
+                row.get("speed_uncertainty_kmh"), "speed_uncertainty_kmh"
+            ),
+            speed_confidence=_verification_optional_float(
+                row.get("speed_confidence"), "speed_confidence"
+            ),
+            distance_band=_optional_text(row.get("distance_band")),
+            occlusion_band=_optional_text(row.get("occlusion_band")),
+            exclusion_reason=_optional_text(row.get("exclusion_reason")),
+            eligible_group=_optional_text(row.get("eligible_group")),
+        )
+        for row in _read_csv(path)
+    ]
+
+
 def write_ground_truth_associations_csv(
     path: Path,
     associations: Iterable[GroundTruthAssociation],
@@ -609,7 +653,9 @@ def _verify_interval_run_semantics(run_dir: Path) -> list[str]:
     try:
         truths = load_truth_events_csv(run_dir / "truth_events.csv")
         match_rows = _read_csv(run_dir / "match_results.csv")
+        matches = load_match_results_csv(run_dir / "match_results.csv")
         exclusion_rows = _read_csv(run_dir / "exclusions.csv")
+        metrics = _read_json_object(run_dir / "metrics.json", "metrics.json")
     except (csv.Error, KeyError, OSError, UnicodeError, ValueError) as exc:
         return [f"formal interval run validation failed: {exc}"]
 
@@ -624,11 +670,12 @@ def _verify_interval_run_semantics(run_dir: Path) -> list[str]:
     ]
     if invalid_truths:
         errors.append(
-            "formal interval truth requires a valid window anchor: "
-            + ", ".join(invalid_truths)
+            "formal interval truth requires a valid window anchor: " + ", ".join(invalid_truths)
         )
     errors.extend(_verify_interval_match_rows(match_rows, "matches"))
     errors.extend(_verify_interval_match_rows(exclusion_rows, "exclusions"))
+    if metrics != build_match_metrics(matches):
+        errors.append("formal interval metrics differ from match_results.csv")
     if (run_dir / "matching_sensitivity.json").exists():
         errors.append("formal interval run cannot contain matching_sensitivity.json")
     return errors
@@ -645,9 +692,7 @@ def _verify_interval_match_rows(
         "time_delta_s",
     )
     if any(
-        str(row.get(field_name) or "").strip()
-        for row in rows
-        for field_name in crossing_fields
+        str(row.get(field_name) or "").strip() for row in rows for field_name in crossing_fields
     ):
         errors.append(f"formal interval {artifact} cannot contain crossing times")
     if any(str(row.get("predicted_frame_index") or "").strip() for row in rows):
@@ -1136,9 +1181,7 @@ def _validate_observation_fields(row: Mapping[str, Any], index: int) -> None:
     for field_name in ("frame_index", "tracker_id", "class_id"):
         value = row[field_name]
         if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-            raise ValueError(
-                f"observation {index} {field_name} must be a non-negative integer"
-            )
+            raise ValueError(f"observation {index} {field_name} must be a non-negative integer")
     timestamp = row["timestamp_s"]
     if (
         isinstance(timestamp, bool)
@@ -1172,9 +1215,7 @@ def _validate_observation_fields(row: Mapping[str, Any], index: int) -> None:
             or not math.isfinite(float(value))
             or not 0.0 <= float(value) <= 1.0
         ):
-            raise ValueError(
-                f"observation {index} {field_name} must be within [0, 1]"
-            )
+            raise ValueError(f"observation {index} {field_name} must be within [0, 1]")
 
 
 def _finite_list(value: object, *, length: int, label: str) -> list[float]:

@@ -118,6 +118,91 @@ def test_interval_runner_rejects_association_from_different_cache(tmp_path: Path
     assert not output_root.exists()
 
 
+def test_interval_runner_rejects_cache_hash_changed_after_preflight(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    changed_hash = "f" * 64
+    truth_path, association_path, cache_dir = _interval_inputs(
+        tmp_path,
+        association_cache_hash=changed_hash,
+    )
+    output_root = tmp_path / "outputs"
+    observations, _ = run_speed_benchmark.load_observation_cache(cache_dir)
+    changed_manifest = json.loads((cache_dir / "cache_manifest.json").read_text(encoding="utf-8"))
+    changed_manifest["observation_cache_hash"] = changed_hash
+    monkeypatch.setattr(
+        run_speed_benchmark,
+        "load_observation_cache_manifest",
+        lambda _: changed_manifest,
+    )
+    monkeypatch.setattr(
+        run_speed_benchmark,
+        "load_observation_cache",
+        lambda _: (observations, changed_hash),
+    )
+
+    with pytest.raises(ValueError, match="observation cache hash changed after preflight"):
+        run_speed_benchmark._run(
+            [
+                "--truth-events",
+                str(truth_path),
+                "--observation-cache",
+                str(cache_dir),
+                "--association-file",
+                str(association_path),
+                "--profile",
+                "baseline_regression",
+                "--output-root",
+                str(output_root),
+            ]
+        )
+
+    assert not output_root.exists()
+
+
+def test_interval_runner_rejects_association_changed_after_consumption(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    truth_path, association_path, cache_dir = _interval_inputs(tmp_path)
+    output_root = tmp_path / "outputs"
+    sidecar_path = association_path.with_name(f"{association_path.name}.manifest.json")
+    original_load = run_speed_benchmark.load_ground_truth_associations_csv
+
+    def load_then_change(path: Path):
+        associations = original_load(path)
+        sidecar_path.write_text(
+            sidecar_path.read_text(encoding="utf-8") + "\n",
+            encoding="utf-8",
+        )
+        return associations
+
+    monkeypatch.setattr(
+        run_speed_benchmark,
+        "load_ground_truth_associations_csv",
+        load_then_change,
+    )
+
+    with pytest.raises(ValueError, match="association artifact changed after preflight"):
+        run_speed_benchmark._run(
+            [
+                "--truth-events",
+                str(truth_path),
+                "--observation-cache",
+                str(cache_dir),
+                "--association-file",
+                str(association_path),
+                "--profile",
+                "baseline_regression",
+                "--output-root",
+                str(output_root),
+            ]
+        )
+
+    assert not output_root.exists()
+
+
 def test_interval_runner_rejects_cache_identity_that_differs_from_truth(
     tmp_path: Path,
 ) -> None:
@@ -205,8 +290,7 @@ def test_formal_interval_finalize_rejects_invalid_match_semantics(
 
     def invalid_matches(*args: object, **kwargs: object):
         return [
-            replace(match, predicted_frame_index=99)
-            for match in original_build(*args, **kwargs)
+            replace(match, predicted_frame_index=99) for match in original_build(*args, **kwargs)
         ]
 
     monkeypatch.setattr(run_speed_benchmark, "build_interval_matches", invalid_matches)
@@ -218,9 +302,10 @@ def test_formal_interval_finalize_rejects_invalid_match_semantics(
     assert len(run_dirs) == 1
     manifest = json.loads((run_dirs[0] / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["formal_status"] == "invalid"
-    assert "formal interval matches cannot contain predicted frames" in manifest[
-        "formal_verification_errors"
-    ]
+    assert (
+        "formal interval matches cannot contain predicted frames"
+        in manifest["formal_verification_errors"]
+    )
 
 
 def test_verify_cli_rejects_finalized_interval_without_configuration(
@@ -300,6 +385,59 @@ def test_verify_cli_rejects_finalized_interval_truth_without_window_anchor(
     ],
 )
 def test_verify_cli_rejects_finalized_interval_match_point_fields(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    field_name: str,
+    value: str,
+    message: str,
+) -> None:
+    argv, _, association_path, protocol_path, statistics_path = _formal_interval_inputs(
+        tmp_path,
+        monkeypatch,
+    )
+    run_dir = run_speed_benchmark._run(argv)
+    match_path = run_dir / "match_results.csv"
+    with match_path.open(newline="", encoding="utf-8") as handle:
+        rows = list(csv.DictReader(handle))
+    rows[0][field_name] = value
+    with match_path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+    _reanchor_run_output(run_dir, match_path)
+
+    with pytest.raises(SystemExit, match=message):
+        verify_run_command.main(
+            _formal_verify_argv(
+                run_dir,
+                protocol_path,
+                association_path,
+                statistics_path,
+            )
+        )
+
+
+@pytest.mark.parametrize(
+    ("field_name", "value", "message"),
+    [
+        (
+            "predicted_speed_kmh",
+            "999.0",
+            "formal interval metrics differ from match_results.csv",
+        ),
+        (
+            "tracker_id",
+            "999",
+            "formal interval match tracker differs from frozen association",
+        ),
+        (
+            "status",
+            "ambiguous",
+            "formal interval match status differs from frozen association",
+        ),
+    ],
+)
+def test_verify_cli_rejects_reanchored_interval_match_semantic_tampering(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     field_name: str,
@@ -506,7 +644,16 @@ def _interval_inputs(
     cache_hash = write_observation_cache(
         cache_dir,
         observations,
-        {"dataset_id": "utfpr", "clip": cache_clip, "camera_id": "utfpr_set01"},
+        {
+            "dataset_id": "utfpr",
+            "clip": cache_clip,
+            "camera_id": "utfpr_set01",
+            "pilot_only": False,
+            "metric_speed_admitted": True,
+            "calibration_trusted": True,
+            "calibration_mode": "metric_homography",
+            "calibration_source": "video_manual_preset",
+        },
     )
     association_path = tmp_path / "associations.csv"
     write_ground_truth_associations_csv(
@@ -543,9 +690,7 @@ def _formal_interval_inputs(
         cache_clip=cache_clip,
     )
     configuration_hash = canonical_hash(_interval_configuration())
-    cache_manifest = json.loads(
-        (cache_dir / "cache_manifest.json").read_text(encoding="utf-8")
-    )
+    cache_manifest = json.loads((cache_dir / "cache_manifest.json").read_text(encoding="utf-8"))
     statistics_path = tmp_path / "statistics.yaml"
     statistics_path.write_bytes(b"statistics")
     protocol_path = tmp_path / "formal.yaml"

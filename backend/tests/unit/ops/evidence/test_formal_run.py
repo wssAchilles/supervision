@@ -36,6 +36,13 @@ _MODEL_HASH = "e" * 64
 _STATISTICS_HASH = hashlib.sha256(b"statistics").hexdigest()
 _TRUTH_HASH = "1" * 64
 _SCHEMA_VERSION = 1
+_FORMAL_CACHE_FIELDS: dict[str, object] = {
+    "pilot_only": False,
+    "metric_speed_admitted": True,
+    "calibration_trusted": True,
+    "calibration_mode": "metric_homography",
+    "calibration_source": "video_manual_preset",
+}
 
 
 def _policy() -> EvidenceAcceptancePolicy:
@@ -943,6 +950,90 @@ def test_formal_preflight_rejects_before_manifest_or_asset_hashing(
     assert calls == Counter()
 
 
+@pytest.mark.parametrize(
+    ("field_name", "value"),
+    [
+        ("pilot_only", None),
+        ("pilot_only", True),
+        ("metric_speed_admitted", None),
+        ("metric_speed_admitted", False),
+        ("calibration_trusted", None),
+        ("calibration_trusted", False),
+        ("calibration_mode", None),
+        ("calibration_mode", ""),
+        ("calibration_mode", "utfpr_pixel_proxy"),
+        ("calibration_source", None),
+        ("calibration_source", ""),
+        ("calibration_source", "utfpr_pixel_proxy"),
+    ],
+)
+def test_formal_benchmark_requires_explicit_trusted_metric_cache(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    field_name: str,
+    value: object,
+) -> None:
+    paths = _formal_cli_fixture(tmp_path)
+    argv = paths["argv"]
+    manifest_index = argv.index("--observation-cache-manifest") + 1
+    cache_manifest = Path(argv[manifest_index])
+    manifest = {"observation_cache_hash": _CACHE_HASH, **_FORMAL_CACHE_FIELDS}
+    if value is None:
+        manifest.pop(field_name)
+    else:
+        manifest[field_name] = value
+    cache_manifest.write_text(
+        json.dumps(manifest),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        run_speed_benchmark,
+        "repository_provenance",
+        lambda *args, **kwargs: _provenance(configuration_hash=paths["configuration_hash"]),
+    )
+
+    with pytest.raises(SystemExit, match=field_name):
+        run_speed_benchmark.main(argv)
+
+    assert not paths["output_root"].exists()
+
+
+def test_nonformal_cache_hash_allows_pilot_manifest(tmp_path: Path) -> None:
+    manifest = tmp_path / "cache_manifest.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                "observation_cache_hash": _CACHE_HASH,
+                "pilot_only": True,
+                "calibration_mode": "utfpr_pixel_proxy",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    assert run_speed_benchmark._load_observation_cache_hash(manifest) == _CACHE_HASH
+
+
+@pytest.mark.parametrize(
+    ("payload", "message"),
+    [
+        ([], "observation cache manifest must be a JSON object"),
+        ({"observation_cache_hash": "invalid"}, "must be a SHA256 hex digest"),
+        ({"observation_cache_hash": 7}, "must be a SHA256 hex digest"),
+    ],
+)
+def test_cache_hash_loader_rejects_invalid_manifest_shape_or_hash(
+    tmp_path: Path,
+    payload: object,
+    message: str,
+) -> None:
+    manifest = tmp_path / "cache_manifest.json"
+    manifest.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(ValueError, match=message):
+        run_speed_benchmark._load_observation_cache_hash(manifest)
+
+
 def test_formal_protocol_change_after_preflight_is_rejected_before_inputs(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1193,7 +1284,7 @@ def _formal_cli_fixture(tmp_path: Path) -> dict[str, object]:
         encoding="utf-8",
     )
     cache_manifest.write_text(
-        json.dumps({"observation_cache_hash": _CACHE_HASH}),
+        json.dumps({"observation_cache_hash": _CACHE_HASH, **_FORMAL_CACHE_FIELDS}),
         encoding="utf-8",
     )
     model_path.write_bytes(b"model")

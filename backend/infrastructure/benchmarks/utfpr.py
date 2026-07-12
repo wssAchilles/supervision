@@ -13,7 +13,6 @@ from domain.speed.evidence import (
     GroundTruthAssociation,
     SpeedGroundTruthEvent,
 )
-from domain.tracking.service import bbox_iou
 
 _CLOUD_COPY_SUFFIX = re.compile(r"\s*(?:（\s*副本(?:\s*\d+)?\s*）|\(\s*副本(?:\s*\d+)?\s*\))\s*$")
 _ROAD_VEHICLE_CLASSES = frozenset({"bus", "car", "truck", "van", "vehicle"})
@@ -128,14 +127,14 @@ def build_utfpr_associations(
     truth_events: Iterable[SpeedGroundTruthEvent],
     observations: Iterable[Mapping[str, Any]],
     *,
-    min_anchor_iou: float,
-    ambiguity_iou_margin: float,
+    min_anchor_coverage: float,
+    ambiguity_coverage_margin: float,
 ) -> list[GroundTruthAssociation]:
-    """Freeze profile-independent UTFPR truth-to-track associations."""
-    if not 0.0 <= min_anchor_iou <= 1.0:
-        raise ValueError("min_anchor_iou must be between 0 and 1")
-    if not 0.0 <= ambiguity_iou_margin <= 1.0:
-        raise ValueError("ambiguity_iou_margin must be between 0 and 1")
+    """Associate UTFPR plate-region anchors with profile-independent vehicle tracks."""
+    if not 0.0 <= min_anchor_coverage <= 1.0:
+        raise ValueError("min_anchor_coverage must be between 0 and 1")
+    if not 0.0 <= ambiguity_coverage_margin <= 1.0:
+        raise ValueError("ambiguity_coverage_margin must be between 0 and 1")
 
     truths = list(truth_events)
     identities = {(truth.clip, truth.camera_id) for truth in truths}
@@ -156,17 +155,17 @@ def build_utfpr_associations(
         ):
             raise ValueError("UTFPR association truth requires anchor bbox and radar interval")
         anchor_bbox = list(truth.anchor_bbox_xyxy)
-        candidate_ious: dict[int, float] = {}
+        candidate_coverages: dict[int, float] = {}
         for row in by_frame.get(truth.frame_index, []):
             if not _class_compatible(truth.class_name, row.get("class_name")):
                 continue
             tracker_id = int(row["tracker_id"])
             bbox = _observation_bbox(row)
-            candidate_ious[tracker_id] = max(
-                candidate_ious.get(tracker_id, 0.0),
-                bbox_iou(anchor_bbox, bbox),
+            candidate_coverages[tracker_id] = max(
+                candidate_coverages.get(tracker_id, 0.0),
+                _anchor_coverage(anchor_bbox, bbox),
             )
-        ranked = sorted(candidate_ious.items(), key=lambda item: (-item[1], item[0]))
+        ranked = sorted(candidate_coverages.items(), key=lambda item: (-item[1], item[0]))
         if not ranked:
             associations.append(
                 _excluded_association(
@@ -176,17 +175,20 @@ def build_utfpr_associations(
                 )
             )
             continue
-        tracker_id, top_iou = ranked[0]
-        if top_iou < min_anchor_iou:
+        tracker_id, top_coverage = ranked[0]
+        if top_coverage < min_anchor_coverage:
             associations.append(
                 _excluded_association(
                     truth,
-                    reason="anchor_iou_below_threshold",
+                    reason="anchor_coverage_below_threshold",
                     spatial_compatible=False,
                 )
             )
             continue
-        if len(ranked) > 1 and top_iou - ranked[1][1] <= ambiguity_iou_margin:
+        if (
+            len(ranked) > 1
+            and top_coverage <= ranked[1][1] + ambiguity_coverage_margin
+        ):
             associations.append(
                 GroundTruthAssociation(
                     dataset_id=truth.dataset_id,
@@ -195,7 +197,7 @@ def build_utfpr_associations(
                     measurement_id=truth.measurement_id,
                     status=AssociationStatus.AMBIGUOUS,
                     spatial_compatible=True,
-                    exclusion_reason="ambiguous_anchor_iou",
+                    exclusion_reason="ambiguous_anchor_coverage",
                 )
             )
             continue
@@ -277,6 +279,23 @@ def _observation_bbox(row: Mapping[str, Any]) -> list[float]:
     if not all(math.isfinite(value) for value in coordinates):
         raise ValueError("observation bbox coordinates must be finite")
     return coordinates
+
+
+def _anchor_coverage(anchor_bbox: list[float], vehicle_bbox: list[float]) -> float:
+    anchor_x1, anchor_y1, anchor_x2, anchor_y2 = anchor_bbox
+    vehicle_x1, vehicle_y1, vehicle_x2, vehicle_y2 = vehicle_bbox
+    anchor_area = (anchor_x2 - anchor_x1) * (anchor_y2 - anchor_y1)
+    if anchor_area <= 0.0:
+        raise ValueError("UTFPR plate-region anchor must have positive area")
+    intersection_width = max(
+        0.0,
+        min(anchor_x2, vehicle_x2) - max(anchor_x1, vehicle_x1),
+    )
+    intersection_height = max(
+        0.0,
+        min(anchor_y2, vehicle_y2) - max(anchor_y1, vehicle_y1),
+    )
+    return intersection_width * intersection_height / anchor_area
 
 
 def _class_compatible(truth_class: str, observed_class: Any) -> bool:

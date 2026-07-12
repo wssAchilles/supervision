@@ -104,35 +104,55 @@ def test_load_ground_truth_is_deterministic() -> None:
     assert len({event.measurement_id for event in first}) == len(first)
 
 
-def test_build_utfpr_associations_uses_anchor_geometry_not_truth_speed() -> None:
+def test_build_utfpr_associations_uses_plate_coverage_not_vehicle_box_iou() -> None:
     truth = UTFPRSpeedAdapter().load_ground_truth(
         FIXTURE,
         set_id="Set01",
         clip="set01.mp4",
     )[1]
     observations = [
-        _observation(71, 7, [1632.0, 930.0, 1738.0, 965.0]),
+        _observation(71, 7, [1263.0, 446.0, 1918.0, 1051.0]),
         _observation(71, 8, [1200.0, 700.0, 1280.0, 730.0]),
-        _observation(72, 7, [1630.0, 928.0, 1736.0, 963.0]),
+        _observation(72, 7, [1250.0, 440.0, 1910.0, 1040.0]),
     ]
 
     association = build_utfpr_associations(
         [truth],
         observations,
-        min_anchor_iou=0.5,
-        ambiguity_iou_margin=0.05,
+        min_anchor_coverage=1.0,
+        ambiguity_coverage_margin=0.05,
     )[0]
     changed_speed = build_utfpr_associations(
         [replace(truth, gt_speed_kmh=5.0)],
         observations,
-        min_anchor_iou=0.5,
-        ambiguity_iou_margin=0.05,
+        min_anchor_coverage=1.0,
+        ambiguity_coverage_margin=0.05,
     )[0]
 
     assert association == changed_speed
     assert association.status is AssociationStatus.ASSOCIATED
     assert association.tracker_id == 7
     assert association.temporal_overlap_frames == 2
+
+
+def test_build_utfpr_associations_rejects_plate_coverage_below_threshold() -> None:
+    truth = UTFPRSpeedAdapter().load_ground_truth(
+        FIXTURE,
+        set_id="Set01",
+        clip="set01.mp4",
+    )[1]
+
+    association = build_utfpr_associations(
+        [truth],
+        [_observation(71, 7, [1500.0, 700.0, 1685.0, 1000.0])],
+        min_anchor_coverage=0.9,
+        ambiguity_coverage_margin=0.05,
+    )[0]
+
+    assert association.status is AssociationStatus.UNMATCHED
+    assert association.tracker_id is None
+    assert association.spatial_compatible is False
+    assert association.exclusion_reason == "anchor_coverage_below_threshold"
 
 
 def test_build_utfpr_associations_marks_near_equal_anchor_candidates_ambiguous() -> None:
@@ -142,20 +162,65 @@ def test_build_utfpr_associations_marks_near_equal_anchor_candidates_ambiguous()
         clip="set01.mp4",
     )[1]
     observations = [
-        _observation(71, 7, [1632.0, 930.0, 1738.0, 965.0]),
-        _observation(71, 8, [1633.0, 930.0, 1739.0, 965.0]),
+        _observation(71, 7, [1263.0, 446.0, 1918.0, 1051.0]),
+        _observation(71, 8, [1500.0, 700.0, 1800.0, 1000.0]),
     ]
 
     association = build_utfpr_associations(
         [truth],
         observations,
-        min_anchor_iou=0.5,
-        ambiguity_iou_margin=0.05,
+        min_anchor_coverage=0.9,
+        ambiguity_coverage_margin=0.05,
     )[0]
 
     assert association.status is AssociationStatus.AMBIGUOUS
     assert association.tracker_id is None
-    assert association.exclusion_reason == "ambiguous_anchor_iou"
+    assert association.exclusion_reason == "ambiguous_anchor_coverage"
+
+
+def test_build_utfpr_associations_marks_exact_coverage_margin_ambiguous() -> None:
+    truth = UTFPRSpeedAdapter().load_ground_truth(
+        FIXTURE,
+        set_id="Set01",
+        clip="set01.mp4",
+    )[1]
+    truth = replace(truth, anchor_bbox_xyxy=(0.0, 0.0, 20.0, 1.0))
+
+    association = build_utfpr_associations(
+        [truth],
+        [
+            _observation(71, 7, [-1.0, -1.0, 21.0, 2.0]),
+            _observation(71, 8, [-1.0, -1.0, 19.0, 2.0]),
+        ],
+        min_anchor_coverage=0.9,
+        ambiguity_coverage_margin=0.05,
+    )[0]
+
+    assert association.status is AssociationStatus.AMBIGUOUS
+    assert association.tracker_id is None
+    assert association.exclusion_reason == "ambiguous_anchor_coverage"
+
+
+def test_build_utfpr_associations_keeps_candidate_unique_just_outside_margin() -> None:
+    truth = UTFPRSpeedAdapter().load_ground_truth(
+        FIXTURE,
+        set_id="Set01",
+        clip="set01.mp4",
+    )[1]
+    truth = replace(truth, anchor_bbox_xyxy=(0.0, 0.0, 100_000.0, 1.0))
+
+    association = build_utfpr_associations(
+        [truth],
+        [
+            _observation(71, 7, [-1.0, -1.0, 100_001.0, 2.0]),
+            _observation(71, 8, [-1.0, -1.0, 94_999.0, 2.0]),
+        ],
+        min_anchor_coverage=0.9,
+        ambiguity_coverage_margin=0.05,
+    )[0]
+
+    assert association.status is AssociationStatus.ASSOCIATED
+    assert association.tracker_id == 7
 
 
 def test_build_utfpr_associations_rejects_anchor_without_window_overlap() -> None:
@@ -168,9 +233,9 @@ def test_build_utfpr_associations_rejects_anchor_without_window_overlap() -> Non
 
     association = build_utfpr_associations(
         [truth],
-        [_observation(60, 7, [1632.0, 930.0, 1738.0, 965.0])],
-        min_anchor_iou=0.5,
-        ambiguity_iou_margin=0.05,
+        [_observation(60, 7, [1263.0, 446.0, 1918.0, 1051.0])],
+        min_anchor_coverage=0.9,
+        ambiguity_coverage_margin=0.05,
     )[0]
 
     assert association.status is AssociationStatus.UNMATCHED
@@ -192,12 +257,12 @@ def test_build_utfpr_associations_rejects_obvious_class_conflict() -> None:
             _observation(
                 71,
                 7,
-                [1632.0, 930.0, 1738.0, 965.0],
+                [1263.0, 446.0, 1918.0, 1051.0],
                 class_name="pedestrian",
             )
         ],
-        min_anchor_iou=0.5,
-        ambiguity_iou_margin=0.05,
+        min_anchor_coverage=0.9,
+        ambiguity_coverage_margin=0.05,
     )[0]
 
     assert association.status is AssociationStatus.UNMATCHED
@@ -213,11 +278,11 @@ def test_build_utfpr_associations_marks_shared_tracker_conflict_ambiguous() -> N
     associations = build_utfpr_associations(
         [truth, replace(truth, measurement_id="second-truth")],
         [
-            _observation(71, 7, [1632.0, 930.0, 1738.0, 965.0]),
-            _observation(72, 7, [1630.0, 928.0, 1736.0, 963.0]),
+            _observation(71, 7, [1263.0, 446.0, 1918.0, 1051.0]),
+            _observation(72, 7, [1250.0, 440.0, 1910.0, 1040.0]),
         ],
-        min_anchor_iou=0.5,
-        ambiguity_iou_margin=0.05,
+        min_anchor_coverage=0.9,
+        ambiguity_coverage_margin=0.05,
     )
 
     assert [item.status for item in associations] == [

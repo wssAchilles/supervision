@@ -497,6 +497,8 @@ def test_cli_prepares_single_frame_set01_pilot_cache(
             str(model_path),
             "--output-dir",
             str(output_dir),
+            "--set-id",
+            "Set01",
             "--max-frames",
             "1",
         ]
@@ -509,8 +511,10 @@ def test_cli_prepares_single_frame_set01_pilot_cache(
     assert len(observations) == 1
     assert processor.batch_sizes == [1]
     assert manifest["frame_range"] == [1, 1]
+    assert manifest["dataset_id"] == "utfpr"
     assert manifest["set_id"] == "Set01"
     assert manifest["clip"] == "Set01_video01.h264"
+    assert manifest["camera_id"] == "utfpr_set01"
     assert manifest["split"] == "dev"
     assert manifest["detector_config"]["device"] == "mps"
     assert manifest["tracker_config"] == {"type": "ByteTrack", "frame_rate": 30.15}
@@ -534,4 +538,15 @@ def test_prepare_observation_cache_rejects_nonpositive_max_frames(
             model_path=tmp_path / "yolo11n.pt",
             output_dir=tmp_path / "cache",
             max_frames=max_frames,
+        )
+
+
+def test_prepare_observation_cache_rejects_model_name_drift(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="model file name must be yolo11n.pt"):
+        prepare_utfpr.prepare_observation_cache(
+            Path("data/tests/utfpr_evidence.yaml"),
+            data_root=tmp_path / "data",
+            model_path=tmp_path / "other-model.pt",
+            output_dir=tmp_path / "cache",
+            max_frames=1,
         )

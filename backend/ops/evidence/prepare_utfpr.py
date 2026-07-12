@@ -298,6 +298,8 @@ def prepare_observation_cache(
     if max_frames is not None and max_frames <= 0:
         raise ValueError("max_frames must be positive")
     config = load_utfpr_pilot_config(config_path, set_id=set_id)
+    if model_path.name != config.model_name:
+        raise ValueError(f"model file name must be {config.model_name}")
     video_path = data_root / config.video_asset.local_path
     truth_path = data_root / config.truth_asset.local_path
     model_hash = sha256_file(model_path)

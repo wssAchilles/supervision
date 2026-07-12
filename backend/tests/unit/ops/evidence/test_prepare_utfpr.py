@@ -2,9 +2,10 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
+import numpy as np
 import pytest
 from infrastructure.cv.video_processor import VideoFrame
-from ops.evidence.prepare_utfpr import collect_evidence_observations
+from ops.evidence import prepare_utfpr
 
 
 class FakeEvidenceProcessor:
@@ -32,7 +33,11 @@ def test_collect_evidence_observations_processes_frames_in_bounded_batches() -> 
         for index in range(1, 6)
     ]
 
-    observations = collect_evidence_observations(processor, frames, chunk_size=2)
+    observations = prepare_utfpr.collect_evidence_observations(
+        processor,
+        frames,
+        chunk_size=2,
+    )
 
     assert processor.batch_sizes == [2, 2, 1]
     assert [row["frame_index"] for row in observations] == [1, 2, 3, 4, 5]
@@ -43,8 +48,30 @@ def test_collect_evidence_observations_rejects_nonpositive_chunk_size(
     chunk_size: int,
 ) -> None:
     with pytest.raises(ValueError, match="chunk_size must be positive"):
-        collect_evidence_observations(
+        prepare_utfpr.collect_evidence_observations(
             FakeEvidenceProcessor(),
             [],
             chunk_size=chunk_size,
         )
+
+
+def test_build_utfpr_pixel_proxy_is_explicitly_nonmetric_and_pilot_only() -> None:
+    calibration, context = prepare_utfpr.build_utfpr_pixel_proxy(1920, 1080)
+
+    assert np.allclose(calibration.homography_matrix, np.eye(3))
+    assert context["calibration_source"] == "utfpr_pixel_proxy"
+    assert context["calibration_trusted"] is False
+    assert context["pilot_only"] is True
+    assert context["metric_units"] == "pixel_proxy_not_meters"
+
+
+@pytest.mark.parametrize(
+    ("frame_width", "frame_height"),
+    [(0, 1080), (1920, 0), (-1, 1080)],
+)
+def test_build_utfpr_pixel_proxy_rejects_nonpositive_frame_dimensions(
+    frame_width: int,
+    frame_height: int,
+) -> None:
+    with pytest.raises(ValueError, match="frame dimensions must be positive"):
+        prepare_utfpr.build_utfpr_pixel_proxy(frame_width, frame_height)

@@ -28,6 +28,7 @@ from ops.evidence.core import (
 from ops.evidence.formal import (
     FormalRunProtocol,
     finalize_evidence_run,
+    requires_final_acceptance,
     validate_formal_preflight,
     validate_formal_provenance,
 )
@@ -191,7 +192,7 @@ def _run(argv: Sequence[str] | None = None) -> Path:
         verification_errors = verify_run(
             run_dir,
             require_clean=True,
-            require_final=formal_protocol.dataset_split in {"test", "external_test"},
+            require_final=requires_final_acceptance(formal_protocol),
             expected_policy=formal_protocol.acceptance_policy,
         )
         finalize_evidence_run(run_dir, verification_errors=verification_errors)

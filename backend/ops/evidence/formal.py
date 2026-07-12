@@ -206,6 +206,10 @@ def validate_formal_preflight(
     return errors
 
 
+def requires_final_acceptance(protocol: FormalRunProtocol) -> bool:
+    return protocol.dataset_split in {"test", "external_test"}
+
+
 def finalize_evidence_run(
     run_dir: Path,
     *,

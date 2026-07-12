@@ -403,6 +403,68 @@ def test_formal_benchmark_finalizes_exports_with_frozen_protocol(
     assert verify_run_command.main(_formal_verify_argv(paths, run_dir)) is None
 
 
+@pytest.mark.parametrize(
+    ("dataset_split", "explicit_require_final", "expected"),
+    [
+        ("dev", False, (False, False)),
+        ("validation", False, (False, False)),
+        ("test", False, (True, True)),
+        ("external_test", False, (True, True)),
+        ("dev", True, (False, True)),
+    ],
+)
+def test_formal_entrypoints_share_final_acceptance_decision(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    dataset_split: str,
+    explicit_require_final: bool,
+    expected: tuple[bool, bool],
+) -> None:
+    paths = _formal_cli_fixture(tmp_path)
+    protocol_path = paths["protocol_path"]
+    protocol_path.write_text(
+        protocol_path.read_text(encoding="utf-8").replace(
+            "dataset_split: test",
+            f"dataset_split: {dataset_split}",
+        ),
+        encoding="utf-8",
+    )
+    require_final_values: list[bool] = []
+
+    def capture_verify_run(
+        *args: object,
+        require_final: bool = False,
+        **kwargs: object,
+    ) -> list[str]:
+        require_final_values.append(require_final)
+        return []
+
+    monkeypatch.setattr(
+        run_speed_benchmark,
+        "repository_provenance",
+        lambda *args, **kwargs: _provenance(configuration_hash=paths["configuration_hash"]),
+    )
+    monkeypatch.setattr(run_speed_benchmark, "verify_run", capture_verify_run)
+
+    assert run_speed_benchmark.main(paths["argv"]) is None
+    run_dirs = list(paths["output_root"].iterdir())
+    assert len(run_dirs) == 1
+    run_dir = run_dirs[0]
+
+    monkeypatch.setattr(verify_run_command, "verify_run", capture_verify_run)
+    assert (
+        verify_run_command.main(
+            _formal_verify_argv(
+                paths,
+                run_dir,
+                require_final=explicit_require_final,
+            )
+        )
+        is None
+    )
+    assert tuple(require_final_values) == expected
+
+
 def test_verify_cli_requires_external_anchors_for_formal_run(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

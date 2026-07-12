@@ -6,7 +6,11 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from ops.evidence.core import sha256_file, verify_run
-from ops.evidence.formal import FormalRunProtocol, validate_formal_provenance
+from ops.evidence.formal import (
+    FormalRunProtocol,
+    requires_final_acceptance,
+    validate_formal_provenance,
+)
 
 _FORMAL_ANCHOR_ERROR = (
     "formal run verification requires --formal-protocol, "
@@ -47,7 +51,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     errors = verify_run(
         args.run_dir,
         require_clean=args.require_clean,
-        require_final=args.require_final or formal,
+        require_final=args.require_final
+        or (protocol is not None and requires_final_acceptance(protocol)),
         expected_policy=protocol.acceptance_policy if protocol is not None else None,
     )
     if formal:

@@ -15,6 +15,13 @@ from domain.speed.evidence import (
     SpeedGroundTruthEvent,
 )
 from infrastructure.benchmarks.utfpr import UTFPRSpeedAdapter, build_utfpr_associations
+from infrastructure.benchmarks.utfpr_metric_candidate import (
+    METRIC_CANDIDATE_CALIBRATION_SOURCE,
+    METRIC_CANDIDATE_LANE_SPEED_CORRECTIONS,
+    METRIC_CANDIDATE_OFFICIAL_SPEED_REFERENCE,
+    METRIC_CANDIDATE_SCHEMA_VERSION,
+    METRIC_CANDIDATE_SPEED_CORRECTION_APPLICATION,
+)
 
 from ops.evidence.core import (
     association_artifact_hash,
@@ -52,7 +59,7 @@ _AUDIT_FIELDS = (
     "temporal_overlap_frames",
     "exclusion_reason",
 )
-_CANDIDATE_SOURCE = "utfpr_official_ipm_60px_per_m_candidate"
+_CANDIDATE_SOURCE = METRIC_CANDIDATE_CALIBRATION_SOURCE
 _WINDOW_EXCLUSION_REASON = "truth_window_outside_decoded_range"
 
 
@@ -268,6 +275,12 @@ def _validate_candidate_cache_manifest(
         "metric_speed_admitted": False,
         "calibration_source": _CANDIDATE_SOURCE,
         "calibration_mode": _CANDIDATE_SOURCE,
+        "candidate_schema_version": METRIC_CANDIDATE_SCHEMA_VERSION,
+        "lane_speed_corrections": {
+            str(key): value for key, value in METRIC_CANDIDATE_LANE_SPEED_CORRECTIONS.items()
+        },
+        "speed_correction_application": METRIC_CANDIDATE_SPEED_CORRECTION_APPLICATION,
+        "official_speed_reference": dict(METRIC_CANDIDATE_OFFICIAL_SPEED_REFERENCE),
         "metric_units": "meters_candidate_untrusted",
         "full_video_coverage": True,
         "utfpr_config_sha256": config_hash,

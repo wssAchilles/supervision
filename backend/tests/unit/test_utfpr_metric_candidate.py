@@ -8,7 +8,7 @@ import pytest
 from infrastructure.benchmarks.utfpr_geometry import UTFPRLaneGeometry
 
 
-def test_versioned_metric_candidate_parameters_keep_lane_corrections_outside_parser() -> None:
+def test_versioned_metric_candidate_parameters_use_official_lane_speed_multiplier() -> None:
     from infrastructure.benchmarks.utfpr_metric_candidate import (
         load_utfpr_metric_candidate_parameters,
     )
@@ -18,12 +18,15 @@ def test_versioned_metric_candidate_parameters_keep_lane_corrections_outside_par
         repo_root / "data/tests/utfpr_set03_metric_candidate.yaml"
     )
 
-    assert dict(parameters.lane_longitudinal_corrections) == {
+    assert dict(parameters.lane_speed_corrections) == {
         1: 0.972,
         2: 0.933,
         3: 0.901,
     }
-    assert parameters.calibration_source == "utfpr_official_ipm_60px_per_m_candidate"
+    assert (
+        parameters.calibration_source
+        == "utfpr_official_ipm_60px_per_m_lane_speed_candidate_v2"
+    )
     assert parameters.calibration_trusted is False
     assert parameters.metric_speed_admitted is False
     assert parameters.calibration_quality == 0.0
@@ -58,8 +61,8 @@ def test_metric_candidate_projects_unique_lane_points_and_counts_rejections(
     assert result.outside_lane_count == 1
     assert result.ambiguous_lane_count == 1
     assert [row["tracker_id"] for row in result.observations] == [1, 2]
-    assert result.observations[0]["world_point"] == pytest.approx([5.0, 1.944])
-    assert result.observations[1]["world_point"] == pytest.approx([15.0, 3.732])
+    assert result.observations[0]["world_point"] == pytest.approx([4.86, 1.944])
+    assert result.observations[1]["world_point"] == pytest.approx([13.995, 3.732])
     assert all(row["calibration_quality"] == 0.0 for row in result.observations)
     assert all(set(row) == set(observations[0]) for row in result.observations)
     assert observations[0]["world_point"] == [999.0, 999.0]
@@ -131,7 +134,7 @@ def test_metric_candidate_config_rejects_frozen_lane_correction_drift(
         encoding="utf-8",
     )
 
-    with pytest.raises(ValueError, match="frozen schema v1 values"):
+    with pytest.raises(ValueError, match="frozen schema v2 values"):
         load_utfpr_metric_candidate_parameters(config_path)
 
 
@@ -149,17 +152,16 @@ def test_metric_candidate_parameters_cannot_be_promoted_in_memory(tmp_path: Path
 def _write_candidate_config(tmp_path: Path) -> Path:
     path = tmp_path / "utfpr_set03_metric_candidate.yaml"
     path.write_text(
-        """schema_version: 1
+        """schema_version: 2
 dataset_id: utfpr
 set_id: Set03
 pixels_per_meter: 60
 expected_decoded_frames: 24301
-longitudinal_axis: y
-lane_longitudinal_corrections:
+lane_speed_corrections:
   1: 0.972
   2: 0.933
   3: 0.901
-calibration_source: utfpr_official_ipm_60px_per_m_candidate
+calibration_source: utfpr_official_ipm_60px_per_m_lane_speed_candidate_v2
 calibration_trusted: false
 metric_speed_admitted: false
 calibration_quality: 0.0

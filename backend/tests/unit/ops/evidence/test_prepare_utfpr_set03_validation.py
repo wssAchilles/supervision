@@ -385,6 +385,53 @@ def test_prepare_set03_validation_bundle_rejects_truncated_candidate_cache(
         )
 
 
+@pytest.mark.parametrize(
+    ("field_name", "value"),
+    [
+        ("candidate_schema_version", 1),
+        ("lane_speed_corrections", {"1": 0.972, "2": 0.934, "3": 0.901}),
+        ("speed_correction_application", "longitudinal_y_only"),
+        (
+            "official_speed_reference",
+            {
+                "repository": "https://github.com/dluvizon/vehicle-dsm",
+                "commit": "0" * 40,
+                "path": "gst-plugin/src/speed/speed.cpp",
+                "function": "metric_calc_velocity_ipm",
+                "source_lines": "14-20,136-150",
+            },
+        ),
+    ],
+)
+def test_prepare_set03_validation_bundle_rejects_v2_semantic_drift(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    field_name: str,
+    value: object,
+) -> None:
+    from ops.evidence import prepare_utfpr_set03_validation as command
+
+    fixture = _write_fixture(tmp_path)
+    _rewrite_cache_manifest(fixture.cache_dir, {field_name: value})
+    monkeypatch.setattr(
+        command,
+        "load_utfpr_pilot_config",
+        lambda path, *, set_id: SimpleNamespace(
+            source_hash=sha256_file(path),
+            min_anchor_coverage=0.90,
+            ambiguity_coverage_margin=0.05,
+        ),
+    )
+
+    with pytest.raises(ValueError, match=field_name):
+        command.prepare_set03_validation_bundle(
+            fixture.config_path,
+            cache_dir=fixture.cache_dir,
+            truth_path=fixture.truth_path,
+            output_dir=fixture.output_dir,
+        )
+
+
 def test_prepare_set03_validation_bundle_rejects_nonfrozen_ambiguity_margin(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -503,8 +550,18 @@ def _write_fixture(tmp_path: Path, *, uncovered_tracker_id: int = 2) -> _Fixture
             "pilot_only": False,
             "calibration_trusted": False,
             "metric_speed_admitted": False,
-            "calibration_source": "utfpr_official_ipm_60px_per_m_candidate",
-            "calibration_mode": "utfpr_official_ipm_60px_per_m_candidate",
+            "calibration_source": "utfpr_official_ipm_60px_per_m_lane_speed_candidate_v2",
+            "calibration_mode": "utfpr_official_ipm_60px_per_m_lane_speed_candidate_v2",
+            "candidate_schema_version": 2,
+            "lane_speed_corrections": {"1": 0.972, "2": 0.933, "3": 0.901},
+            "speed_correction_application": "isotropic_world_scale",
+            "official_speed_reference": {
+                "repository": "https://github.com/dluvizon/vehicle-dsm",
+                "commit": "7f1ac866d06c6b51dc55c16546d25f0e00c7b037",
+                "path": "gst-plugin/src/speed/speed.cpp",
+                "function": "metric_calc_velocity_ipm",
+                "source_lines": "14-20,136-150",
+            },
             "metric_units": "meters_candidate_untrusted",
             "frame_range": [1, 24301],
             "decoded_frame_count": 24301,

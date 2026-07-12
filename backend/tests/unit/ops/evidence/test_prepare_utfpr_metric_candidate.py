@@ -188,18 +188,32 @@ def test_prepare_set03_metric_candidate_cache_writes_untrusted_metric_observatio
     manifest = load_observation_cache_manifest(output_dir)
     assert actual_hash == cache_hash
     assert len(observations) == 1
-    assert observations[0]["world_point"] == [5.0, 1.944]
+    assert observations[0]["world_point"] == pytest.approx([4.86, 1.944])
     assert observations[0]["calibration_quality"] == 0.0
     assert manifest["dataset_id"] == "utfpr"
     assert manifest["set_id"] == "Set03"
     assert manifest["split"] == "validation"
     assert manifest["camera_id"] == "utfpr_set03"
-    assert manifest["calibration_source"] == "utfpr_official_ipm_60px_per_m_candidate"
-    assert manifest["calibration_mode"] == "utfpr_official_ipm_60px_per_m_candidate"
+    assert (
+        manifest["calibration_source"]
+        == "utfpr_official_ipm_60px_per_m_lane_speed_candidate_v2"
+    )
+    assert manifest["calibration_mode"] == manifest["calibration_source"]
     assert manifest["pilot_only"] is False
     assert manifest["calibration_trusted"] is False
     assert manifest["metric_speed_admitted"] is False
     assert manifest["metric_units"] == "meters_candidate_untrusted"
+    assert manifest["candidate_only"] is True
+    assert manifest["candidate_schema_version"] == 2
+    assert manifest["lane_speed_corrections"] == {"1": 0.972, "2": 0.933, "3": 0.901}
+    assert manifest["speed_correction_application"] == "isotropic_world_scale"
+    assert manifest["official_speed_reference"] == {
+        "repository": "https://github.com/dluvizon/vehicle-dsm",
+        "commit": "7f1ac866d06c6b51dc55c16546d25f0e00c7b037",
+        "path": "gst-plugin/src/speed/speed.cpp",
+        "function": "metric_calc_velocity_ipm",
+        "source_lines": "14-20,136-150",
+    }
     assert manifest["projection_counts"] == {
         "ambiguous_lane": 0,
         "outside_lane": 1,
@@ -531,17 +545,16 @@ def _geometry_asset(
 def _write_candidate_config(tmp_path: Path) -> Path:
     path = tmp_path / "utfpr_set03_metric_candidate.yaml"
     path.write_text(
-        """schema_version: 1
+        """schema_version: 2
 dataset_id: utfpr
 set_id: Set03
 pixels_per_meter: 60
 expected_decoded_frames: 24301
-longitudinal_axis: y
-lane_longitudinal_corrections:
+lane_speed_corrections:
   1: 0.972
   2: 0.933
   3: 0.901
-calibration_source: utfpr_official_ipm_60px_per_m_candidate
+calibration_source: utfpr_official_ipm_60px_per_m_lane_speed_candidate_v2
 calibration_trusted: false
 metric_speed_admitted: false
 calibration_quality: 0.0

@@ -13,6 +13,9 @@ from domain.speed.evidence import SpeedGroundTruthEvent
 from infrastructure.benchmarks.utfpr import UTFPRSpeedAdapter
 from infrastructure.benchmarks.utfpr_geometry import load_utfpr_geometry
 from infrastructure.benchmarks.utfpr_metric_candidate import (
+    METRIC_CANDIDATE_OFFICIAL_SPEED_REFERENCE,
+    METRIC_CANDIDATE_SCHEMA_VERSION,
+    METRIC_CANDIDATE_SPEED_CORRECTION_APPLICATION,
     load_utfpr_metric_candidate_parameters,
     project_metric_candidate_observations,
 )
@@ -321,7 +324,10 @@ def _prepare_set03_metric_candidate_cache(
         "metric_speed_admitted": parameters.metric_speed_admitted,
         "metric_units": "meters_candidate_untrusted",
         "candidate_only": True,
-        "lane_longitudinal_corrections": dict(parameters.lane_longitudinal_corrections),
+        "candidate_schema_version": METRIC_CANDIDATE_SCHEMA_VERSION,
+        "lane_speed_corrections": dict(parameters.lane_speed_corrections),
+        "speed_correction_application": METRIC_CANDIDATE_SPEED_CORRECTION_APPLICATION,
+        "official_speed_reference": dict(METRIC_CANDIDATE_OFFICIAL_SPEED_REFERENCE),
         "projection_counts": {
             "ambiguous_lane": projection.ambiguous_lane_count,
             "outside_lane": projection.outside_lane_count,

@@ -99,3 +99,33 @@ def test_inspect_video_frame_dimensions_uses_the_decoded_frame(
         1920,
         1080,
     )
+
+
+def test_build_utfpr_pilot_processor_disables_metric_speed_and_uses_locked_fps(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        prepare_utfpr,
+        "inspect_video_frame_dimensions",
+        lambda _: (1920, 1080),
+    )
+
+    processor = prepare_utfpr.build_utfpr_pilot_processor(
+        Path("set01.h264"),
+        model_path=Path("yolo11n.pt"),
+        device="mps",
+        fps_override=30.15,
+        confidence_threshold=0.25,
+    )
+
+    assert processor.fps == 30.15
+    assert processor.metric_speed_admitted is False
+    assert processor.trajectory_reconstruction_enabled is False
+    assert processor.zone.name == "tracking_only_boundary_not_measurement"
+    assert processor.detector.model_path == "yolo11n.pt"
+    assert processor.adapter.diagnostics_dict()["tracker_config"] == {
+        "track_activation_threshold": 0.25,
+        "lost_track_buffer": 30,
+        "minimum_matching_threshold": 0.8,
+        "frame_rate": 30.15,
+    }

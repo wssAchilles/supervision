@@ -7,7 +7,12 @@ from typing import Protocol
 
 from domain.calibration.models import CalibrationPoint, HomographyResult
 from domain.calibration.service import CalibrationService
-from infrastructure.cv.video_processor import VideoFrame
+from domain.detection.service import DetectionService
+from domain.zones.models import ZoneConfig
+from infrastructure.cv.supervision_adapter import SupervisionRuntimeAdapter
+from infrastructure.cv.video_processor import SupervisionVideoProcessor, VideoFrame
+
+_UTFPR_VEHICLE_CLASS_IDS = {2, 3, 5, 7}
 
 
 class EvidenceObservationProcessor(Protocol):
@@ -62,6 +67,41 @@ def build_utfpr_pixel_proxy(
         "pilot_only": True,
         "metric_units": "pixel_proxy_not_meters",
     }
+
+
+def build_utfpr_pilot_processor(
+    video_path: Path,
+    *,
+    model_path: Path,
+    device: str,
+    fps_override: float,
+    confidence_threshold: float,
+) -> SupervisionVideoProcessor:
+    frame_width, frame_height = inspect_video_frame_dimensions(video_path)
+    calibration, calibration_context = build_utfpr_pixel_proxy(
+        frame_width,
+        frame_height,
+    )
+    return SupervisionVideoProcessor(
+        detector=DetectionService(
+            model_path=str(model_path),
+            device=device,
+            confidence_threshold=confidence_threshold,
+            allowed_class_ids=_UTFPR_VEHICLE_CLASS_IDS,
+        ),
+        adapter=SupervisionRuntimeAdapter(frame_rate=fps_override),
+        calibration=calibration,
+        zone=ZoneConfig(
+            name="tracking_only_boundary_not_measurement",
+            line_start=[0.0, 0.0],
+            line_end=[float(frame_width), 0.0],
+        ),
+        fps=fps_override,
+        frame_width=frame_width,
+        frame_height=frame_height,
+        calibration_context=calibration_context,
+        trajectory_reconstruction_enabled=False,
+    )
 
 
 def collect_evidence_observations(

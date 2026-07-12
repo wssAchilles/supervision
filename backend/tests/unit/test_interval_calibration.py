@@ -102,20 +102,88 @@ def test_interval_calibration_sample_rejects_invalid_values(
         ("other", "Set03:000000-000060", (1.0,), "unknown calibration profile"),
         ("full", 1, (1.0,), "block_id must use Set03"),
         ("full", "Set03:000001-000061", (1.0,), "aligned 60 second block"),
+        ("full", "Set03:000000-000060", [1.0], "must be a tuple"),
         ("full", "Set03:000000-000060", (), "at least one residual"),
         ("full", "Set03:000000-000060", (math.nan,), "finite number"),
     ],
 )
 def test_interval_calibration_block_rejects_invalid_values(
     profile: str,
-    block_id: str,
-    residuals: tuple[float, ...],
+    block_id: object,
+    residuals: object,
     message: str,
 ) -> None:
     from domain.speed.interval_calibration import IntervalCalibrationBlock
 
     with pytest.raises(ValueError, match=message):
-        IntervalCalibrationBlock(profile, block_id, residuals)
+        IntervalCalibrationBlock(profile, block_id, residuals)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("field_name", "value", "message"),
+    [
+        ("profile", "other", "unknown calibration profile"),
+        ("calibration", {}, "calibration must be IntervalCalibration"),
+        ("p50_radius_ci95", [0.25, 0.75], "p50_radius_ci95 must be a tuple"),
+        ("p50_radius_ci95", (0.25,), "p50_radius_ci95 must contain two"),
+        ("p50_radius_ci95", (math.nan, 0.75), r"p50_radius_ci95\[0\] must be a finite"),
+        ("p50_radius_ci95", (-0.25, 0.75), r"p50_radius_ci95\[0\] must be non-negative"),
+        ("p50_radius_ci95", (0.75, 0.25), "p50_radius_ci95 must be ordered"),
+        ("p90_radius_ci95", [1.0, 2.0], "p90_radius_ci95 must be a tuple"),
+        ("p90_radius_ci95", (1.0, math.inf), r"p90_radius_ci95\[1\] must be a finite"),
+        ("validation_block_ids", [], "validation_block_ids must be a tuple"),
+        (
+            "validation_block_ids",
+            ("Set03:000000-000060",),
+            "validation_block_ids must contain at least two",
+        ),
+        (
+            "validation_block_ids",
+            ("Set03:000060-000120", "Set03:000000-000060"),
+            "validation_block_ids must be sorted",
+        ),
+        (
+            "validation_block_ids",
+            ("Set03:000000-000060", "Set03:000000-000060"),
+            "validation_block_ids must be unique",
+        ),
+        (
+            "validation_block_ids",
+            ("Set03:000000-000060", "Set03:000061-000121"),
+            "aligned 60 second block",
+        ),
+        ("sample_count", True, "sample_count must be a positive integer"),
+        ("sample_count", 0, "sample_count must be a positive integer"),
+        ("cluster_bootstrap_iterations", True, "iterations must be 10000"),
+        ("cluster_bootstrap_iterations", 9_999, "iterations must be 10000"),
+        ("cluster_bootstrap_seed", False, "seed must be 0"),
+        ("cluster_bootstrap_seed", 1, "seed must be 0"),
+    ],
+)
+def test_interval_calibration_fit_rejects_invalid_values(
+    field_name: str,
+    value: object,
+    message: str,
+) -> None:
+    from domain.speed.interval_calibration import IntervalCalibration, IntervalCalibrationFit
+
+    values: dict[str, object] = {
+        "profile": "full",
+        "calibration": IntervalCalibration(0.5, 1.5),
+        "p50_radius_ci95": (0.25, 0.75),
+        "p90_radius_ci95": (1.0, 2.0),
+        "validation_block_ids": (
+            "Set03:000000-000060",
+            "Set03:000060-000120",
+        ),
+        "sample_count": 2,
+        "cluster_bootstrap_iterations": 10_000,
+        "cluster_bootstrap_seed": 0,
+    }
+    values[field_name] = value
+
+    with pytest.raises(ValueError, match=message):
+        IntervalCalibrationFit(**values)  # type: ignore[arg-type]
 
 
 def test_fit_interval_calibrations_uses_linear_quantiles_and_traces_blocks() -> None:
@@ -255,10 +323,12 @@ def test_fit_interval_calibrations_rejects_bootstrap_contract_drift(
 )
 def test_fit_interval_calibrations_rejects_invalid_block_cohorts(case: str) -> None:
     from domain.speed.interval_calibration import (
+        IntervalCalibrationBlock,
         build_set03_calibration_blocks,
         fit_interval_calibrations_by_profile,
     )
 
+    blocks: tuple[IntervalCalibrationBlock, ...]
     if case == "empty":
         blocks = ()
         message = "at least one calibration block"

@@ -57,18 +57,10 @@ class IntervalCalibrationBlock:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "profile", _validated_profile(self.profile))
-        if not isinstance(self.block_id, str):
-            raise ValueError("block_id must use Set03:start-end with ASCII digits")
-        match = re.fullmatch(r"Set03:([0-9]{6})-([0-9]{6})", self.block_id)
-        if match is None:
-            raise ValueError("block_id must use Set03:start-end with ASCII digits")
-        start_s, end_s = (int(value) for value in match.groups())
-        if start_s % 60 != 0 or end_s - start_s != 60:
-            raise ValueError("block_id must be an aligned 60 second block")
-        if (
-            not isinstance(self.normalized_absolute_residuals, tuple)
-            or not self.normalized_absolute_residuals
-        ):
+        object.__setattr__(self, "block_id", _validated_block_id(self.block_id))
+        if not isinstance(self.normalized_absolute_residuals, tuple):
+            raise ValueError("normalized_absolute_residuals must be a tuple")
+        if not self.normalized_absolute_residuals:
             raise ValueError("calibration block must contain at least one residual")
         object.__setattr__(
             self,
@@ -127,6 +119,38 @@ class IntervalCalibrationFit:
     sample_count: int
     cluster_bootstrap_iterations: int
     cluster_bootstrap_seed: int
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "profile", _validated_profile(self.profile))
+        if not isinstance(self.calibration, IntervalCalibration):
+            raise ValueError("calibration must be IntervalCalibration")
+        object.__setattr__(
+            self,
+            "p50_radius_ci95",
+            _validated_ci95(self.p50_radius_ci95, "p50_radius_ci95"),
+        )
+        object.__setattr__(
+            self,
+            "p90_radius_ci95",
+            _validated_ci95(self.p90_radius_ci95, "p90_radius_ci95"),
+        )
+        object.__setattr__(
+            self,
+            "validation_block_ids",
+            _validated_block_ids(self.validation_block_ids),
+        )
+        if type(self.sample_count) is not int or self.sample_count <= 0:
+            raise ValueError("sample_count must be a positive integer")
+        if (
+            type(self.cluster_bootstrap_iterations) is not int
+            or self.cluster_bootstrap_iterations != _BOOTSTRAP_ITERATIONS
+        ):
+            raise ValueError("cluster bootstrap iterations must be 10000")
+        if (
+            type(self.cluster_bootstrap_seed) is not int
+            or self.cluster_bootstrap_seed != _BOOTSTRAP_SEED
+        ):
+            raise ValueError("cluster bootstrap seed must be 0")
 
 
 def fit_interval_calibrations_by_profile(
@@ -247,6 +271,43 @@ def _validated_profile(value: object) -> str:
     if not isinstance(value, str) or value not in _PROFILE_NAMES:
         raise ValueError(f"unknown calibration profile: {value}")
     return value
+
+
+def _validated_block_id(value: object) -> str:
+    if not isinstance(value, str):
+        raise ValueError("block_id must use Set03:start-end with ASCII digits")
+    match = re.fullmatch(r"Set03:([0-9]{6})-([0-9]{6})", value)
+    if match is None:
+        raise ValueError("block_id must use Set03:start-end with ASCII digits")
+    start_s, end_s = (int(part) for part in match.groups())
+    if start_s % 60 != 0 or end_s - start_s != 60:
+        raise ValueError("block_id must be an aligned 60 second block")
+    return value
+
+
+def _validated_block_ids(value: object) -> tuple[str, ...]:
+    if not isinstance(value, tuple):
+        raise ValueError("validation_block_ids must be a tuple")
+    if len(value) < 2:
+        raise ValueError("validation_block_ids must contain at least two block IDs")
+    block_ids = tuple(_validated_block_id(block_id) for block_id in value)
+    if len(set(block_ids)) != len(block_ids):
+        raise ValueError("validation_block_ids must be unique")
+    if block_ids != tuple(sorted(block_ids)):
+        raise ValueError("validation_block_ids must be sorted")
+    return block_ids
+
+
+def _validated_ci95(value: object, field_name: str) -> tuple[float, float]:
+    if not isinstance(value, tuple):
+        raise ValueError(f"{field_name} must be a tuple")
+    if len(value) != 2:
+        raise ValueError(f"{field_name} must contain two values")
+    lower = _validated_radius(value[0], f"{field_name}[0]")
+    upper = _validated_radius(value[1], f"{field_name}[1]")
+    if lower > upper:
+        raise ValueError(f"{field_name} must be ordered")
+    return (lower, upper)
 
 
 def _validated_radius(value: object, field_name: str) -> float:

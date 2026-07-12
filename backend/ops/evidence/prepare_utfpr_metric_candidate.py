@@ -1,0 +1,234 @@
+from __future__ import annotations
+
+import argparse
+import hashlib
+import shutil
+import tempfile
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any, cast
+
+from infrastructure.benchmarks.utfpr_geometry import load_utfpr_geometry
+from infrastructure.benchmarks.utfpr_metric_candidate import (
+    load_utfpr_metric_candidate_parameters,
+    project_metric_candidate_observations,
+)
+from infrastructure.cv.video_processor import OpenCVVideoFrameSource
+
+from ops.evidence.core import canonical_hash, sha256_file, write_observation_cache
+from ops.evidence.prepare_utfpr import (
+    build_utfpr_pilot_processor,
+    collect_evidence_observations,
+    load_utfpr_dataset_sets,
+    load_utfpr_pilot_config,
+)
+from ops.evidence.publish import rename_directory_noreplace
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Build UTFPR Set03 metric candidate cache")
+    parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument("--parameters", type=Path, required=True)
+    parser.add_argument("--data-root", type=Path, required=True)
+    parser.add_argument("--model", type=Path, required=True)
+    parser.add_argument("--lanes", type=Path, required=True)
+    parser.add_argument("--matrix", type=Path, required=True)
+    parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--max-frames", type=int)
+    args = parser.parse_args(argv)
+    cache_hash = prepare_set03_metric_candidate_cache(
+        args.config,
+        parameters_path=args.parameters,
+        data_root=args.data_root,
+        model_path=args.model,
+        lanes_path=args.lanes,
+        matrix_path=args.matrix,
+        output_dir=args.output_dir,
+        max_frames=args.max_frames,
+    )
+    print(cache_hash)
+    return 0
+
+
+def prepare_set03_metric_candidate_cache(
+    config_path: Path,
+    *,
+    parameters_path: Path,
+    data_root: Path,
+    model_path: Path,
+    lanes_path: Path,
+    matrix_path: Path,
+    output_dir: Path,
+    max_frames: int | None = None,
+) -> str:
+    if max_frames is not None and max_frames <= 0:
+        raise ValueError("max_frames must be positive")
+    if output_dir.exists() or output_dir.is_symlink():
+        raise ValueError(f"output already exists: {output_dir}")
+    config_hash = _regular_file_hash(config_path, "UTFPR config")
+    runtime = load_utfpr_pilot_config(config_path, set_id="Set01")
+    if runtime.source_hash != config_hash:
+        raise ValueError("UTFPR config changed while loading")
+    set03 = _set03_config(load_utfpr_dataset_sets(config_path))
+    if model_path.name != runtime.model_name:
+        raise ValueError(f"model file name must be {runtime.model_name}")
+    video_path = data_root / set03.video_asset.local_path
+    truth_path = data_root / set03.truth_asset.local_path
+    video_hash = _verify_asset(video_path, set03.video_asset, "Set03 video")
+    truth_hash = _verify_asset(truth_path, set03.truth_asset, "Set03 truth")
+    model_hash = _regular_file_hash(model_path, "model")
+    lanes_hash = _regular_file_hash(lanes_path, "lanes")
+    matrix_hash = _regular_file_hash(matrix_path, "matrix")
+    parameters_hash = _regular_file_hash(parameters_path, "candidate parameters")
+    parameters = load_utfpr_metric_candidate_parameters(parameters_path)
+    if parameters.source_sha256 != parameters_hash:
+        raise ValueError("candidate parameters changed while loading")
+    geometry = load_utfpr_geometry(lanes_path, matrix_path)
+    processor = build_utfpr_pilot_processor(
+        video_path,
+        model_path=model_path,
+        device=runtime.device,
+        fps_override=runtime.fps_override,
+        confidence_threshold=runtime.confidence_threshold,
+    )
+    frame_source = OpenCVVideoFrameSource(
+        str(video_path),
+        max_frames=max_frames,
+        fps_override=runtime.fps_override,
+    )
+    source_observations = collect_evidence_observations(
+        processor,
+        frame_source.frames(),
+        chunk_size=runtime.chunk_size,
+    )
+    if not source_observations:
+        raise ValueError("UTFPR Set03 video produced no observations")
+    projection = project_metric_candidate_observations(
+        source_observations,
+        geometry,
+        parameters,
+    )
+    if not projection.observations:
+        raise ValueError("UTFPR Set03 candidate projection produced no lane observations")
+    if _verify_asset(video_path, set03.video_asset, "Set03 video") != video_hash:
+        raise ValueError("UTFPR Set03 video changed during preparation")
+    if _verify_asset(truth_path, set03.truth_asset, "Set03 truth") != truth_hash:
+        raise ValueError("UTFPR Set03 truth changed during preparation")
+    for path, expected, label in (
+        (model_path, model_hash, "model"),
+        (config_path, config_hash, "UTFPR config"),
+        (lanes_path, lanes_hash, "lanes"),
+        (matrix_path, matrix_hash, "matrix"),
+        (parameters_path, parameters_hash, "candidate parameters"),
+    ):
+        if _regular_file_hash(path, label) != expected:
+            raise ValueError(f"{label} changed during preparation")
+
+    frame_indices = [cast(int, row["frame_index"]) for row in source_observations]
+    metadata = {
+        "dataset_id": "utfpr",
+        "clip": video_path.name,
+        "set_id": set03.set_id,
+        "split": set03.split,
+        "camera_id": set03.camera_id,
+        "model_hash": model_hash,
+        "video_hash": video_hash,
+        "truth_hash": truth_hash,
+        "lanes_sha256": lanes_hash,
+        "matrix_sha256": matrix_hash,
+        "candidate_parameters_sha256": parameters_hash,
+        "utfpr_config_sha256": config_hash,
+        "calibration_config_hash": canonical_hash(
+            {
+                "utfpr_config_sha256": config_hash,
+                "candidate_parameters_sha256": parameters_hash,
+                "lanes_sha256": lanes_hash,
+                "matrix_sha256": matrix_hash,
+            }
+        ),
+        "detector_config": {
+            "model_name": runtime.model_name,
+            "device": runtime.device,
+            "confidence_threshold": runtime.confidence_threshold,
+            "allowed_class_ids": list(runtime.allowed_class_ids),
+        },
+        "tracker_config": {"type": "ByteTrack", "frame_rate": runtime.fps_override},
+        "frame_range": [min(frame_indices), max(frame_indices)],
+        "command": "python -m ops.evidence.prepare_utfpr_metric_candidate",
+        "calibration_source": parameters.calibration_source,
+        "calibration_mode": parameters.calibration_source,
+        "pilot_only": False,
+        "calibration_trusted": parameters.calibration_trusted,
+        "metric_speed_admitted": parameters.metric_speed_admitted,
+        "metric_units": "meters_candidate_untrusted",
+        "candidate_only": True,
+        "lane_longitudinal_corrections": dict(parameters.lane_longitudinal_corrections),
+        "projection_counts": {
+            "ambiguous_lane": projection.ambiguous_lane_count,
+            "outside_lane": projection.outside_lane_count,
+            "projected": projection.projected_count,
+            "total": projection.total_count,
+        },
+    }
+    return _publish_cache(output_dir, list(projection.observations), metadata)
+
+
+def _set03_config(configs: Sequence[Any]) -> Any:
+    selected = [config for config in configs if config.set_id == "Set03"]
+    if len(selected) != 1:
+        raise ValueError("UTFPR config must contain exactly one Set03 entry")
+    config = selected[0]
+    if config.split != "validation" or config.camera_id != "utfpr_set03":
+        raise ValueError("UTFPR Set03 must remain the utfpr_set03 validation camera")
+    return config
+
+
+def _verify_asset(path: Path, asset: Any, label: str) -> str:
+    if path.is_symlink() or not path.is_file():
+        raise ValueError(f"{label} must be a regular file: {path}")
+    if path.stat().st_size != asset.size_bytes:
+        raise ValueError(f"{label} size mismatch")
+    md5 = hashlib.md5(usedforsecurity=False)
+    sha256 = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            md5.update(chunk)
+            sha256.update(chunk)
+    if md5.hexdigest() != asset.drive_md5:
+        raise ValueError(f"{label} Drive MD5 mismatch")
+    digest = sha256.hexdigest()
+    if asset.sha256 is not None and digest != asset.sha256:
+        raise ValueError(f"{label} SHA256 mismatch")
+    return digest
+
+
+def _regular_file_hash(path: Path, label: str) -> str:
+    if path.is_symlink() or not path.is_file():
+        raise ValueError(f"{label} must be a regular file: {path}")
+    return sha256_file(path)
+
+
+def _publish_cache(
+    output_dir: Path,
+    observations: list[dict[str, object]],
+    metadata: dict[str, object],
+) -> str:
+    output_dir.parent.mkdir(parents=True, exist_ok=True)
+    temporary = Path(
+        tempfile.mkdtemp(
+            prefix=f".{output_dir.name}.",
+            suffix=".part",
+            dir=output_dir.parent,
+        )
+    )
+    try:
+        cache_hash = write_observation_cache(temporary, observations, metadata)
+        rename_directory_noreplace(temporary, output_dir)
+    except BaseException:
+        shutil.rmtree(temporary, ignore_errors=True)
+        raise
+    return cache_hash
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

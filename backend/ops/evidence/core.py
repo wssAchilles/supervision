@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 import csv
-import ctypes
-import errno
 import fcntl
 import hashlib
 import json
@@ -12,7 +10,6 @@ import platform
 import shutil
 import stat
 import subprocess
-import sys
 import tempfile
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
@@ -31,6 +28,8 @@ from domain.speed.evidence import (
     SpeedGroundTruthMatch,
     build_match_metrics,
 )
+
+from ops.evidence.publish import rename_directory_noreplace
 
 _OBSERVATION_FIELDS = {
     "frame_index",
@@ -68,11 +67,6 @@ _FORMAL_STATE_FIELDS = {
     "formal_verification_errors",
     "finalized_at",
 }
-_MACOS_RENAME_EXCL = 0x00000004
-_LINUX_RENAME_NOREPLACE = 0x00000001
-_LINUX_AT_FDCWD = -100
-
-
 def manifest_has_formal_state(manifest: Mapping[str, Any]) -> bool:
     return any(field_name in manifest for field_name in _FORMAL_STATE_FIELDS) or {
         "dataset_split",
@@ -897,6 +891,14 @@ def _read_verified_ablation_run(
                 shutil.copytree(run_dir, snapshot, symlinks=True)
         except OSError as exc:
             raise ValueError(f"cannot snapshot evidence run {run_dir}: {exc}") from exc
+        if snapshot.is_symlink():
+            raise ValueError(f"invalid evidence run {run_dir}: snapshot root is a symlink")
+        for path in snapshot.rglob("*"):
+            if path.is_symlink():
+                name = path.relative_to(snapshot).as_posix()
+                raise ValueError(
+                    f"invalid evidence run {run_dir}: snapshot contains symlink: {name}"
+                )
         errors = verify_run(snapshot)
         if errors:
             raise ValueError(f"invalid evidence run {run_dir}: {'; '.join(errors)}")
@@ -1048,7 +1050,7 @@ def aggregate_ablation_runs(run_dirs: Iterable[Path], output_dir: Path) -> None:
         finally:
             plt.close(figure)
         try:
-            _rename_directory_noreplace(temporary, output_dir)
+            rename_directory_noreplace(temporary, output_dir)
         except FileExistsError as exc:
             raise ValueError(f"output already exists: {output_dir}") from exc
     except BaseException:
@@ -1363,53 +1365,6 @@ def _temporary_sibling(path: Path) -> Path:
     )
     os.close(descriptor)
     return Path(temporary)
-
-
-def _rename_directory_noreplace(source: Path, destination: Path) -> None:
-    libc = ctypes.CDLL(None, use_errno=True)
-    if sys.platform == "darwin":
-        try:
-            rename = libc.renamex_np
-        except AttributeError as exc:
-            raise OSError(errno.ENOTSUP, "renamex_np is unavailable") from exc
-        rename.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
-        rename.restype = ctypes.c_int
-        result = rename(
-            os.fsencode(source),
-            os.fsencode(destination),
-            _MACOS_RENAME_EXCL,
-        )
-    elif sys.platform.startswith("linux"):
-        try:
-            rename = libc.renameat2
-        except AttributeError as exc:
-            raise OSError(errno.ENOTSUP, "renameat2 is unavailable") from exc
-        rename.argtypes = [
-            ctypes.c_int,
-            ctypes.c_char_p,
-            ctypes.c_int,
-            ctypes.c_char_p,
-            ctypes.c_uint,
-        ]
-        rename.restype = ctypes.c_int
-        result = rename(
-            _LINUX_AT_FDCWD,
-            os.fsencode(source),
-            _LINUX_AT_FDCWD,
-            os.fsencode(destination),
-            _LINUX_RENAME_NOREPLACE,
-        )
-    else:
-        raise OSError(
-            errno.ENOTSUP,
-            f"atomic no-replace rename is unavailable on {sys.platform}",
-        )
-    if result == 0:
-        return
-    error = ctypes.get_errno()
-    if error == errno.EEXIST:
-        raise FileExistsError(error, os.strerror(error), destination)
-    raise OSError(error, os.strerror(error), destination)
 
 
 def _publish_files(

@@ -28,7 +28,6 @@ from infrastructure.cv.video_processor import (
 )
 
 from ops.evidence.core import (
-    _rename_directory_noreplace,
     association_artifact_hash,
     load_observation_cache,
     load_observation_cache_manifest,
@@ -38,6 +37,7 @@ from ops.evidence.core import (
     write_truth_events_csv,
 )
 from ops.evidence.fetch_drive_asset import DriveAsset, load_manifest
+from ops.evidence.publish import rename_directory_noreplace
 from ops.evidence.replay import validate_interval_association_coverage
 
 _UTFPR_VEHICLE_CLASS_IDS = {2, 3, 5, 7}
@@ -613,7 +613,7 @@ def prepare_set01_evidence_bundle(
         )
         bundle_hash = sha256_file(manifest_path)
         try:
-            _rename_directory_noreplace(temporary, output_dir)
+            rename_directory_noreplace(temporary, output_dir)
         except FileExistsError as exc:
             raise ValueError(f"output already exists: {output_dir}") from exc
     except BaseException:

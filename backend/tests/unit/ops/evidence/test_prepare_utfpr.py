@@ -915,7 +915,7 @@ def test_bundle_publish_does_not_clobber_concurrent_empty_directory(
         lambda *args, **kwargs: [association],
     )
 
-    original_noreplace = prepare_utfpr._rename_directory_noreplace
+    original_noreplace = prepare_utfpr.rename_directory_noreplace
     original_rename = Path.rename
 
     def publish_after_concurrent_create(source: Path, destination: Path) -> None:
@@ -927,7 +927,7 @@ def test_bundle_publish_does_not_clobber_concurrent_empty_directory(
 
     monkeypatch.setattr(
         prepare_utfpr,
-        "_rename_directory_noreplace",
+        "rename_directory_noreplace",
         publish_after_concurrent_create,
     )
 

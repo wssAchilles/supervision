@@ -1594,6 +1594,22 @@ def test_ablation_export_reads_only_verified_snapshot(
     assert payload["runs"][0]["matched_count"] == 1
 
 
+@pytest.mark.parametrize("file_name", ["metrics.json", "ablation.json"])
+def test_ablation_export_rejects_nonformal_symlinked_input(
+    tmp_path: Path,
+    file_name: str,
+) -> None:
+    run_dirs = _write_ablation_run_set(tmp_path)
+    input_path = run_dirs[0] / file_name
+    external_target = tmp_path / f"{file_name}.target"
+    external_target.write_bytes(input_path.read_bytes())
+    input_path.unlink()
+    input_path.symlink_to(external_target)
+
+    with pytest.raises(ValueError, match="symlink"):
+        aggregate_ablation_runs(run_dirs, tmp_path / "aggregate")
+
+
 def test_ablation_export_rejects_invalid_run(tmp_path: Path) -> None:
     run_dirs = _write_ablation_run_set(tmp_path)
     (run_dirs[0] / "metrics.json").write_text("{}\n", encoding="utf-8")

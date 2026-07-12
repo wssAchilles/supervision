@@ -31,3 +31,23 @@ sets:
     video_asset: Set01_video01.h264
     truth_asset: Set01_video01.xml
     camera_id: utfpr_set01
+  Set02:
+    split: test
+    video_asset: Set02_video01.h264
+    truth_asset: Set02_video01.xml
+    camera_id: utfpr_set02
+  Set03:
+    split: validation
+    video_asset: Set03_video01.h264
+    truth_asset: Set03_video01.xml
+    camera_id: utfpr_set03
+  Set04:
+    split: test
+    video_asset: Set04_video01.h264
+    truth_asset: Set04_video01.xml
+    camera_id: utfpr_set04
+  Set05:
+    split: test
+    video_asset: Set05_video01.h264
+    truth_asset: Set05_video01.xml
+    camera_id: utfpr_set05

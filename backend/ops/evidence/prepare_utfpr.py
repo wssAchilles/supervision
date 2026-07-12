@@ -51,6 +51,13 @@ _UTFPR_SET01_VIDEO_ASSET = "Set01_video01.h264"
 _UTFPR_SET01_TRUTH_ASSET = "Set01_video01.xml"
 _UTFPR_SET01_VIDEO_PATH = "utfpr/Set01/Set01_video01.h264"
 _UTFPR_SET01_TRUTH_PATH = "utfpr/Set01/Set01_video01.xml"
+_UTFPR_DATASET_SPLITS = {
+    "Set01": "dev",
+    "Set02": "test",
+    "Set03": "validation",
+    "Set04": "test",
+    "Set05": "test",
+}
 _MACOS_RENAME_EXCL = 0x00000004
 _LINUX_RENAME_NOREPLACE = 0x00000001
 _LINUX_AT_FDCWD = -100
@@ -101,6 +108,15 @@ _UniqueKeyLoader.add_constructor(
 
 
 @dataclass(frozen=True)
+class UTFPRDatasetSetConfig:
+    set_id: str
+    split: str
+    camera_id: str
+    video_asset: DriveAsset
+    truth_asset: DriveAsset
+
+
+@dataclass(frozen=True)
 class UTFPRPilotConfig:
     set_id: str
     split: str
@@ -131,6 +147,65 @@ class EvidenceObservationProcessor(Protocol):
 
     def evidence_observations(self) -> list[dict[str, object]]:
         ...
+
+
+def load_utfpr_dataset_sets(config_path: Path) -> tuple[UTFPRDatasetSetConfig, ...]:
+    payload = _mapping(
+        yaml.load(config_path.read_bytes().decode("utf-8"), Loader=_UniqueKeyLoader),
+        "UTFPR config",
+    )
+    schema_version = payload.get("schema_version")
+    if (
+        isinstance(schema_version, bool)
+        or not isinstance(schema_version, int)
+        or schema_version != 1
+        or payload.get("dataset_id") != "utfpr"
+    ):
+        raise ValueError("UTFPR config requires schema_version 1 and dataset_id utfpr")
+    if payload.get("asset_manifest") != _UTFPR_ASSET_MANIFEST:
+        raise ValueError("UTFPR config requires adjacent thesis_datasets.yaml")
+    sets = _mapping(payload.get("sets"), "UTFPR sets config")
+    if set(sets) != set(_UTFPR_DATASET_SPLITS):
+        raise ValueError("UTFPR dataset sets must contain exactly Set01 through Set05")
+
+    asset_manifest = load_manifest(config_path.parent / _UTFPR_ASSET_MANIFEST)
+    configs: list[UTFPRDatasetSetConfig] = []
+    for set_id, expected_split in _UTFPR_DATASET_SPLITS.items():
+        selected = _mapping(sets[set_id], f"UTFPR set {set_id}")
+        video_asset_id = f"{set_id}_video01.h264"
+        truth_asset_id = f"{set_id}_video01.xml"
+        camera_id = f"utfpr_{set_id.lower()}"
+        if selected.get("split") != expected_split:
+            raise ValueError(f"UTFPR {set_id} split must be {expected_split}")
+        if selected.get("video_asset") != video_asset_id:
+            raise ValueError(f"UTFPR {set_id} video asset must be {video_asset_id}")
+        if selected.get("truth_asset") != truth_asset_id:
+            raise ValueError(f"UTFPR {set_id} truth asset must be {truth_asset_id}")
+        if selected.get("camera_id") != camera_id:
+            raise ValueError(f"UTFPR {set_id} camera ID must be {camera_id}")
+
+        video_asset = asset_manifest.asset("utfpr", video_asset_id)
+        truth_asset = asset_manifest.asset("utfpr", truth_asset_id)
+        if video_asset.split != expected_split or truth_asset.split != expected_split:
+            raise ValueError(f"UTFPR asset split differs from config for {set_id}")
+        if video_asset.role != "main_benchmark_video":
+            raise ValueError(f"UTFPR {set_id} video role must be main_benchmark_video")
+        if truth_asset.role != "official_radar_annotation":
+            raise ValueError(f"UTFPR {set_id} truth role must be official_radar_annotation")
+        if video_asset.local_path != f"utfpr/{set_id}/{video_asset_id}":
+            raise ValueError(f"UTFPR {set_id} video path differs from the canonical manifest")
+        if truth_asset.local_path != f"utfpr/{set_id}/{truth_asset_id}":
+            raise ValueError(f"UTFPR {set_id} truth path differs from the canonical manifest")
+        configs.append(
+            UTFPRDatasetSetConfig(
+                set_id=set_id,
+                split=expected_split,
+                camera_id=camera_id,
+                video_asset=video_asset,
+                truth_asset=truth_asset,
+            )
+        )
+    return tuple(configs)
 
 
 def load_utfpr_pilot_config(config_path: Path, *, set_id: str) -> UTFPRPilotConfig:

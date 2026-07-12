@@ -178,6 +178,51 @@ def test_build_utfpr_associations_marks_near_equal_anchor_candidates_ambiguous()
     assert association.exclusion_reason == "ambiguous_anchor_coverage"
 
 
+def test_build_utfpr_associations_marks_exact_coverage_margin_ambiguous() -> None:
+    truth = UTFPRSpeedAdapter().load_ground_truth(
+        FIXTURE,
+        set_id="Set01",
+        clip="set01.mp4",
+    )[1]
+    truth = replace(truth, anchor_bbox_xyxy=(0.0, 0.0, 20.0, 1.0))
+
+    association = build_utfpr_associations(
+        [truth],
+        [
+            _observation(71, 7, [-1.0, -1.0, 21.0, 2.0]),
+            _observation(71, 8, [-1.0, -1.0, 19.0, 2.0]),
+        ],
+        min_anchor_coverage=0.9,
+        ambiguity_coverage_margin=0.05,
+    )[0]
+
+    assert association.status is AssociationStatus.AMBIGUOUS
+    assert association.tracker_id is None
+    assert association.exclusion_reason == "ambiguous_anchor_coverage"
+
+
+def test_build_utfpr_associations_keeps_candidate_unique_just_outside_margin() -> None:
+    truth = UTFPRSpeedAdapter().load_ground_truth(
+        FIXTURE,
+        set_id="Set01",
+        clip="set01.mp4",
+    )[1]
+    truth = replace(truth, anchor_bbox_xyxy=(0.0, 0.0, 100_000.0, 1.0))
+
+    association = build_utfpr_associations(
+        [truth],
+        [
+            _observation(71, 7, [-1.0, -1.0, 100_001.0, 2.0]),
+            _observation(71, 8, [-1.0, -1.0, 94_999.0, 2.0]),
+        ],
+        min_anchor_coverage=0.9,
+        ambiguity_coverage_margin=0.05,
+    )[0]
+
+    assert association.status is AssociationStatus.ASSOCIATED
+    assert association.tracker_id == 7
+
+
 def test_build_utfpr_associations_rejects_anchor_without_window_overlap() -> None:
     truth = UTFPRSpeedAdapter().load_ground_truth(
         FIXTURE,

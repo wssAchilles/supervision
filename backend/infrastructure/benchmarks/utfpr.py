@@ -187,7 +187,7 @@ def build_utfpr_associations(
             continue
         if (
             len(ranked) > 1
-            and top_coverage - ranked[1][1] <= ambiguity_coverage_margin
+            and top_coverage <= ranked[1][1] + ambiguity_coverage_margin
         ):
             associations.append(
                 GroundTruthAssociation(

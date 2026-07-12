@@ -87,10 +87,16 @@ class OpenCVVideoFrameSource:
         video_path: str,
         max_frames: int | None = None,
         frame_stride: int = 1,
+        fps_override: float | None = None,
     ) -> None:
+        if fps_override is not None and (
+            not math.isfinite(fps_override) or fps_override <= 0.0
+        ):
+            raise ValueError("fps_override must be finite and positive")
         self.video_path = video_path
         self.max_frames = max_frames
         self.frame_stride = frame_stride
+        self.fps_override = fps_override
 
     def frames(self) -> Iterable[VideoFrame]:
         try:
@@ -101,7 +107,7 @@ class OpenCVVideoFrameSource:
         capture = cv2.VideoCapture(self.video_path)
         if not capture.isOpened():
             raise ValueError(f"could not open video: {self.video_path}")
-        fps = capture.get(cv2.CAP_PROP_FPS) or 24.0
+        fps = self.fps_override or capture.get(cv2.CAP_PROP_FPS) or 24.0
         raw_frame_index = 0
         emitted_count = 0
         try:

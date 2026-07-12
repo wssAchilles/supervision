@@ -77,6 +77,28 @@ Set01 当前标定模式是 `utfpr_pixel_proxy`。bundle 必须保持 `pilot_onl
 开发与人工审计，不得进入正式速度 MAE/RMSE 或论文主结果。正式 benchmark 还会强制
 cache 的 `model_hash`、`detector_config.model_name` 与 run 的模型哈希和文件名一致。
 
+### UTFPR Set03 官方几何资产
+
+Set03 的 `lanes.xml` 与 `matrix.txt` 来自官方 subset03 文件夹，manifest 将它们与私有
+Drive mirror 分开纳管。分别执行：
+
+```bash
+PYTHONPATH=backend uv run python -m ops.evidence.fetch_drive_asset \
+  --config data/tests/thesis_datasets.yaml \
+  --dataset utfpr_official_set03_geometry \
+  --asset Set03_lanes.xml \
+  --output-root data/cache/evidence/raw
+
+PYTHONPATH=backend uv run python -m ops.evidence.fetch_drive_asset \
+  --config data/tests/thesis_datasets.yaml \
+  --dataset utfpr_official_set03_geometry \
+  --asset Set03_matrix.txt \
+  --output-root data/cache/evidence/raw
+```
+
+边界：IPM 坐标单位是 `px`；`60 px/m` 目前只作为 candidate，不是 trusted calibration。
+这些资产仅限研究使用，再分发许可未确认，因此 not redistributable；不得提交原始文件。
+
 ### 历史 BrnoCompSpeed 适配器
 
 公开数据不纳入 Git。版本化配置 `data/tests/brnocompspeed_evidence.yaml` 固定 session1/2/3 为 dev/validation/test，每个地点包含 left/center/right 三个视角和官方 SHA1。准备阶段会额外生成 SHA256，原始长视频与缓存目录均受 `.gitignore` 保护。

@@ -85,6 +85,29 @@ datasets:
         drive_md5: 76ca3c429f0a1f06c13d0bddac048969
         role: official_loop_annotation
         split: test
+  utfpr_official_set03_geometry:
+    root_folder_id: 1yD27izsgi6QVZqewc87r-bJYyYU8NXFD
+    source_url: https://drive.google.com/drive/folders/1yD27izsgi6QVZqewc87r-bJYyYU8NXFD
+    license_status: research_use_only_redistribution_unconfirmed
+    assets:
+      Set03_lanes.xml:
+        file_id: 1aIl-f5YBM2Oi_hZYhbyDzO4L2U4kO7g-
+        remote_name: lanes.xml
+        local_path: utfpr/Set03/lanes.xml
+        size_bytes: 1128
+        drive_md5: 248c988ef4e6e9f0d594b0c8979c3b69
+        sha256: e7e6703458a154ce4f0d6aa89f9ea981e64ee881432aa71b5a5bdf3048046e0b
+        role: official_lane_geometry
+        split: validation
+      Set03_matrix.txt:
+        file_id: 1cxLefI6XgzDxEP3vYy7dq4OBPsNSRJ22
+        remote_name: matrix.txt
+        local_path: utfpr/Set03/matrix.txt
+        size_bytes: 312
+        drive_md5: 0fcc7d4d4dbda02a17d4aedbe0c8e410
+        sha256: ed184dc3c3cf13586e1f8bd17cdc2ee7b427f2e466c5d2c69e0f334127728986
+        role: official_ipm_matrix
+        split: validation
   tumtraf:
     root_folder_id: 1tUGV7SerUYJ-KKW5r0InVOC7vMNfGh-P
     source_url: https://drive.google.com/drive/folders/1tUGV7SerUYJ-KKW5r0InVOC7vMNfGh-P

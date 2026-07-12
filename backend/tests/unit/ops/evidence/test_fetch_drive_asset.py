@@ -73,6 +73,7 @@ def test_versioned_manifest_declares_every_archived_dataset_asset() -> None:
         dataset_id: len(dataset.assets) for dataset_id, dataset in manifest.datasets.items()
     } == {
         "utfpr": 10,
+        "utfpr_official_set03_geometry": 2,
         "tumtraf": 11,
         "infra_3drc": 2,
     }
@@ -87,6 +88,45 @@ def test_versioned_manifest_declares_every_archived_dataset_asset() -> None:
         manifest.asset("infra_3drc", "INFRA-3DRC-Dataset.zip").role
         == "projection_transform_sanity_audit"
     )
+
+
+def test_versioned_manifest_keeps_official_set03_geometry_separate() -> None:
+    manifest = fetch_drive_asset.load_manifest(Path("data/tests/thesis_datasets.yaml"))
+    dataset_id = "utfpr_official_set03_geometry"
+    dataset = manifest.datasets[dataset_id]
+
+    assert dataset.root_folder_id == "1yD27izsgi6QVZqewc87r-bJYyYU8NXFD"
+    assert dataset.source_url == (
+        "https://drive.google.com/drive/folders/1yD27izsgi6QVZqewc87r-bJYyYU8NXFD"
+    )
+    assert dataset.license_status == "research_use_only_redistribution_unconfirmed"
+    assert dataset.assets == {
+        "Set03_lanes.xml": fetch_drive_asset.DriveAsset(
+            asset_id="Set03_lanes.xml",
+            file_id="1aIl-f5YBM2Oi_hZYhbyDzO4L2U4kO7g-",
+            remote_name="lanes.xml",
+            local_path="utfpr/Set03/lanes.xml",
+            size_bytes=1128,
+            drive_md5="248c988ef4e6e9f0d594b0c8979c3b69",
+            sha256="e7e6703458a154ce4f0d6aa89f9ea981e64ee881432aa71b5a5bdf3048046e0b",
+            role="official_lane_geometry",
+            split="validation",
+            max_uncompressed_bytes=None,
+        ),
+        "Set03_matrix.txt": fetch_drive_asset.DriveAsset(
+            asset_id="Set03_matrix.txt",
+            file_id="1cxLefI6XgzDxEP3vYy7dq4OBPsNSRJ22",
+            remote_name="matrix.txt",
+            local_path="utfpr/Set03/matrix.txt",
+            size_bytes=312,
+            drive_md5="0fcc7d4d4dbda02a17d4aedbe0c8e410",
+            sha256="ed184dc3c3cf13586e1f8bd17cdc2ee7b427f2e466c5d2c69e0f334127728986",
+            role="official_ipm_matrix",
+            split="validation",
+            max_uncompressed_bytes=None,
+        ),
+    }
+    assert dataset.assets.keys().isdisjoint(manifest.datasets["utfpr"].assets)
 
 
 def test_load_manifest_rejects_output_path_escape(tmp_path: Path) -> None:

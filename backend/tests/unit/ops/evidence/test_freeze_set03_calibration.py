@@ -1,0 +1,438 @@
+from __future__ import annotations
+
+import csv
+import json
+from dataclasses import asdict
+from pathlib import Path
+
+import pytest
+from domain.speed.evidence import MatchStatus, SpeedGroundTruthMatch
+from ops.evidence.core import canonical_hash, load_match_results_csv, sha256_file
+
+_PROFILES = (
+    "baseline_regression",
+    "kalman",
+    "adaptive_fusion",
+    "full",
+)
+_SHARED_HASHES = {
+    "observation_cache_hash": "1" * 64,
+    "association_hash": "2" * 64,
+    "model_weights_hash": "3" * 64,
+}
+
+
+def test_freeze_set03_calibration_builds_strict_index_from_four_profile_runs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ops.evidence import freeze_set03_calibration as command
+
+    run_root = tmp_path / "runs"
+    for profile_index, profile in enumerate(_PROFILES):
+        _write_profile_run(run_root, profile, profile_index=profile_index)
+    monkeypatch.setattr(command, "verify_run", lambda *_args, **_kwargs: [])
+    output_path = tmp_path / "frozen_run_index.yaml"
+
+    index = command.freeze_set03_calibration(run_root, output_path)
+
+    assert output_path.is_file()
+    assert index.source_path == output_path.resolve()
+    assert index.dataset_id == "utfpr"
+    assert index.validation_set == "Set03"
+    assert index.authorized_test_sets == ("Set02", "Set04", "Set05")
+    assert tuple(index.profiles) == _PROFILES
+    assert index.profiles["full"].validation_block_ids == (
+        "Set03:000000-000060",
+        "Set03:000060-000120",
+    )
+    assert index.profiles["full"].sample_count == 2
+    assert index.profiles["full"].calibration.p50_radius == pytest.approx(5.0)
+    assert index.profiles["full"].calibration.p90_radius == pytest.approx(5.8)
+    assert index.profiles["full"].input_sha256 == _expected_input_hash(run_root, "full")
+
+
+@pytest.mark.parametrize(
+    ("field_name", "value", "message"),
+    [
+        ("experiment_profile", "full", "experiment_profile"),
+        ("observation_cache_hash", "4" * 64, "observation_cache_hash"),
+        ("association_hash", "4" * 64, "association_hash"),
+        ("model_weights_hash", "4" * 64, "model_weights_hash"),
+        ("configuration_hash", "4" * 64, "configuration_hash"),
+    ],
+)
+def test_freeze_set03_calibration_rejects_profile_or_provenance_drift(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    field_name: str,
+    value: str,
+    message: str,
+) -> None:
+    from ops.evidence import freeze_set03_calibration as command
+
+    run_root = tmp_path / "runs"
+    for profile_index, profile in enumerate(_PROFILES):
+        _write_profile_run(run_root, profile, profile_index=profile_index)
+    manifest_path = run_root / "kalman" / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest[field_name] = value
+    manifest_path.write_text(
+        json.dumps(manifest, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(command, "verify_run", lambda *_args, **_kwargs: [])
+
+    with pytest.raises(ValueError, match=message):
+        command.freeze_set03_calibration(
+            run_root,
+            tmp_path / "frozen_run_index.yaml",
+        )
+
+
+@pytest.mark.parametrize(
+    ("target", "value", "message"),
+    [
+        (("formal",), False, "formal"),
+        (("formal_finalized",), False, "formal_finalized"),
+        (("formal_status",), "invalid", "formal_status"),
+        (("dataset_split",), "dev", "dataset_split"),
+        (("configuration", "dataset_id"), "other", "dataset_id"),
+        (("configuration", "dataset_split"), "dev", "dataset_split"),
+        (("configuration", "input_mode"), "point", "input_mode"),
+    ],
+)
+def test_freeze_set03_calibration_requires_verified_utfpr_validation_runs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    target: tuple[str, ...],
+    value: object,
+    message: str,
+) -> None:
+    from ops.evidence import freeze_set03_calibration as command
+
+    run_root = tmp_path / "runs"
+    for profile_index, profile in enumerate(_PROFILES):
+        _write_profile_run(run_root, profile, profile_index=profile_index)
+    manifest_path = run_root / "kalman" / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if len(target) == 1:
+        manifest[target[0]] = value
+    else:
+        manifest[target[0]][target[1]] = value
+        manifest["configuration_hash"] = canonical_hash(manifest["configuration"])
+    manifest_path.write_text(
+        json.dumps(manifest, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(command, "verify_run", lambda *_args, **_kwargs: [])
+
+    with pytest.raises(ValueError, match=message):
+        command.freeze_set03_calibration(
+            run_root,
+            tmp_path / "frozen_run_index.yaml",
+        )
+
+
+@pytest.mark.parametrize(
+    ("field_name", "value"),
+    [
+        ("observation_cache_hash", None),
+        ("association_hash", ""),
+        ("model_weights_hash", "A" * 64),
+    ],
+)
+def test_freeze_set03_calibration_rejects_shared_invalid_sha256_values(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    field_name: str,
+    value: object,
+) -> None:
+    from ops.evidence import freeze_set03_calibration as command
+
+    run_root = tmp_path / "runs"
+    for profile_index, profile in enumerate(_PROFILES):
+        run_dir = _write_profile_run(run_root, profile, profile_index=profile_index)
+        manifest_path = run_dir / "manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest[field_name] = value
+        manifest_path.write_text(
+            json.dumps(manifest, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+    monkeypatch.setattr(command, "verify_run", lambda *_args, **_kwargs: [])
+
+    with pytest.raises(ValueError, match=field_name):
+        command.freeze_set03_calibration(
+            run_root,
+            tmp_path / "frozen_run_index.yaml",
+        )
+
+
+@pytest.mark.parametrize(
+    ("field_name", "value"),
+    [
+        ("tracker_id", "999"),
+        ("truth_frame_index", "1"),
+        ("gt_speed_kmh", "99.0"),
+        ("lane_id", "other"),
+        ("class_name", "truck"),
+        ("eligible_group", "Set01"),
+    ],
+)
+def test_freeze_set03_calibration_rejects_common_truth_identity_drift(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    field_name: str,
+    value: str,
+) -> None:
+    from ops.evidence import freeze_set03_calibration as command
+
+    run_root = tmp_path / "runs"
+    for profile_index, profile in enumerate(_PROFILES):
+        _write_profile_run(run_root, profile, profile_index=profile_index)
+    run_dir = run_root / "kalman"
+    match_path = run_dir / "match_results.csv"
+    with match_path.open(newline="", encoding="utf-8") as handle:
+        rows = list(csv.DictReader(handle))
+    rows[0][field_name] = value
+    with match_path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+    manifest_path = run_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["output_file_hashes"]["match_results.csv"] = sha256_file(match_path)
+    manifest_path.write_text(
+        json.dumps(manifest, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(command, "verify_run", lambda *_args, **_kwargs: [])
+
+    with pytest.raises(ValueError, match="truth identity"):
+        command.freeze_set03_calibration(
+            run_root,
+            tmp_path / "frozen_run_index.yaml",
+        )
+
+
+def test_freeze_set03_calibration_rejects_shared_non_set03_truth_rows(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ops.evidence import freeze_set03_calibration as command
+
+    run_root = tmp_path / "runs"
+    for profile_index, profile in enumerate(_PROFILES):
+        run_dir = _write_profile_run(run_root, profile, profile_index=profile_index)
+        match_path = run_dir / "match_results.csv"
+        with match_path.open(newline="", encoding="utf-8") as handle:
+            rows = list(csv.DictReader(handle))
+        for row in rows:
+            row["eligible_group"] = "Set01"
+        with match_path.open("w", newline="", encoding="utf-8") as handle:
+            writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
+            writer.writeheader()
+            writer.writerows(rows)
+        manifest_path = run_dir / "manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["output_file_hashes"]["match_results.csv"] = sha256_file(match_path)
+        manifest_path.write_text(
+            json.dumps(manifest, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+    monkeypatch.setattr(command, "verify_run", lambda *_args, **_kwargs: [])
+
+    with pytest.raises(ValueError, match="eligible_group"):
+        command.freeze_set03_calibration(
+            run_root,
+            tmp_path / "frozen_run_index.yaml",
+        )
+
+
+def test_freeze_set03_calibration_cli_records_frozen_hashes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from ops.evidence import freeze_set03_calibration as command
+
+    run_root = tmp_path / "runs"
+    for profile_index, profile in enumerate(_PROFILES):
+        _write_profile_run(run_root, profile, profile_index=profile_index)
+    monkeypatch.setattr(command, "verify_run", lambda *_args, **_kwargs: [])
+    output_path = tmp_path / "frozen_run_index.yaml"
+
+    assert command.main(["--run-root", str(run_root), "--output", str(output_path)]) is None
+
+    output = capsys.readouterr().out
+    assert f"frozen: {output_path}" in output
+    assert "contract_sha256:" in output
+    assert "source_sha256:" in output
+
+
+@pytest.mark.parametrize("existing_kind", ["file", "directory", "symlink"])
+def test_freeze_set03_calibration_never_replaces_existing_output(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    existing_kind: str,
+) -> None:
+    from ops.evidence import freeze_set03_calibration as command
+
+    run_root = tmp_path / "runs"
+    for profile_index, profile in enumerate(_PROFILES):
+        _write_profile_run(run_root, profile, profile_index=profile_index)
+    monkeypatch.setattr(command, "verify_run", lambda *_args, **_kwargs: [])
+    output_path = tmp_path / "frozen_run_index.yaml"
+    target_path = tmp_path / "symlink-target"
+    if existing_kind == "file":
+        output_path.write_text("existing-file", encoding="utf-8")
+    elif existing_kind == "directory":
+        output_path.mkdir()
+        (output_path / "sentinel").write_text("existing-directory", encoding="utf-8")
+    else:
+        target_path.write_text("existing-symlink-target", encoding="utf-8")
+        output_path.symlink_to(target_path)
+
+    with pytest.raises(FileExistsError):
+        command.freeze_set03_calibration(run_root, output_path)
+
+    if existing_kind == "file":
+        assert output_path.read_text(encoding="utf-8") == "existing-file"
+    elif existing_kind == "directory":
+        assert (output_path / "sentinel").read_text(encoding="utf-8") == "existing-directory"
+    else:
+        assert output_path.is_symlink()
+        assert target_path.read_text(encoding="utf-8") == "existing-symlink-target"
+    assert not (tmp_path / ".frozen_run_index.yaml.part").exists()
+
+
+def test_freeze_set03_calibration_rejects_source_run_verification_errors(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ops.evidence import freeze_set03_calibration as command
+
+    run_root = tmp_path / "runs"
+    for profile_index, profile in enumerate(_PROFILES):
+        _write_profile_run(run_root, profile, profile_index=profile_index)
+    calls: list[tuple[Path, bool, bool]] = []
+
+    def reject_source_run(
+        run_dir: Path,
+        *,
+        require_clean: bool,
+        require_formal: bool,
+    ) -> list[str]:
+        calls.append((run_dir, require_clean, require_formal))
+        return ["hash mismatch: match_results.csv"]
+
+    monkeypatch.setattr(command, "verify_run", reject_source_run)
+    output_path = tmp_path / "frozen_run_index.yaml"
+
+    with pytest.raises(ValueError, match="hash mismatch: match_results.csv"):
+        command.freeze_set03_calibration(run_root, output_path)
+
+    assert calls == [(run_root / "baseline_regression", True, True)]
+    assert not output_path.exists()
+
+
+def _write_profile_run(run_root: Path, profile: str, *, profile_index: int) -> Path:
+    run_dir = run_root / profile
+    run_dir.mkdir(parents=True)
+    matches = [
+        _match(
+            run_id=f"set03-{profile}",
+            measurement_id="measurement-000",
+            truth_frame_index=0,
+            predicted_speed_kmh=61.0 + profile_index,
+        ),
+        _match(
+            run_id=f"set03-{profile}",
+            measurement_id="measurement-060",
+            truth_frame_index=1_809,
+            predicted_speed_kmh=63.0 + profile_index,
+        ),
+    ]
+    match_path = run_dir / "match_results.csv"
+    rows = [asdict(match) for match in matches]
+    with match_path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+    configuration = {
+        "dataset_id": "utfpr",
+        "dataset_split": "validation",
+        "input_mode": "interval_association",
+    }
+    manifest = {
+        "run_id": f"set03-{profile}",
+        "dataset_split": "validation",
+        "experiment_profile": profile,
+        "formal": True,
+        "formal_finalized": True,
+        "formal_status": "verified",
+        "configuration": configuration,
+        "configuration_hash": canonical_hash(configuration),
+        "output_file_hashes": {"match_results.csv": sha256_file(match_path)},
+        **_SHARED_HASHES,
+    }
+    (run_dir / "manifest.json").write_text(
+        json.dumps(manifest, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    return run_dir
+
+
+def _match(
+    *,
+    run_id: str,
+    measurement_id: str,
+    truth_frame_index: int,
+    predicted_speed_kmh: float,
+) -> SpeedGroundTruthMatch:
+    return SpeedGroundTruthMatch(
+        run_id=run_id,
+        status=MatchStatus.MATCHED,
+        clip="Set03_video01.h264",
+        camera_id="utfpr-Set03",
+        measurement_line="inductive_loop_window",
+        measurement_id=measurement_id,
+        tracker_id=truth_frame_index + 1,
+        gt_speed_kmh=60.0,
+        predicted_speed_kmh=predicted_speed_kmh,
+        class_name="car",
+        lane_id="1",
+        truth_frame_index=truth_frame_index,
+        speed_uncertainty_kmh=1.0,
+        eligible_group="Set03",
+    )
+
+
+def _expected_input_hash(run_root: Path, profile: str) -> str:
+    run_dir = run_root / profile
+    matches = sorted(
+        load_match_results_csv(run_dir / "match_results.csv"),
+        key=lambda row: (row.clip, row.camera_id, row.measurement_id or ""),
+    )
+    return canonical_hash(
+        {
+            "profile": profile,
+            "fps": 30.15,
+            "validation_block_seconds": 60,
+            "manifest_sha256": sha256_file(run_dir / "manifest.json"),
+            "match_results_sha256": sha256_file(run_dir / "match_results.csv"),
+            "samples": [
+                {
+                    "clip": row.clip,
+                    "camera_id": row.camera_id,
+                    "measurement_id": row.measurement_id,
+                    "truth_frame_index": row.truth_frame_index,
+                    "gt_speed_kmh": row.gt_speed_kmh,
+                    "predicted_speed_kmh": row.predicted_speed_kmh,
+                    "speed_uncertainty_kmh": row.speed_uncertainty_kmh,
+                }
+                for row in matches
+            ],
+        }
+    )

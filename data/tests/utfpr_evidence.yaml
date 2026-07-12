@@ -1,0 +1,32 @@
+schema_version: 1
+dataset_id: utfpr
+asset_manifest: data/tests/thesis_datasets.yaml
+
+protocol:
+  fps_override: 30.15
+  iframe_role: association_anchor_only
+  truth_speed_definition: radar_frame_window_average
+  measurement_geometry: radar_frame_window_no_line
+
+observation:
+  chunk_size: 300
+  calibration_mode: utfpr_pixel_proxy
+  pilot_only: true
+  detector:
+    model_name: yolo11n.pt
+    confidence_threshold: 0.25
+    allowed_class_ids: [2, 3, 5, 7]
+  tracker:
+    type: ByteTrack
+    frame_rate: 30.15
+
+association:
+  min_anchor_iou: 0.10
+  ambiguity_iou_margin: 0.05
+
+sets:
+  Set01:
+    split: dev
+    video_asset: Set01_video01.h264
+    truth_asset: Set01_video01.xml
+    camera_id: utfpr_set01

@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import yaml
-from domain.speed.evidence import MatchStatus, SpeedGroundTruthMatch
+from domain.speed.evidence import MatchStatus, SpeedGroundTruthEvent, SpeedGroundTruthMatch
 from domain.speed.interval_calibration import (
     IntervalCalibrationFit,
     IntervalCalibrationSample,
@@ -18,6 +20,7 @@ from domain.speed.interval_calibration import (
 from ops.evidence.core import (
     canonical_hash,
     load_match_results_csv,
+    load_truth_events_csv,
     sha256_file,
     verify_run,
 )
@@ -44,6 +47,10 @@ class _ProfileInput:
     profile: str
     manifest: dict[str, Any]
     matches: dict[tuple[str, str, str], SpeedGroundTruthMatch]
+    truths: dict[tuple[str, str, str], SpeedGroundTruthEvent]
+    manifest_sha256: str
+    match_results_sha256: str
+    truth_events_sha256: str
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -58,7 +65,7 @@ def main(argv: list[str] | None = None) -> None:
 
 
 def freeze_set03_calibration(run_root: Path, output_path: Path) -> FrozenRunIndex:
-    inputs = tuple(_load_profile_input(run_root / profile, profile) for profile in _PROFILES)
+    inputs = tuple(_snapshot_profile_input(run_root / profile, profile) for profile in _PROFILES)
     _require_shared_provenance(inputs)
     common_keys = set.intersection(*(set(item.matches) for item in inputs))
     if not common_keys:
@@ -75,10 +82,9 @@ def freeze_set03_calibration(run_root: Path, output_path: Path) -> FrozenRunInde
                 "profile": item.profile,
                 "fps": _UTFPR_FPS,
                 "validation_block_seconds": 60,
-                "manifest_sha256": sha256_file(run_root / item.profile / "manifest.json"),
-                "match_results_sha256": sha256_file(
-                    run_root / item.profile / "match_results.csv"
-                ),
+                "manifest_sha256": item.manifest_sha256,
+                "match_results_sha256": item.match_results_sha256,
+                "truth_events_sha256": item.truth_events_sha256,
                 "samples": [_sample_hash_row(row) for row in rows],
             }
         )
@@ -97,6 +103,47 @@ def freeze_set03_calibration(run_root: Path, output_path: Path) -> FrozenRunInde
     return FrozenRunIndex.from_yaml(output_path)
 
 
+def _snapshot_profile_input(run_dir: Path, profile: str) -> _ProfileInput:
+    before = _tree_identity(run_dir, profile)
+    with tempfile.TemporaryDirectory(prefix=f"set03-{profile}-") as temporary:
+        snapshot = Path(temporary) / "run"
+        try:
+            shutil.copytree(run_dir, snapshot, symlinks=True)
+        except FileNotFoundError as exc:
+            raise ValueError(f"Set03 {profile} source run changed while snapshotting") from exc
+        snapshot_identity = _tree_identity(snapshot, profile)
+        after = _tree_identity(run_dir, profile)
+        if before != snapshot_identity or snapshot_identity != after:
+            raise ValueError(f"Set03 {profile} source run changed while snapshotting")
+        _reject_snapshot_symlinks(snapshot, profile)
+        return _load_profile_input(snapshot, profile)
+
+
+def _tree_identity(run_dir: Path, profile: str) -> str:
+    if run_dir.is_symlink():
+        raise ValueError(f"Set03 {profile} source run must not be a symlink")
+    if not run_dir.is_dir():
+        raise ValueError(f"Set03 {profile} source run is missing")
+    entries: list[dict[str, str]] = []
+    for path in sorted(run_dir.rglob("*"), key=lambda item: item.relative_to(run_dir).as_posix()):
+        entry = {"path": path.relative_to(run_dir).as_posix()}
+        if path.is_symlink():
+            entry.update(kind="symlink", target=str(path.readlink()))
+        elif path.is_dir():
+            entry["kind"] = "directory"
+        elif path.is_file():
+            entry.update(kind="file", sha256=sha256_file(path))
+        else:
+            raise ValueError(f"Set03 {profile} source run contains a special file")
+        entries.append(entry)
+    return canonical_hash(entries)
+
+
+def _reject_snapshot_symlinks(snapshot: Path, profile: str) -> None:
+    if snapshot.is_symlink() or any(path.is_symlink() for path in snapshot.rglob("*")):
+        raise ValueError(f"Set03 {profile} snapshot must not contain symlinks")
+
+
 def _load_profile_input(run_dir: Path, profile: str) -> _ProfileInput:
     errors = verify_run(run_dir, require_clean=True, require_formal=True)
     if errors:
@@ -112,6 +159,8 @@ def _load_profile_input(run_dir: Path, profile: str) -> _ProfileInput:
         raise ValueError(f"Set03 {profile} requires formal_finalized=true")
     if manifest.get("formal_status") != "verified":
         raise ValueError(f"Set03 {profile} formal_status must be verified")
+    if manifest.get("formal_verification_errors") != []:
+        raise ValueError(f"Set03 {profile} formal_verification_errors must be empty")
     if manifest.get("dataset_split") != "validation":
         raise ValueError(f"Set03 {profile} dataset_split must be validation")
     configuration = manifest.get("configuration")
@@ -127,6 +176,12 @@ def _load_profile_input(run_dir: Path, profile: str) -> _ProfileInput:
         )
     if manifest.get("configuration_hash") != canonical_hash(configuration):
         raise ValueError(f"Set03 {profile} configuration_hash mismatch")
+    truths: dict[tuple[str, str, str], SpeedGroundTruthEvent] = {}
+    for truth in load_truth_events_csv(run_dir / "truth_events.csv"):
+        key = (truth.clip, truth.camera_id, truth.measurement_id)
+        if key in truths:
+            raise ValueError(f"Set03 {profile} has duplicate truth measurement_id")
+        truths[key] = truth
     rows: dict[tuple[str, str, str], SpeedGroundTruthMatch] = {}
     for match in load_match_results_csv(run_dir / "match_results.csv"):
         if match.status is not MatchStatus.MATCHED:
@@ -136,8 +191,41 @@ def _load_profile_input(run_dir: Path, profile: str) -> _ProfileInput:
         key = (match.clip, match.camera_id, match.measurement_id)
         if key in rows:
             raise ValueError(f"Set03 {profile} has duplicate matched measurement_id")
+        truth = truths.get(key)
+        if truth is None:
+            raise ValueError(f"Set03 {profile} matched row has no corresponding truth")
+        _require_match_truth_correspondence(profile, match, truth)
         rows[key] = match
-    return _ProfileInput(profile=profile, manifest=manifest, matches=rows)
+    return _ProfileInput(
+        profile=profile,
+        manifest=manifest,
+        matches=rows,
+        truths=truths,
+        manifest_sha256=sha256_file(run_dir / "manifest.json"),
+        match_results_sha256=sha256_file(run_dir / "match_results.csv"),
+        truth_events_sha256=sha256_file(run_dir / "truth_events.csv"),
+    )
+
+
+def _require_match_truth_correspondence(
+    profile: str,
+    match: SpeedGroundTruthMatch,
+    truth: SpeedGroundTruthEvent,
+) -> None:
+    fields = (
+        ("measurement_line", match.measurement_line, truth.measurement_line),
+        ("gt_speed_kmh", match.gt_speed_kmh, truth.gt_speed_kmh),
+        ("class_name", match.class_name, truth.class_name),
+        ("lane_id", match.lane_id, truth.lane_id),
+        ("truth_crossing_time_s", match.truth_crossing_time_s, truth.timestamp_s),
+        ("truth_frame_index", match.truth_frame_index, truth.frame_index),
+        ("eligible_group", match.eligible_group, truth.eligible_group),
+    )
+    for field_name, match_value, truth_value in fields:
+        if match_value != truth_value:
+            raise ValueError(
+                f"Set03 {profile} matched row {field_name} differs from truth identity"
+            )
 
 
 def _require_shared_provenance(inputs: tuple[_ProfileInput, ...]) -> None:
@@ -154,20 +242,25 @@ def _require_common_truth_identity(
     common_keys: set[tuple[str, str, str]],
 ) -> None:
     for key in common_keys:
-        identities = {_truth_identity(item.matches[key]) for item in inputs}
+        identities = {
+            (item.matches[key].tracker_id, _truth_identity(item.truths[key])) for item in inputs
+        }
         if len(identities) != 1:
             raise ValueError(f"Set03 common truth identity mismatch: {key[2]}")
 
 
-def _truth_identity(match: SpeedGroundTruthMatch) -> tuple[object, ...]:
+def _truth_identity(truth: SpeedGroundTruthEvent) -> tuple[object, ...]:
     return (
-        match.tracker_id,
-        match.measurement_line,
-        match.gt_speed_kmh,
-        match.class_name,
-        match.lane_id,
-        match.truth_frame_index,
-        match.eligible_group,
+        truth.dataset_id,
+        truth.measurement_line,
+        truth.gt_speed_kmh,
+        truth.class_name,
+        truth.lane_id,
+        truth.frame_index,
+        truth.frame_start,
+        truth.frame_end,
+        truth.anchor_bbox_xyxy,
+        truth.eligible_group,
     )
 
 

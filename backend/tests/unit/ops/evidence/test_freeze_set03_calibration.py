@@ -2,12 +2,21 @@ from __future__ import annotations
 
 import csv
 import json
+import shutil
+import tempfile
 from dataclasses import asdict
 from pathlib import Path
+from typing import Any
 
 import pytest
-from domain.speed.evidence import MatchStatus, SpeedGroundTruthMatch
-from ops.evidence.core import canonical_hash, load_match_results_csv, sha256_file
+from domain.speed.evidence import MatchStatus, SpeedGroundTruthEvent, SpeedGroundTruthMatch
+from ops.evidence.core import (
+    canonical_hash,
+    load_match_results_csv,
+    load_truth_events_csv,
+    sha256_file,
+    write_truth_events_csv,
+)
 
 _PROFILES = (
     "baseline_regression",
@@ -50,6 +59,125 @@ def test_freeze_set03_calibration_builds_strict_index_from_four_profile_runs(
     assert index.profiles["full"].calibration.p50_radius == pytest.approx(5.0)
     assert index.profiles["full"].calibration.p90_radius == pytest.approx(5.8)
     assert index.profiles["full"].input_sha256 == _expected_input_hash(run_root, "full")
+
+
+def test_freeze_set03_calibration_rejects_restored_run_replacement(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ops.evidence import freeze_set03_calibration as command
+
+    run_root = tmp_path / "runs"
+    for profile_index, profile in enumerate(_PROFILES):
+        _write_profile_run(run_root, profile, profile_index=profile_index)
+    live_full = run_root / "full"
+    malicious_root = tmp_path / "malicious"
+    malicious_full = _write_profile_run(malicious_root, "full", profile_index=48)
+    backup_full = tmp_path / "full-backup"
+    original_copytree = shutil.copytree
+    original_load_matches = command.load_match_results_csv
+    swapped = False
+
+    def swap_in_malicious() -> None:
+        nonlocal swapped
+        live_full.rename(backup_full)
+        malicious_full.rename(live_full)
+        swapped = True
+
+    def restore_original() -> None:
+        nonlocal swapped
+        live_full.rename(malicious_full)
+        backup_full.rename(live_full)
+        swapped = False
+
+    def attack_copytree(src: Path, dst: Path, **kwargs: Any) -> Path:
+        if Path(src) != live_full:
+            return original_copytree(src, dst, **kwargs)
+        swap_in_malicious()
+        try:
+            return original_copytree(src, dst, **kwargs)
+        finally:
+            restore_original()
+
+    def attack_verify(run_dir: Path, **_kwargs: object) -> list[str]:
+        if run_dir == live_full:
+            swap_in_malicious()
+        return []
+
+    def attack_load_matches(path: Path) -> list[SpeedGroundTruthMatch]:
+        try:
+            return original_load_matches(path)
+        finally:
+            if path == live_full / "match_results.csv" and swapped:
+                restore_original()
+
+    monkeypatch.setattr(shutil, "copytree", attack_copytree)
+    monkeypatch.setattr(command, "verify_run", attack_verify)
+    monkeypatch.setattr(command, "load_match_results_csv", attack_load_matches)
+    output_path = tmp_path / "frozen_run_index.yaml"
+
+    try:
+        index = command.freeze_set03_calibration(run_root, output_path)
+    except ValueError as exc:
+        assert "changed while snapshotting" in str(exc)
+    else:
+        assert index.profiles["full"].calibration.p50_radius < 20.0, (
+            "A->B->A replacement froze the malicious P50"
+        )
+
+    assert live_full.is_dir()
+    assert malicious_full.is_dir()
+
+
+@pytest.mark.parametrize(
+    ("field_name", "value"),
+    [
+        ("frame_start", "10"),
+        ("frame_end", "40"),
+        ("anchor_bbox_xyxy", "[1.0,2.0,11.0,12.0]"),
+    ],
+)
+def test_freeze_set03_calibration_rejects_truth_window_drift(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    field_name: str,
+    value: str,
+) -> None:
+    from ops.evidence import freeze_set03_calibration as command
+
+    run_root = tmp_path / "runs"
+    for profile_index, profile in enumerate(_PROFILES):
+        _write_profile_run(run_root, profile, profile_index=profile_index)
+    run_dir = run_root / "kalman"
+    truth_path = run_dir / "truth_events.csv"
+    _replace_csv_value(truth_path, field_name, value)
+    _refresh_output_hash(run_dir, "truth_events.csv")
+    monkeypatch.setattr(command, "verify_run", lambda *_args, **_kwargs: [])
+
+    with pytest.raises(ValueError, match="truth identity"):
+        command.freeze_set03_calibration(run_root, tmp_path / "frozen_run_index.yaml")
+
+
+def test_freeze_set03_calibration_rejects_nonempty_formal_verification_errors(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ops.evidence import freeze_set03_calibration as command
+
+    run_root = tmp_path / "runs"
+    for profile_index, profile in enumerate(_PROFILES):
+        _write_profile_run(run_root, profile, profile_index=profile_index)
+    manifest_path = run_root / "kalman" / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["formal_verification_errors"] = ["forced failure"]
+    manifest_path.write_text(
+        json.dumps(manifest, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(command, "verify_run", lambda *_args, **_kwargs: [])
+
+    with pytest.raises(ValueError, match="formal_verification_errors"):
+        command.freeze_set03_calibration(run_root, tmp_path / "frozen_run_index.yaml")
 
 
 @pytest.mark.parametrize(
@@ -263,7 +391,7 @@ def test_freeze_set03_calibration_cli_records_frozen_hashes(
     monkeypatch.setattr(command, "verify_run", lambda *_args, **_kwargs: [])
     output_path = tmp_path / "frozen_run_index.yaml"
 
-    assert command.main(["--run-root", str(run_root), "--output", str(output_path)]) is None
+    command.main(["--run-root", str(run_root), "--output", str(output_path)])
 
     output = capsys.readouterr().out
     assert f"frozen: {output_path}" in output
@@ -307,6 +435,94 @@ def test_freeze_set03_calibration_never_replaces_existing_output(
     assert not (tmp_path / ".frozen_run_index.yaml.part").exists()
 
 
+@pytest.mark.parametrize("symlink_kind", ["root", "internal"])
+def test_freeze_set03_calibration_rejects_source_symlinks(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    symlink_kind: str,
+) -> None:
+    from ops.evidence import freeze_set03_calibration as command
+
+    run_root = tmp_path / "runs"
+    for profile_index, profile in enumerate(_PROFILES):
+        _write_profile_run(run_root, profile, profile_index=profile_index)
+    if symlink_kind == "root":
+        real_run = tmp_path / "real-full"
+        (run_root / "full").rename(real_run)
+        (run_root / "full").symlink_to(real_run, target_is_directory=True)
+    else:
+        external = tmp_path / "external.txt"
+        external.write_text("external", encoding="utf-8")
+        (run_root / "full" / "escape").symlink_to(external)
+    monkeypatch.setattr(command, "verify_run", lambda *_args, **_kwargs: [])
+
+    with pytest.raises(ValueError, match="symlink"):
+        command.freeze_set03_calibration(run_root, tmp_path / "frozen_run_index.yaml")
+
+
+def test_freeze_set03_calibration_cleans_private_snapshots(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ops.evidence import freeze_set03_calibration as command
+
+    run_root = tmp_path / "runs"
+    for profile_index, profile in enumerate(_PROFILES):
+        _write_profile_run(run_root, profile, profile_index=profile_index)
+    snapshot_parent = tmp_path / "snapshots"
+    snapshot_parent.mkdir()
+    created: list[Path] = []
+    original_temporary_directory = tempfile.TemporaryDirectory
+
+    def tracked_temporary_directory(
+        *args: Any,
+        **kwargs: Any,
+    ) -> tempfile.TemporaryDirectory[str]:
+        kwargs["dir"] = snapshot_parent
+        directory = original_temporary_directory(*args, **kwargs)
+        created.append(Path(directory.name))
+        return directory
+
+    monkeypatch.setattr(tempfile, "TemporaryDirectory", tracked_temporary_directory)
+    monkeypatch.setattr(command, "verify_run", lambda *_args, **_kwargs: [])
+
+    command.freeze_set03_calibration(run_root, tmp_path / "frozen_run_index.yaml")
+
+    assert len(created) == len(_PROFILES)
+    assert all(not path.exists() for path in created)
+
+
+def test_freeze_set03_calibration_uses_common_matched_intersection(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ops.evidence import freeze_set03_calibration as command
+
+    run_root = tmp_path / "runs"
+    for profile_index, profile in enumerate(_PROFILES):
+        run_dir = _write_profile_run(run_root, profile, profile_index=profile_index)
+        if profile != "full":
+            _append_measurement(
+                run_dir,
+                profile,
+                measurement_id="measurement-missing-full",
+                frame_index=3_618,
+                predicted_speed_kmh=65.0 + profile_index,
+            )
+    _append_measurement(
+        run_root / "full",
+        "full",
+        measurement_id="measurement-extra-full",
+        frame_index=5_427,
+        predicted_speed_kmh=67.0,
+    )
+    monkeypatch.setattr(command, "verify_run", lambda *_args, **_kwargs: [])
+
+    index = command.freeze_set03_calibration(run_root, tmp_path / "frozen_run_index.yaml")
+
+    assert {profile.sample_count for profile in index.profiles.values()} == {2}
+
+
 def test_freeze_set03_calibration_rejects_source_run_verification_errors(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -333,7 +549,12 @@ def test_freeze_set03_calibration_rejects_source_run_verification_errors(
     with pytest.raises(ValueError, match="hash mismatch: match_results.csv"):
         command.freeze_set03_calibration(run_root, output_path)
 
-    assert calls == [(run_root / "baseline_regression", True, True)]
+    assert len(calls) == 1
+    snapshot_run, require_clean, require_formal = calls[0]
+    assert snapshot_run != run_root / "baseline_regression"
+    assert snapshot_run.name == "run"
+    assert (require_clean, require_formal) == (True, True)
+    assert not snapshot_run.exists()
     assert not output_path.exists()
 
 
@@ -354,6 +575,8 @@ def _write_profile_run(run_root: Path, profile: str, *, profile_index: int) -> P
             predicted_speed_kmh=63.0 + profile_index,
         ),
     ]
+    truth_path = run_dir / "truth_events.csv"
+    write_truth_events_csv(truth_path, [_truth(match) for match in matches])
     match_path = run_dir / "match_results.csv"
     rows = [asdict(match) for match in matches]
     with match_path.open("w", newline="", encoding="utf-8") as handle:
@@ -372,9 +595,13 @@ def _write_profile_run(run_root: Path, profile: str, *, profile_index: int) -> P
         "formal": True,
         "formal_finalized": True,
         "formal_status": "verified",
+        "formal_verification_errors": [],
         "configuration": configuration,
         "configuration_hash": canonical_hash(configuration),
-        "output_file_hashes": {"match_results.csv": sha256_file(match_path)},
+        "output_file_hashes": {
+            "match_results.csv": sha256_file(match_path),
+            "truth_events.csv": sha256_file(truth_path),
+        },
         **_SHARED_HASHES,
     }
     (run_dir / "manifest.json").write_text(
@@ -409,6 +636,75 @@ def _match(
     )
 
 
+def _truth(match: SpeedGroundTruthMatch) -> SpeedGroundTruthEvent:
+    assert match.measurement_id is not None
+    assert match.gt_speed_kmh is not None
+    assert match.truth_frame_index is not None
+    return SpeedGroundTruthEvent(
+        dataset_id="utfpr",
+        clip=match.clip,
+        camera_id=match.camera_id,
+        measurement_id=match.measurement_id,
+        measurement_line=match.measurement_line,
+        gt_speed_kmh=match.gt_speed_kmh,
+        source="utfpr-test-fixture",
+        frame_index=match.truth_frame_index,
+        lane_id=match.lane_id,
+        class_name=match.class_name or "vehicle",
+        frame_start=max(0, match.truth_frame_index - 10),
+        frame_end=match.truth_frame_index + 30,
+        anchor_bbox_xyxy=(0.0, 0.0, 10.0, 10.0),
+        eligible_group=match.eligible_group,
+    )
+
+
+def _replace_csv_value(path: Path, field_name: str, value: str) -> None:
+    with path.open(newline="", encoding="utf-8") as handle:
+        rows = list(csv.DictReader(handle))
+    rows[0][field_name] = value
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def _refresh_output_hash(run_dir: Path, name: str) -> None:
+    manifest_path = run_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["output_file_hashes"][name] = sha256_file(run_dir / name)
+    manifest_path.write_text(
+        json.dumps(manifest, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+
+
+def _append_measurement(
+    run_dir: Path,
+    profile: str,
+    *,
+    measurement_id: str,
+    frame_index: int,
+    predicted_speed_kmh: float,
+) -> None:
+    match = _match(
+        run_id=f"set03-{profile}",
+        measurement_id=measurement_id,
+        truth_frame_index=frame_index,
+        predicted_speed_kmh=predicted_speed_kmh,
+    )
+    match_path = run_dir / "match_results.csv"
+    matches = load_match_results_csv(match_path)
+    rows = [asdict(item) for item in [*matches, match]]
+    with match_path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+    truth_path = run_dir / "truth_events.csv"
+    write_truth_events_csv(truth_path, [*load_truth_events_csv(truth_path), _truth(match)])
+    _refresh_output_hash(run_dir, "match_results.csv")
+    _refresh_output_hash(run_dir, "truth_events.csv")
+
+
 def _expected_input_hash(run_root: Path, profile: str) -> str:
     run_dir = run_root / profile
     matches = sorted(
@@ -422,6 +718,7 @@ def _expected_input_hash(run_root: Path, profile: str) -> str:
             "validation_block_seconds": 60,
             "manifest_sha256": sha256_file(run_dir / "manifest.json"),
             "match_results_sha256": sha256_file(run_dir / "match_results.csv"),
+            "truth_events_sha256": sha256_file(run_dir / "truth_events.csv"),
             "samples": [
                 {
                     "clip": row.clip,

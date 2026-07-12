@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Iterable
 from pathlib import Path
@@ -84,6 +85,21 @@ def _observation_frames() -> list[VideoFrame]:
         )
         for index in range(1, 7)
     ]
+
+
+def _drive_asset(*, size_bytes: int, drive_md5: str) -> prepare_utfpr.DriveAsset:
+    return prepare_utfpr.DriveAsset(
+        asset_id="fixture",
+        file_id="fixture-file",
+        remote_name="fixture.bin",
+        local_path="utfpr/Set01/fixture.bin",
+        size_bytes=size_bytes,
+        drive_md5=drive_md5,
+        sha256=None,
+        role="fixture",
+        split="dev",
+        max_uncompressed_bytes=None,
+    )
 
 
 def test_collect_evidence_observations_processes_frames_in_bounded_batches() -> None:
@@ -445,11 +461,59 @@ def test_load_utfpr_pilot_config_rejects_anchor_coverage_drift(tmp_path: Path) -
         prepare_utfpr.load_utfpr_pilot_config(config_path, set_id="Set01")
 
 
+def test_local_asset_verification_binds_size_md5_and_sha256(tmp_path: Path) -> None:
+    content = b"verified-asset"
+    path = tmp_path / "fixture.bin"
+    path.write_bytes(content)
+    asset = _drive_asset(
+        size_bytes=len(content),
+        drive_md5=hashlib.md5(content).hexdigest(),
+    )
+
+    digest = prepare_utfpr._verify_and_hash_local_asset(path, asset)
+
+    assert digest == hashlib.sha256(content).hexdigest()
+
+
+@pytest.mark.parametrize(
+    ("size_delta", "drive_md5", "message"),
+    [
+        (1, hashlib.md5(b"verified-asset").hexdigest(), "size differs"),
+        (0, "0" * 32, "MD5 differs"),
+    ],
+)
+def test_local_asset_verification_rejects_manifest_drift(
+    tmp_path: Path,
+    size_delta: int,
+    drive_md5: str,
+    message: str,
+) -> None:
+    content = b"verified-asset"
+    path = tmp_path / "fixture.bin"
+    path.write_bytes(content)
+    asset = _drive_asset(
+        size_bytes=len(content) + size_delta,
+        drive_md5=drive_md5,
+    )
+
+    with pytest.raises(ValueError, match=message):
+        prepare_utfpr._verify_and_hash_local_asset(path, asset)
+
+
 def test_cli_prepares_single_frame_set01_pilot_cache(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    config_source = Path("data/tests/utfpr_evidence.yaml").read_bytes()
+    config_path = config_dir / "utfpr_evidence.yaml"
+    config_path.write_bytes(config_source)
+    (config_dir / "thesis_datasets.yaml").write_bytes(
+        Path("data/tests/thesis_datasets.yaml").read_bytes()
+    )
+    expected_config_hash = hashlib.sha256(config_source).hexdigest()
     data_root = tmp_path / "data"
     video_path = data_root / "utfpr/Set01/Set01_video01.h264"
     truth_path = data_root / "utfpr/Set01/Set01_video01.xml"
@@ -471,6 +535,7 @@ def test_cli_prepares_single_frame_set01_pilot_cache(
             self.max_frames = max_frames
 
         def frames(self) -> Iterable[VideoFrame]:
+            config_path.write_bytes(config_path.read_bytes() + b"\n")
             frames = _observation_frames()
             return iter(frames if self.max_frames is None else frames[: self.max_frames])
 
@@ -485,12 +550,19 @@ def test_cli_prepares_single_frame_set01_pilot_cache(
         FakeFrameSource,
         raising=False,
     )
+    verified_assets: list[Path] = []
+
+    def fake_verify(path: Path, _asset: prepare_utfpr.DriveAsset) -> str:
+        verified_assets.append(path)
+        return prepare_utfpr.sha256_file(path)
+
+    monkeypatch.setattr(prepare_utfpr, "_verify_and_hash_local_asset", fake_verify)
     output_dir = tmp_path / "cache"
 
     exit_code = prepare_utfpr.main(
         [
             "--config",
-            "data/tests/utfpr_evidence.yaml",
+            str(config_path),
             "--data-root",
             str(data_root),
             "--model",
@@ -524,6 +596,9 @@ def test_cli_prepares_single_frame_set01_pilot_cache(
     assert manifest["metric_speed_admitted"] is False
     assert manifest["metric_units"] == "pixel_proxy_not_meters"
     assert manifest["truth_hash"]
+    assert manifest["calibration_config_hash"] == expected_config_hash
+    assert verified_assets == [video_path, truth_path, video_path, truth_path]
+    assert not list(tmp_path.glob(".cache.*.part"))
 
 
 @pytest.mark.parametrize("max_frames", [0, -1])
@@ -550,3 +625,40 @@ def test_prepare_observation_cache_rejects_model_name_drift(tmp_path: Path) -> N
             output_dir=tmp_path / "cache",
             max_frames=1,
         )
+
+
+def test_prepare_observation_cache_rejects_existing_output(tmp_path: Path) -> None:
+    output_dir = tmp_path / "cache"
+    output_dir.mkdir()
+    sentinel = output_dir / "sentinel"
+    sentinel.write_text("preserve", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="output already exists"):
+        prepare_utfpr.prepare_observation_cache(
+            Path("missing-config.yaml"),
+            data_root=tmp_path / "data",
+            model_path=tmp_path / "yolo11n.pt",
+            output_dir=output_dir,
+            max_frames=1,
+        )
+
+    assert sentinel.read_text(encoding="utf-8") == "preserve"
+
+
+def test_atomic_cache_publish_cleans_partial_output(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    output_dir = tmp_path / "cache"
+
+    def fail_write(cache_dir: Path, *args: object, **kwargs: object) -> str:
+        (cache_dir / "partial").write_text("partial", encoding="utf-8")
+        raise RuntimeError("write failed")
+
+    monkeypatch.setattr(prepare_utfpr, "write_observation_cache", fail_write)
+
+    with pytest.raises(RuntimeError, match="write failed"):
+        prepare_utfpr._publish_observation_cache(output_dir, [], {})
+
+    assert not output_dir.exists()
+    assert not list(tmp_path.glob(".cache.*.part"))

@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import shutil
+import tempfile
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from itertools import islice
@@ -70,6 +73,7 @@ class UTFPRPilotConfig:
     min_anchor_coverage: float
     ambiguity_coverage_margin: float
     pilot_only: bool
+    source_hash: str
     asset_manifest_path: Path
     video_asset: DriveAsset
     truth_asset: DriveAsset
@@ -89,8 +93,9 @@ class EvidenceObservationProcessor(Protocol):
 
 
 def load_utfpr_pilot_config(config_path: Path, *, set_id: str) -> UTFPRPilotConfig:
+    source = config_path.read_bytes()
     payload = _mapping(
-        yaml.load(config_path.read_text(encoding="utf-8"), Loader=_UniqueKeyLoader),
+        yaml.load(source.decode("utf-8"), Loader=_UniqueKeyLoader),
         "UTFPR config",
     )
     if payload.get("schema_version") != 1 or payload.get("dataset_id") != "utfpr":
@@ -174,6 +179,7 @@ def load_utfpr_pilot_config(config_path: Path, *, set_id: str) -> UTFPRPilotConf
         min_anchor_coverage=min_anchor_coverage,
         ambiguity_coverage_margin=float(association["ambiguity_coverage_margin"]),
         pilot_only=True,
+        source_hash=hashlib.sha256(source).hexdigest(),
         asset_manifest_path=asset_manifest_path,
         video_asset=video_asset,
         truth_asset=truth_asset,
@@ -297,14 +303,16 @@ def prepare_observation_cache(
 ) -> str:
     if max_frames is not None and max_frames <= 0:
         raise ValueError("max_frames must be positive")
+    if output_dir.exists() or output_dir.is_symlink():
+        raise ValueError(f"output already exists: {output_dir}")
     config = load_utfpr_pilot_config(config_path, set_id=set_id)
     if model_path.name != config.model_name:
         raise ValueError(f"model file name must be {config.model_name}")
     video_path = data_root / config.video_asset.local_path
     truth_path = data_root / config.truth_asset.local_path
     model_hash = sha256_file(model_path)
-    video_hash = sha256_file(video_path)
-    truth_hash = sha256_file(truth_path)
+    video_hash = _verify_and_hash_local_asset(video_path, config.video_asset)
+    truth_hash = _verify_and_hash_local_asset(truth_path, config.truth_asset)
     processor = build_utfpr_pilot_processor(
         video_path,
         model_path=model_path,
@@ -335,7 +343,13 @@ def prepare_observation_cache(
     )
     if first_frame_index is None or last_frame_index is None:
         raise ValueError(f"UTFPR video did not yield frames: {video_path}")
-    return write_observation_cache(
+    if _verify_and_hash_local_asset(video_path, config.video_asset) != video_hash:
+        raise ValueError("UTFPR video changed during preparation")
+    if _verify_and_hash_local_asset(truth_path, config.truth_asset) != truth_hash:
+        raise ValueError("UTFPR truth changed during preparation")
+    if sha256_file(model_path) != model_hash:
+        raise ValueError("UTFPR model changed during preparation")
+    return _publish_observation_cache(
         output_dir,
         observations,
         {
@@ -347,7 +361,7 @@ def prepare_observation_cache(
             "model_hash": model_hash,
             "video_hash": video_hash,
             "truth_hash": truth_hash,
-            "calibration_config_hash": sha256_file(config_path),
+            "calibration_config_hash": config.source_hash,
             "detector_config": {
                 "model_name": config.model_name,
                 "device": config.device,
@@ -364,6 +378,52 @@ def prepare_observation_cache(
             "metric_units": "pixel_proxy_not_meters",
         },
     )
+
+
+def _verify_and_hash_local_asset(path: Path, asset: DriveAsset) -> str:
+    if path.is_symlink() or not path.is_file():
+        raise ValueError(f"local asset is missing or unsafe: {path}")
+    actual_size = path.stat().st_size
+    if actual_size != asset.size_bytes:
+        raise ValueError(
+            f"local asset size differs for {asset.asset_id}: "
+            f"expected {asset.size_bytes}, got {actual_size}"
+        )
+    md5 = hashlib.md5(usedforsecurity=False)
+    sha256 = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            md5.update(chunk)
+            sha256.update(chunk)
+    if md5.hexdigest() != asset.drive_md5:
+        raise ValueError(f"local asset MD5 differs for {asset.asset_id}")
+    return sha256.hexdigest()
+
+
+def _publish_observation_cache(
+    output_dir: Path,
+    observations: Iterable[dict[str, object]],
+    metadata: dict[str, object],
+) -> str:
+    if output_dir.exists() or output_dir.is_symlink():
+        raise ValueError(f"output already exists: {output_dir}")
+    output_dir.parent.mkdir(parents=True, exist_ok=True)
+    temporary = Path(
+        tempfile.mkdtemp(
+            prefix=f".{output_dir.name}.",
+            suffix=".part",
+            dir=output_dir.parent,
+        )
+    )
+    try:
+        cache_hash = write_observation_cache(temporary, observations, metadata)
+        if output_dir.exists() or output_dir.is_symlink():
+            raise ValueError(f"output already exists: {output_dir}")
+        temporary.rename(output_dir)
+    except BaseException:
+        shutil.rmtree(temporary, ignore_errors=True)
+        raise
+    return cache_hash
 
 
 def main(argv: Sequence[str] | None = None) -> int:

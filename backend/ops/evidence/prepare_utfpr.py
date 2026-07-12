@@ -338,6 +338,7 @@ def prepare_observation_cache(
         observations,
         {
             "dataset_id": "utfpr",
+            "clip": video_path.name,
             "set_id": config.set_id,
             "split": config.split,
             "camera_id": config.camera_id,

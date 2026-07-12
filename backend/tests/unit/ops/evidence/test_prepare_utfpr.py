@@ -510,6 +510,7 @@ def test_cli_prepares_single_frame_set01_pilot_cache(
     assert processor.batch_sizes == [1]
     assert manifest["frame_range"] == [1, 1]
     assert manifest["set_id"] == "Set01"
+    assert manifest["clip"] == "Set01_video01.h264"
     assert manifest["split"] == "dev"
     assert manifest["detector_config"]["device"] == "mps"
     assert manifest["tracker_config"] == {"type": "ByteTrack", "frame_rate": 30.15}

@@ -184,8 +184,8 @@ def load_utfpr_dataset_sets(config_path: Path) -> tuple[UTFPRDatasetSetConfig, .
             raise ValueError(f"UTFPR asset split differs from config for {set_id}")
         if video_asset.role != "main_benchmark_video":
             raise ValueError(f"UTFPR {set_id} video role must be main_benchmark_video")
-        if truth_asset.role != "official_radar_annotation":
-            raise ValueError(f"UTFPR {set_id} truth role must be official_radar_annotation")
+        if truth_asset.role != "official_loop_annotation":
+            raise ValueError(f"UTFPR {set_id} truth role must be official_loop_annotation")
         if video_asset.local_path != f"utfpr/{set_id}/{video_asset_id}":
             raise ValueError(f"UTFPR {set_id} video path differs from the canonical manifest")
         if truth_asset.local_path != f"utfpr/{set_id}/{truth_asset_id}":
@@ -212,9 +212,19 @@ def load_utfpr_pilot_config(config_path: Path, *, set_id: str) -> UTFPRPilotConf
         raise ValueError("UTFPR config requires schema_version 1 and dataset_id utfpr")
     protocol = _mapping(payload.get("protocol"), "UTFPR protocol")
     if (
-        protocol.get("iframe_role") != "association_anchor_only"
-        or protocol.get("truth_speed_definition") != "radar_frame_window_average"
-        or protocol.get("measurement_geometry") != "radar_frame_window_no_line"
+        set(protocol)
+        != {
+            "fps_override",
+            "iframe_role",
+            "truth_speed_definition",
+            "annotation_window_role",
+            "annotation_window_endpoint_policy",
+        }
+        or protocol.get("iframe_role") != "association_anchor_only"
+        or protocol.get("truth_speed_definition") != "inductive_loop_scalar"
+        or protocol.get("annotation_window_role")
+        != "association_and_local_prediction_aggregation"
+        or protocol.get("annotation_window_endpoint_policy") != "local_inclusive"
     ):
         raise ValueError("UTFPR protocol semantics differ from the frozen pilot contract")
     fps_override = float(protocol["fps_override"])
@@ -269,8 +279,8 @@ def load_utfpr_pilot_config(config_path: Path, *, set_id: str) -> UTFPRPilotConf
         raise ValueError(f"UTFPR asset split differs from config for {set_id}")
     if video_asset.role != "main_benchmark_video":
         raise ValueError("UTFPR video asset role must be main_benchmark_video")
-    if truth_asset.role != "official_radar_annotation":
-        raise ValueError("UTFPR truth asset role must be official_radar_annotation")
+    if truth_asset.role != "official_loop_annotation":
+        raise ValueError("UTFPR truth asset role must be official_loop_annotation")
     if video_asset.local_path != _UTFPR_SET01_VIDEO_PATH:
         raise ValueError("UTFPR Set01 video path differs from the canonical manifest")
     if truth_asset.local_path != _UTFPR_SET01_TRUTH_PATH:
@@ -549,7 +559,7 @@ def prepare_set01_evidence_bundle(
             clip=str(cache_manifest["clip"]),
         )
         if not truth_events:
-            raise ValueError("UTFPR Set01 has no eligible radar truth events")
+            raise ValueError("UTFPR Set01 has no eligible inductive-loop truth events")
         associations = build_utfpr_associations(
             truth_events,
             observations,

@@ -3,7 +3,7 @@ datasets:
   utfpr:
     root_folder_id: 1HPCruFrPWiiVRfatXH8Am8NIatKRBykg
     source_url: https://drive.google.com/drive/folders/1HPCruFrPWiiVRfatXH8Am8NIatKRBykg
-    license_status: upstream_terms_unverified
+    license_status: research_use_only_private_mirror_permission_unverified
     assets:
       Set01_video01.h264:
         file_id: 16sLhenUt_pGAk3xM-wfahEPhuQ6Wl2Lp
@@ -19,7 +19,7 @@ datasets:
         local_path: utfpr/Set01/Set01_video01.xml
         size_bytes: 25215
         drive_md5: 936f314964a936c65be1690e682d3bdc
-        role: official_radar_annotation
+        role: official_loop_annotation
         split: dev
       Set02_video01.h264:
         file_id: 1VLA-zGKn7RNltJlBCtCMUBJkq5Hy6iaW
@@ -35,7 +35,7 @@ datasets:
         local_path: utfpr/Set02/Set02_video01.xml
         size_bytes: 46648
         drive_md5: 054caa13af8aa92f9eb07341f1c15306
-        role: official_radar_annotation
+        role: official_loop_annotation
         split: test
       Set03_video01.h264:
         file_id: 1z1X6Fpu1GRsGO9gT2hMWoO3NIIV0iPaP
@@ -51,7 +51,7 @@ datasets:
         local_path: utfpr/Set03/Set03_video01.xml
         size_bytes: 97473
         drive_md5: f88fedf32b6b43b38001890e67ffac29
-        role: official_radar_annotation
+        role: official_loop_annotation
         split: validation
       Set04_video01.h264:
         file_id: 1_uMleL5CzJjSi8AxfUNit5XaYZQMGB6G
@@ -67,7 +67,7 @@ datasets:
         local_path: utfpr/Set04/Set04_video01.xml
         size_bytes: 73890
         drive_md5: eaaf79f0e49f3c5e8830a5ff7852b41e
-        role: official_radar_annotation
+        role: official_loop_annotation
         split: test
       Set05_video01.h264:
         file_id: 1A7tl4BpDA35dXPYamEX-wxXCYDpCAE3-
@@ -83,7 +83,7 @@ datasets:
         local_path: utfpr/Set05/Set05_video01.xml
         size_bytes: 184566
         drive_md5: 76ca3c429f0a1f06c13d0bddac048969
-        role: official_radar_annotation
+        role: official_loop_annotation
         split: test
   tumtraf:
     root_folder_id: 1tUGV7SerUYJ-KKW5r0InVOC7vMNfGh-P

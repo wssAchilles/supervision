@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+import yaml
 from domain.detection.models import Detection, Detections
 from domain.speed.evidence import (
     AssociationStatus,
@@ -142,14 +143,14 @@ def test_association_audit_sample_is_deterministic_and_capped_at_30() -> None:
             clip="Set01_video01.h264",
             camera_id="utfpr_set01",
             measurement_id=f"measurement-{index:02d}",
-            measurement_line="radar_window",
+            measurement_line="utfpr_annotation_window",
             frame_index=index,
             frame_start=index,
             frame_end=index + 5,
             anchor_bbox_xyxy=(1.0, 2.0, 3.0, 4.0),
             class_name="vehicle",
             gt_speed_kmh=30.0 + index,
-            source="utfpr_official_radar",
+            source="utfpr_inductive_loop",
             eligible_group="Set01",
         )
         for index in range(40)
@@ -347,7 +348,7 @@ def test_load_utfpr_pilot_config_resolves_versioned_drive_assets() -> None:
     assert config.video_asset.local_path == "utfpr/Set01/Set01_video01.h264"
     assert config.video_asset.role == "main_benchmark_video"
     assert config.truth_asset.local_path == "utfpr/Set01/Set01_video01.xml"
-    assert config.truth_asset.role == "official_radar_annotation"
+    assert config.truth_asset.role == "official_loop_annotation"
     assert config.min_anchor_coverage == 0.90
     assert config.ambiguity_coverage_margin == 0.05
     assert config.pilot_only is True
@@ -368,6 +369,58 @@ def test_load_utfpr_pilot_config_rejects_duplicate_yaml_keys(tmp_path: Path) -> 
     )
 
     with pytest.raises(ValueError, match="duplicate YAML key: fps_override"):
+        prepare_utfpr.load_utfpr_pilot_config(config_path, set_id="Set01")
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("truth_speed_definition", "radar_frame_window_average"),
+        ("annotation_window_role", "sensor_measurement_window"),
+        ("annotation_window_endpoint_policy", "exclusive"),
+        ("measurement_geometry", "radar_frame_window_no_line"),
+    ],
+)
+def test_load_utfpr_pilot_config_rejects_protocol_semantic_drift(
+    tmp_path: Path,
+    field: str,
+    value: str,
+) -> None:
+    source_dir = Path("data/tests")
+    payload = yaml.safe_load(
+        (source_dir / "utfpr_evidence.yaml").read_text(encoding="utf-8")
+    )
+    payload["protocol"][field] = value
+    config_path = tmp_path / "utfpr_evidence.yaml"
+    config_path.write_text(yaml.safe_dump(payload, sort_keys=False), encoding="utf-8")
+    (tmp_path / "thesis_datasets.yaml").write_bytes(
+        (source_dir / "thesis_datasets.yaml").read_bytes()
+    )
+
+    with pytest.raises(ValueError, match="protocol semantics"):
+        prepare_utfpr.load_utfpr_pilot_config(config_path, set_id="Set01")
+
+
+def test_load_utfpr_pilot_config_rejects_legacy_radar_truth_role(
+    tmp_path: Path,
+) -> None:
+    source_dir = Path("data/tests")
+    config_path = tmp_path / "utfpr_evidence.yaml"
+    config_path.write_bytes(
+        (source_dir / "utfpr_evidence.yaml").read_bytes()
+    )
+    manifest = yaml.safe_load(
+        (source_dir / "thesis_datasets.yaml").read_text(encoding="utf-8")
+    )
+    manifest["datasets"]["utfpr"]["assets"]["Set01_video01.xml"]["role"] = (
+        "official_radar_annotation"
+    )
+    (tmp_path / "thesis_datasets.yaml").write_text(
+        yaml.safe_dump(manifest, sort_keys=False),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="official_loop_annotation"):
         prepare_utfpr.load_utfpr_pilot_config(config_path, set_id="Set01")
 
 
@@ -861,14 +914,14 @@ def test_bundle_publish_does_not_clobber_concurrent_empty_directory(
         clip="Set01_video01.h264",
         camera_id="utfpr_set01",
         measurement_id="measurement-1",
-        measurement_line="radar_window",
+        measurement_line="utfpr_annotation_window",
         frame_index=1,
         frame_start=1,
         frame_end=1,
         anchor_bbox_xyxy=(1.0, 2.0, 3.0, 4.0),
         class_name="car",
         gt_speed_kmh=30.0,
-        source="utfpr_official_radar",
+        source="utfpr_inductive_loop",
         eligible_group="Set01",
     )
     association = GroundTruthAssociation(

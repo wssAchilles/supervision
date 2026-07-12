@@ -24,6 +24,10 @@ def test_load_utfpr_dataset_sets_returns_frozen_five_set_contract(
 
     configs = prepare_utfpr.load_utfpr_dataset_sets(_CONFIG_PATH)
 
+    assert {config.truth_asset.role for config in configs} == {
+        "official_loop_annotation"
+    }
+
     assert [
         (
             config.set_id,
@@ -46,6 +50,32 @@ def test_load_utfpr_dataset_sets_returns_frozen_five_set_contract(
         ("Set04", "test", "Set04_video01.h264", "Set04_video01.xml", "utfpr_set04"),
         ("Set05", "test", "Set05_video01.h264", "Set05_video01.xml", "utfpr_set05"),
     ]
+
+
+def test_utfpr_protocol_freezes_loop_truth_and_local_annotation_window() -> None:
+    payload = yaml.safe_load(_CONFIG_PATH.read_text(encoding="utf-8"))
+
+    assert payload["protocol"] == {
+        "fps_override": 30.15,
+        "iframe_role": "association_anchor_only",
+        "truth_speed_definition": "inductive_loop_scalar",
+        "annotation_window_role": "association_and_local_prediction_aggregation",
+        "annotation_window_endpoint_policy": "local_inclusive",
+    }
+
+
+def test_utfpr_manifest_freezes_loop_role_and_private_mirror_license() -> None:
+    manifest = yaml.safe_load(_MANIFEST_PATH.read_text(encoding="utf-8"))
+    dataset = manifest["datasets"]["utfpr"]
+
+    assert dataset["license_status"] == (
+        "research_use_only_private_mirror_permission_unverified"
+    )
+    assert {
+        asset["role"]
+        for asset_id, asset in dataset["assets"].items()
+        if asset_id.endswith(".xml")
+    } == {"official_loop_annotation"}
 
 
 @pytest.mark.parametrize("schema_version", [True, 1.0])
@@ -91,6 +121,21 @@ def test_load_utfpr_dataset_sets_rejects_asset_split_leakage(
     manifest_path.write_text(yaml.safe_dump(payload, sort_keys=False), encoding="utf-8")
 
     with pytest.raises(ValueError, match="asset split differs from config for Set04"):
+        prepare_utfpr.load_utfpr_dataset_sets(config_path)
+
+
+def test_load_utfpr_dataset_sets_rejects_legacy_radar_truth_role(
+    tmp_path: Path,
+) -> None:
+    config_path = _copy_versioned_config(tmp_path)
+    manifest_path = tmp_path / _MANIFEST_PATH.name
+    payload = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+    payload["datasets"]["utfpr"]["assets"]["Set01_video01.xml"]["role"] = (
+        "official_radar_annotation"
+    )
+    manifest_path.write_text(yaml.safe_dump(payload, sort_keys=False), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="official_loop_annotation"):
         prepare_utfpr.load_utfpr_dataset_sets(config_path)
 
 

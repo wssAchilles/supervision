@@ -14,7 +14,7 @@ from infrastructure.benchmarks.utfpr import (
 FIXTURE = Path(__file__).parents[1] / "fixtures" / "benchmarks" / "utfpr" / "set01_minimal.xml"
 
 
-def test_load_ground_truth_maps_official_radar_events() -> None:
+def test_load_ground_truth_maps_legacy_radar_schema_to_inductive_loop_events() -> None:
     events = UTFPRSpeedAdapter().load_ground_truth(
         FIXTURE,
         set_id="Set01",
@@ -29,7 +29,7 @@ def test_load_ground_truth_maps_official_radar_events() -> None:
     event = events[1]
     assert event.dataset_id == "utfpr"
     assert event.camera_id == "utfpr_set01"
-    assert event.measurement_line == "radar_window"
+    assert event.measurement_line == "utfpr_annotation_window"
     assert event.frame_index == 71
     assert event.timestamp_s is None
     assert event.frame_start == 71
@@ -37,7 +37,7 @@ def test_load_ground_truth_maps_official_radar_events() -> None:
     assert event.anchor_bbox_xyxy == (1632.0, 930.0, 1738.0, 965.0)
     assert event.lane_id == "3"
     assert event.gt_speed_kmh == 56.65
-    assert event.source == "utfpr_official_radar"
+    assert event.source == "utfpr_inductive_loop"
     assert event.eligible_group == "Set01"
 
 
@@ -333,7 +333,7 @@ def test_canonicalize_utfpr_clip_only_removes_explicit_copy_suffix(
         '<radar frame_start="71" frame_end="111" speed="-1" />',
     ],
 )
-def test_load_ground_truth_skips_candidates_without_legal_radar_speed(
+def test_load_ground_truth_skips_legacy_schema_without_legal_loop_speed(
     tmp_path: Path,
     radar_xml: str,
 ) -> None:
@@ -406,7 +406,7 @@ def test_load_ground_truth_rejects_duplicate_raw_measurement(tmp_path: Path) -> 
         )
 
 
-def test_load_ground_truth_rejects_duplicate_radar_record_with_different_anchors(
+def test_load_ground_truth_rejects_duplicate_legacy_record_with_different_anchors(
     tmp_path: Path,
 ) -> None:
     radar_xml = '<radar frame_start="71" frame_end="111" speed="56.65" />'

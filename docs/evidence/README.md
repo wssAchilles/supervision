@@ -11,9 +11,29 @@ export SUPERVISION_BENCHMARK_ROOT=/absolute/path/to/BrnoCompSpeed/dataset
 
 ### UTFPR Set01 关联 pilot
 
-UTFPR Set01 使用官方 radar window 速度真值，并以车牌区域覆盖率冻结
-`measurement_id -> tracker_id` 关联。检测固定在 macOS Apple Silicon 的 MPS 后端；MPS
-不可用时命令会在视频解码前失败。
+UTFPR 论文 [DOI 10.1109/TITS.2016.2606369](https://doi.org/10.1109/TITS.2016.2606369)
+说明速度真值来自 inductive loop detector。XML 中的 `radar=True` 与 `<radar>` 是遗留
+schema 名称，不表示雷达传感器；其中 `speed` 是每辆车的线圈标量速度，不是
+`frame_start` 到 `frame_end` 的平均值。
+
+官方代码固定在
+[`7f1ac866d06c6b51dc55c16546d25f0e00c7b037`](https://github.com/dluvizon/vehicle-dsm/tree/7f1ac866d06c6b51dc55c16546d25f0e00c7b037)，
+其[遗留 XML 读取器](https://github.com/dluvizon/vehicle-dsm/blob/7f1ac866d06c6b51dc55c16546d25f0e00c7b037/gst-plugin/src/gtruth/vehicles.cpp)
+读取 `iframe`、`frame_start`、`frame_end` 与 `speed`。发布标注约定 `iframe` 为 0-based，
+`frame_start=iframe`、`frame_end=iframe+40`；该区间用于车辆标注与关联，`iframe` 只作
+关联 anchor。本地协议把区间端点解释为 inclusive，并在该 annotation window 内聚合
+预测；这是本地评测方法，不是传感器平均窗口。事件固定使用
+`source=utfpr_inductive_loop` 与 `measurement_line=utfpr_annotation_window`。
+
+官方 upstream 数据链接由代码仓库 README 分为
+[Part 1](https://drive.google.com/drive/folders/1xXgMhjpMUT-S7_-3BGwfiD4G2MvR9tKO)、
+[Part 2](https://drive.google.com/drive/folders/1wCEzHvO8D_bbxqxbr8U2KlK0VZZwW58P) 和
+[Part 3](https://drive.google.com/drive/folders/1mhHoKTX2Z6RQYCGxaWRT_W_gf-qGwJOZ)。
+`thesis_datasets.yaml` 当前 `source_url` 是私有 Drive mirror；其再托管许可尚未确认，
+不得把源码仓库的软件许可解释为数据许可。
+
+Set01 pilot 以车牌区域覆盖率冻结 `measurement_id -> tracker_id` 关联。检测固定在 macOS
+Apple Silicon 的 MPS 后端；MPS 不可用时命令会在视频解码前失败。
 
 ```bash
 PYTHONPATH=backend uv run python -m ops.evidence.prepare_utfpr \

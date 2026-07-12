@@ -5,8 +5,9 @@ asset_manifest: thesis_datasets.yaml
 protocol:
   fps_override: 30.15
   iframe_role: association_anchor_only
-  truth_speed_definition: radar_frame_window_average
-  measurement_geometry: radar_frame_window_no_line
+  truth_speed_definition: inductive_loop_scalar
+  annotation_window_role: association_and_local_prediction_aggregation
+  annotation_window_endpoint_policy: local_inclusive
 
 observation:
   chunk_size: 300

@@ -28,7 +28,10 @@ def canonicalize_utfpr_clip(clip: str) -> str:
 
 
 class UTFPRSpeedAdapter:
-    """Convert official UTFPR XML annotations into interval truth events."""
+    """Convert official UTFPR XML annotations into inductive-loop truth events.
+
+    The XML ``radar`` names are retained as legacy schema labels only.
+    """
 
     def load_ground_truth(
         self,
@@ -62,10 +65,10 @@ class UTFPRSpeedAdapter:
             if not _boolean(_attribute(vehicle, "radar"), "radar"):
                 continue
 
-            radar = vehicle.find("radar")
-            if radar is None:
+            legacy_radar = vehicle.find("radar")
+            if legacy_radar is None:
                 continue
-            speed = _legal_radar_speed(radar)
+            speed = _legal_loop_speed(legacy_radar)
             if speed is None:
                 continue
 
@@ -76,12 +79,17 @@ class UTFPRSpeedAdapter:
             if region is None:
                 raise ValueError(f"eligible vehicle {ordinal} has no region element")
             frame_start = _nonnegative_int(
-                _attribute(radar, "frame_start"),
+                _attribute(legacy_radar, "frame_start"),
                 "frame_start",
             )
-            frame_end = _nonnegative_int(_attribute(radar, "frame_end"), "frame_end")
+            frame_end = _nonnegative_int(
+                _attribute(legacy_radar, "frame_end"),
+                "frame_end",
+            )
             if frame_end <= frame_start:
-                raise ValueError("frame_end must be greater than frame_start for a radar window")
+                raise ValueError(
+                    "frame_end must be greater than frame_start for an annotation window"
+                )
             anchor_bbox = _region_bbox(region)
             class_name = "motorcycle" if motorcycle else "vehicle"
             raw_identity = (
@@ -103,9 +111,9 @@ class UTFPRSpeedAdapter:
                     clip=clip,
                     camera_id=f"utfpr_{set_id.lower()}",
                     measurement_id=measurement_id,
-                    measurement_line="radar_window",
+                    measurement_line="utfpr_annotation_window",
                     gt_speed_kmh=speed,
-                    source="utfpr_official_radar",
+                    source="utfpr_inductive_loop",
                     confidence=1.0,
                     frame_index=iframe,
                     lane_id=lane,
@@ -153,7 +161,9 @@ def build_utfpr_associations(
             or truth.frame_end is None
             or truth.anchor_bbox_xyxy is None
         ):
-            raise ValueError("UTFPR association truth requires anchor bbox and radar interval")
+            raise ValueError(
+                "UTFPR association truth requires anchor bbox and annotation interval"
+            )
         anchor_bbox = list(truth.anchor_bbox_xyxy)
         candidate_coverages: dict[int, float] = {}
         for row in by_frame.get(truth.frame_index, []):
@@ -362,8 +372,8 @@ def _positive_float(value: float, field: str) -> float:
     return number
 
 
-def _legal_radar_speed(radar: ET.Element) -> float | None:
-    value = radar.get("speed")
+def _legal_loop_speed(legacy_radar: ET.Element) -> float | None:
+    value = legacy_radar.get("speed")
     if value is None:
         return None
     try:

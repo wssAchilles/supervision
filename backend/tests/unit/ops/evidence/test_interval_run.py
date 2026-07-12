@@ -780,7 +780,7 @@ def _interval_inputs(
         clip="set01.mp4",
         camera_id="utfpr_set01",
         measurement_id="truth-interval",
-        measurement_line="radar_window",
+        measurement_line="utfpr_annotation_window",
         frame_index=5,
         frame_start=0,
         frame_end=10,
@@ -788,7 +788,7 @@ def _interval_inputs(
         class_name="vehicle",
         lane_id="1",
         gt_speed_kmh=36.0,
-        source="utfpr_official_radar",
+        source="utfpr_inductive_loop",
         eligible_group="Set01",
     )
     truth_path = tmp_path / "truth.csv"

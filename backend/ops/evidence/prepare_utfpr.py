@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from itertools import islice
+from pathlib import Path
 from typing import Protocol
 
 from domain.calibration.models import CalibrationPoint, HomographyResult
@@ -15,6 +16,25 @@ class EvidenceObservationProcessor(Protocol):
 
     def evidence_observations(self) -> list[dict[str, object]]:
         ...
+
+
+def inspect_video_frame_dimensions(video_path: Path) -> tuple[int, int]:
+    try:
+        import cv2  # type: ignore[import-not-found]
+    except ImportError as exc:
+        raise RuntimeError("opencv-python is required to inspect UTFPR videos") from exc
+
+    capture = cv2.VideoCapture(str(video_path))
+    if not capture.isOpened():
+        raise ValueError(f"could not open video: {video_path}")
+    try:
+        ok, frame = capture.read()
+        if not ok:
+            raise ValueError(f"could not decode first video frame: {video_path}")
+        height, width = frame.shape[:2]
+        return int(width), int(height)
+    finally:
+        capture.release()
 
 
 def build_utfpr_pixel_proxy(

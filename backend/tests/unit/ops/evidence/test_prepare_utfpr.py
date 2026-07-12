@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -75,3 +76,26 @@ def test_build_utfpr_pixel_proxy_rejects_nonpositive_frame_dimensions(
 ) -> None:
     with pytest.raises(ValueError, match="frame dimensions must be positive"):
         prepare_utfpr.build_utfpr_pixel_proxy(frame_width, frame_height)
+
+
+def test_inspect_video_frame_dimensions_uses_the_decoded_frame(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import cv2
+
+    class FakeCapture:
+        def isOpened(self) -> bool:
+            return True
+
+        def read(self) -> tuple[bool, np.ndarray]:
+            return True, np.zeros((1080, 1920, 3), dtype=np.uint8)
+
+        def release(self) -> None:
+            return None
+
+    monkeypatch.setattr(cv2, "VideoCapture", lambda _: FakeCapture())
+
+    assert prepare_utfpr.inspect_video_frame_dimensions(Path("set01.h264")) == (
+        1920,
+        1080,
+    )

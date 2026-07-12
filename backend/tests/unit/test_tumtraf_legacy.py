@@ -108,6 +108,25 @@ def test_r0_projected_labels_are_legacy_not_openlabel_and_map_jpg_to_png(tmp_pat
     assert frame.no_speed_ground_truth is True
 
 
+@pytest.mark.parametrize("invalid", [True, "0.10"])
+def test_projected_corners_reject_coerced_numeric_values(
+    tmp_path: Path,
+    invalid: object,
+) -> None:
+    corners = {name: list(point) for name, point in _NORMALIZED_CORNERS.items()}
+    corners["bottom_left_front"][0] = invalid
+
+    with pytest.raises(ValueError, match="values must be numeric"):
+        _load(
+            tmp_path,
+            _payload(corners=corners),
+            release="R0",
+            subset="R0_S1",
+            sensor_id="s040_camera_basler_north_16mm",
+            coordinate_mode="normalized",
+        )
+
+
 def test_openlabel_payload_is_rejected_by_legacy_gate(tmp_path: Path) -> None:
     module = _legacy()
     path = _write_json(tmp_path / "openlabel.json", {"openlabel": {"frames": {}}})

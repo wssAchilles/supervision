@@ -6,7 +6,8 @@ import math
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
+from numbers import Real
 from pathlib import Path
 from typing import Any
 
@@ -55,14 +56,13 @@ class InfraCalibration:
 @dataclass(frozen=True)
 class TimedSensorFrame:
     sensor: str
-    timestamp_s: float
+    timestamp_s: float | Decimal
     path: Path
 
     def __post_init__(self) -> None:
         if self.sensor not in {"radar_01", "lidar_01"}:
             raise ValueError(f"unsupported INFRA-3DRC sensor: {self.sensor}")
-        if not math.isfinite(self.timestamp_s):
-            raise ValueError("sensor timestamp must be finite")
+        _decimal_number(self.timestamp_s, "sensor timestamp")
 
 
 @dataclass(frozen=True)
@@ -210,30 +210,29 @@ def validate_dataset_layout(dataset_root: Path) -> tuple[InfraScene, ...]:
 
 
 def select_synchronized_frame(
-    camera_timestamp_s: float,
+    camera_timestamp_s: float | Decimal,
     candidates: Sequence[TimedSensorFrame],
     *,
-    max_delta_s: float = _MAX_SYNCHRONIZATION_DELTA_S,
+    max_delta_s: float | Decimal = _MAX_SYNCHRONIZATION_DELTA_S,
 ) -> TimedSensorFrame:
-    if not math.isfinite(camera_timestamp_s):
-        raise ValueError("camera timestamp must be finite")
-    if not math.isfinite(max_delta_s) or max_delta_s < 0:
-        raise ValueError("max synchronization delta must be finite and non-negative")
-    if max_delta_s > _MAX_SYNCHRONIZATION_DELTA_S:
+    camera_timestamp = _decimal_number(camera_timestamp_s, "camera timestamp")
+    max_delta = _decimal_number(max_delta_s, "max synchronization delta")
+    if max_delta < 0:
+        raise ValueError("max synchronization delta must be finite numeric and non-negative")
+    if max_delta > Decimal(str(_MAX_SYNCHRONIZATION_DELTA_S)):
         raise ValueError("max synchronization delta must not exceed 0.050s")
     if not candidates:
         raise ValueError("synchronized sensor frame is missing")
     if len({frame.sensor for frame in candidates}) != 1:
         raise ValueError("synchronization candidates must belong to one sensor")
 
-    camera_timestamp = Decimal(str(camera_timestamp_s))
     deltas = [
-        (abs(Decimal(str(frame.timestamp_s)) - camera_timestamp), frame)
+        (abs(_decimal_number(frame.timestamp_s, "sensor timestamp") - camera_timestamp), frame)
         for frame in candidates
     ]
     nearest_delta = min(delta for delta, _ in deltas)
-    if nearest_delta > Decimal(str(max_delta_s)):
-        raise ValueError(f"synchronization delta exceeds {max_delta_s:.3f}s")
+    if nearest_delta > max_delta:
+        raise ValueError(f"synchronization delta exceeds {max_delta:.3f}s")
     nearest = [frame for delta, frame in deltas if delta == nearest_delta]
     if len(nearest) != 1:
         raise ValueError("synchronization is ambiguous between equidistant frames")
@@ -400,10 +399,19 @@ def _array(
 ) -> NDArray[np.float64]:
     if isinstance(value, str):
         value = _literal_sequence(value, field)
-    try:
+    if isinstance(value, np.ndarray) and (
+        np.issubdtype(value.dtype, np.integer)
+        or np.issubdtype(value.dtype, np.floating)
+    ):
         array = np.asarray(value, dtype=np.float64)
-    except (TypeError, ValueError) as exc:
-        raise ValueError(f"{field} must be numeric") from exc
+    else:
+        try:
+            raw_array = np.asarray(value, dtype=object)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{field} must be numeric") from exc
+        if any(not _is_real_number(item) for item in raw_array.flat):
+            raise ValueError(f"{field} must be numeric")
+        array = np.asarray(value, dtype=np.float64)
     if shape[0] == -1:
         valid_shape = array.ndim == len(shape) and array.shape[1:] == shape[1:]
     else:
@@ -464,10 +472,9 @@ def _bbox(value: Any) -> tuple[float, float, float, float]:
     sequence = _literal_sequence(value, "bbox")
     if len(sequence) != 4:
         raise ValueError("bbox must be [x, y, width, height]")
-    try:
-        x, y, width, height = (float(item) for item in sequence)
-    except (TypeError, ValueError) as exc:
-        raise ValueError("bbox values must be numeric") from exc
+    if any(not _is_real_number(item) for item in sequence):
+        raise ValueError("bbox values must be numeric")
+    x, y, width, height = (float(item) for item in sequence)
     if not all(math.isfinite(item) for item in (x, y, width, height)):
         raise ValueError("bbox values must be finite")
     if width <= 0 or height <= 0:
@@ -526,11 +533,26 @@ def _radar_points(value: Any) -> tuple[tuple[float, float, float], ...]:
     for raw_point in value:
         if not isinstance(raw_point, (list, tuple)) or len(raw_point) != 9:
             raise ValueError("radar points must contain exactly 9 columns")
-        try:
-            point = tuple(float(item) for item in raw_point)
-        except (TypeError, ValueError) as exc:
-            raise ValueError("radar point values must be numeric") from exc
+        if any(not _is_real_number(item) for item in raw_point):
+            raise ValueError("radar point values must be numeric")
+        point = tuple(float(item) for item in raw_point)
         if not all(math.isfinite(item) for item in point):
             raise ValueError("radar point values must be finite")
         points.append((point[6], point[7], point[8]))
     return tuple(points)
+
+
+def _is_real_number(value: Any) -> bool:
+    return not isinstance(value, bool) and isinstance(value, (Real, Decimal))
+
+
+def _decimal_number(value: Any, field: str) -> Decimal:
+    if not _is_real_number(value):
+        raise ValueError(f"{field} must be finite numeric")
+    try:
+        number = Decimal(str(value))
+    except (InvalidOperation, ValueError) as exc:
+        raise ValueError(f"{field} must be finite numeric") from exc
+    if not number.is_finite():
+        raise ValueError(f"{field} must be finite numeric")
+    return number

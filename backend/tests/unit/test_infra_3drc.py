@@ -3,6 +3,8 @@ from __future__ import annotations
 import importlib
 import json
 from dataclasses import asdict
+from decimal import Decimal
+from fractions import Fraction
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -138,6 +140,22 @@ def test_calibration_rejects_wrong_shapes_and_non_finite_values(
         module.load_calibration(path, scene_id="INFRA-3DRC_scene-01")
 
 
+@pytest.mark.parametrize("invalid", [True, "1.0"])
+def test_calibration_rejects_coerced_numeric_values(
+    tmp_path: Path,
+    invalid: object,
+) -> None:
+    module = _infra()
+    payload = _calibration_payload()
+    payload["calibration"][0]["T"][0][0] = invalid
+
+    with pytest.raises(ValueError, match="must be numeric"):
+        module.load_calibration(
+            _write_json(tmp_path / "calibration.json", payload),
+            scene_id="INFRA-3DRC_scene-01",
+        )
+
+
 def test_project_points_uses_sensor_to_camera_direction_and_rejects_invalid_pixels() -> None:
     module = _infra()
     transform = np.array(
@@ -165,6 +183,29 @@ def test_project_points_uses_sensor_to_camera_direction_and_rejects_invalid_pixe
     ]
     assert result.coverage == pytest.approx(1 / 3)
     assert result.claim_scope == "projection_coverage_sanity_only"
+
+
+def test_numeric_ndarray_projection_avoids_object_boxing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    module = _infra()
+    original_asarray = module.np.asarray
+
+    def tracked_asarray(value: Any, dtype: Any = None) -> Any:
+        assert dtype is not object
+        return original_asarray(value, dtype=dtype)
+
+    monkeypatch.setattr(module.np, "asarray", tracked_asarray)
+
+    result = module.project_points(
+        np.array([[0.0, 0.0, 10.0]], dtype=np.float64),
+        sensor_to_camera=np.eye(3, 4, dtype=np.float64),
+        camera_matrix=np.eye(3, dtype=np.float64),
+        distortion=np.zeros(5, dtype=np.float64),
+        image_size=(100, 80),
+    )
+
+    assert result.accepted_indices == (0,)
 
 
 def test_project_points_matches_official_matrix_projection_with_nonzero_distortion() -> None:
@@ -232,6 +273,53 @@ def test_synchronization_accepts_exact_50ms_boundary() -> None:
     assert selected == frame
 
 
+def test_synchronization_accepts_decimal_50ms_hard_limit() -> None:
+    module = _infra()
+    frame = module.TimedSensorFrame("radar_01", Decimal("9.95"), Path("radar.pcd"))
+
+    selected = module.select_synchronized_frame(
+        Decimal("10.0"),
+        [frame],
+        max_delta_s=Decimal("0.050"),
+    )
+
+    assert selected == frame
+
+
+def test_synchronization_rejects_unparseable_real_type() -> None:
+    module = _infra()
+    frame = module.TimedSensorFrame("radar_01", 9.99, Path("radar.pcd"))
+
+    with pytest.raises(ValueError, match="delta must be finite numeric"):
+        module.select_synchronized_frame(10.0, [frame], max_delta_s=Fraction(1, 20))
+
+
+@pytest.mark.parametrize("invalid", [True, "9.95"])
+def test_sensor_frame_rejects_coerced_timestamp_values(invalid: object) -> None:
+    module = _infra()
+
+    with pytest.raises(ValueError, match="sensor timestamp must be finite numeric"):
+        module.TimedSensorFrame("radar_01", invalid, Path("radar.pcd"))
+
+
+@pytest.mark.parametrize("invalid", [True, "10.0"])
+def test_synchronization_rejects_coerced_camera_timestamps(invalid: object) -> None:
+    module = _infra()
+    frame = module.TimedSensorFrame("radar_01", 9.99, Path("radar.pcd"))
+
+    with pytest.raises(ValueError, match="camera timestamp must be finite numeric"):
+        module.select_synchronized_frame(invalid, [frame])
+
+
+@pytest.mark.parametrize("invalid", [True, "0.05"])
+def test_synchronization_rejects_coerced_max_delta_values(invalid: object) -> None:
+    module = _infra()
+    frame = module.TimedSensorFrame("radar_01", 9.99, Path("radar.pcd"))
+
+    with pytest.raises(ValueError, match="delta must be finite numeric"):
+        module.select_synchronized_frame(10.0, [frame], max_delta_s=invalid)
+
+
 def test_synchronization_rejects_any_value_above_50ms() -> None:
     module = _infra()
     frame = module.TimedSensorFrame("radar_01", 9.9499999999995, Path("radar.pcd"))
@@ -246,6 +334,18 @@ def test_synchronization_rejects_attempt_to_relax_50ms_hard_limit() -> None:
 
     with pytest.raises(ValueError, match="must not exceed 0.050s"):
         module.select_synchronized_frame(10.0, [frame], max_delta_s=0.051)
+
+
+def test_synchronization_rejects_decimal_excess_above_50ms() -> None:
+    module = _infra()
+    frame = module.TimedSensorFrame("radar_01", 9.99, Path("radar.pcd"))
+
+    with pytest.raises(ValueError, match="must not exceed 0.050s"):
+        module.select_synchronized_frame(
+            10.0,
+            [frame],
+            max_delta_s=Decimal("0.050000000000000001"),
+        )
 
 
 @pytest.mark.parametrize(
@@ -299,6 +399,60 @@ def test_frame_objects_join_camera_and_radar_by_det_or_track_id(tmp_path: Path) 
     assert [item.association_key for item in objects] == ["det_id:11", "track_id:102"]
     assert objects[0].bbox_xywh == (40.0, 30.0, 20.0, 20.0)
     assert objects[0].radar_points_xyz == ((0.0, 0.0, 10.0),)
+
+
+@pytest.mark.parametrize("invalid", [True, "40"])
+def test_frame_objects_rejects_coerced_bbox_values(
+    tmp_path: Path,
+    invalid: object,
+) -> None:
+    module = _infra()
+    camera = {
+        "image": {"id": 7, "width": 100, "height": 80},
+        "annotations": [{"image_id": 7, "det_id": 11, "bbox": [invalid, 30, 20, 20]}],
+    }
+    radar = {
+        "image": {"id": 7},
+        "radar_pcd_metadata": {
+            "fields": list(module._RADAR_FIELDS),
+            "dtypes": list(module._RADAR_DTYPES),
+        },
+        "objects": [{"det_id": 11, "points": [[0] * 9]}],
+    }
+
+    with pytest.raises(ValueError, match="bbox values must be numeric"):
+        module.load_frame_objects(
+            _write_json(tmp_path / "camera.json", camera),
+            _write_json(tmp_path / "radar.json", radar),
+        )
+
+
+@pytest.mark.parametrize("invalid", [True, "0"])
+def test_frame_objects_rejects_coerced_radar_point_values(
+    tmp_path: Path,
+    invalid: object,
+) -> None:
+    module = _infra()
+    camera = {
+        "image": {"id": 7, "width": 100, "height": 80},
+        "annotations": [{"image_id": 7, "det_id": 11, "bbox": [40, 30, 20, 20]}],
+    }
+    point = [0] * 9
+    point[6] = invalid
+    radar = {
+        "image": {"id": 7},
+        "radar_pcd_metadata": {
+            "fields": list(module._RADAR_FIELDS),
+            "dtypes": list(module._RADAR_DTYPES),
+        },
+        "objects": [{"det_id": 11, "points": [point]}],
+    }
+
+    with pytest.raises(ValueError, match="radar point values must be numeric"):
+        module.load_frame_objects(
+            _write_json(tmp_path / "camera.json", camera),
+            _write_json(tmp_path / "radar.json", radar),
+        )
 
 
 def test_radar_string_metadata_uses_literal_eval_only(tmp_path: Path) -> None:

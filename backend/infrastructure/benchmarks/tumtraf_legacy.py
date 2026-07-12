@@ -339,10 +339,11 @@ def _nonempty_string(value: Any, field: str) -> str:
 def _point(value: Any, field: str) -> tuple[float, float]:
     if not isinstance(value, (list, tuple)) or len(value) != 2:
         raise ValueError(f"{field} must be an [x, y] pair")
-    try:
-        x, y = float(value[0]), float(value[1])
-    except (TypeError, ValueError) as exc:
-        raise ValueError(f"{field} values must be numeric") from exc
+    if any(
+        isinstance(item, bool) or not isinstance(item, (int, float)) for item in value
+    ):
+        raise ValueError(f"{field} values must be numeric")
+    x, y = float(value[0]), float(value[1])
     if not math.isfinite(x) or not math.isfinite(y):
         raise ValueError(f"{field} values must be finite")
     return x, y

@@ -12,11 +12,18 @@ from ops.evidence import prepare_utfpr
 class FakeEvidenceProcessor:
     def __init__(self) -> None:
         self.batch_sizes: list[int] = []
+        self.reset_flags: list[bool] = []
         self._observations: list[dict[str, object]] = []
 
-    def process_frames(self, frames: Iterable[VideoFrame]) -> dict[str, object]:
+    def process_frames(
+        self,
+        frames: Iterable[VideoFrame],
+        *,
+        reset_evidence_geometry_state: bool = True,
+    ) -> dict[str, object]:
         batch = list(frames)
         self.batch_sizes.append(len(batch))
+        self.reset_flags.append(reset_evidence_geometry_state)
         self._observations = [
             {"frame_index": frame.frame_index, "timestamp_s": frame.timestamp_sec}
             for frame in batch
@@ -41,6 +48,7 @@ def test_collect_evidence_observations_processes_frames_in_bounded_batches() -> 
     )
 
     assert processor.batch_sizes == [2, 2, 1]
+    assert processor.reset_flags == [True, False, False]
     assert [row["frame_index"] for row in observations] == [1, 2, 3, 4, 5]
 
 

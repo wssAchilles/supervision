@@ -16,7 +16,12 @@ _UTFPR_VEHICLE_CLASS_IDS = {2, 3, 5, 7}
 
 
 class EvidenceObservationProcessor(Protocol):
-    def process_frames(self, frames: Iterable[VideoFrame]) -> object:
+    def process_frames(
+        self,
+        frames: Iterable[VideoFrame],
+        *,
+        reset_evidence_geometry_state: bool = True,
+    ) -> object:
         ...
 
     def evidence_observations(self) -> list[dict[str, object]]:
@@ -114,7 +119,12 @@ def collect_evidence_observations(
         raise ValueError("chunk_size must be positive")
     observations: list[dict[str, object]] = []
     iterator = iter(frames)
+    reset_evidence_geometry_state = True
     while batch := list(islice(iterator, chunk_size)):
-        processor.process_frames(batch)
+        processor.process_frames(
+            batch,
+            reset_evidence_geometry_state=reset_evidence_geometry_state,
+        )
         observations.extend(processor.evidence_observations())
+        reset_evidence_geometry_state = False
     return observations

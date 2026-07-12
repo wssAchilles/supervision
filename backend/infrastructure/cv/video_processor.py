@@ -353,11 +353,17 @@ class SupervisionVideoProcessor:
     def evidence_observations(self) -> list[dict[str, object]]:
         return deepcopy(self._evidence_observations)
 
-    def process_frames(self, frames: Iterable[VideoFrame]) -> dict[str, Any]:
+    def process_frames(
+        self,
+        frames: Iterable[VideoFrame],
+        *,
+        reset_evidence_geometry_state: bool = True,
+    ) -> dict[str, Any]:
         latest_report: dict[str, Any] | None = None
         self.frame_reports = []
         self._evidence_observations = []
-        self._evidence_ground_contact_corrector = GroundContactCorrector()
+        if reset_evidence_geometry_state:
+            self._evidence_ground_contact_corrector = GroundContactCorrector()
         render_frames: list[object] = []
         try:
             for frame in frames:

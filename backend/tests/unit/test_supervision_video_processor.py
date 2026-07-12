@@ -152,6 +152,55 @@ def test_opencv_frame_source_rejects_invalid_fps_override(fps_override: float) -
         OpenCVVideoFrameSource("raw.h264", fps_override=fps_override)
 
 
+def test_process_frames_can_preserve_evidence_state_across_batches() -> None:
+    calibration = CalibrationService().compute_homography(
+        [
+            CalibrationPoint(0, 0, 0, 0),
+            CalibrationPoint(100, 0, 100, 0),
+            CalibrationPoint(100, 100, 100, 100),
+            CalibrationPoint(0, 100, 0, 100),
+        ]
+    )
+    processor = SupervisionVideoProcessor(
+        detector=FakeDetector(),
+        adapter=FakeAdapter(),
+        calibration=calibration,
+        zone=ZoneConfig("tracking_only", [0, 0], [100, 0]),
+        fps=30.15,
+        frame_width=100,
+        frame_height=100,
+        calibration_context={
+            "calibration_source": "utfpr_pixel_proxy",
+            "calibration_trusted": False,
+        },
+        trajectory_reconstruction_enabled=False,
+    )
+
+    processor.process_frames(
+        [
+            VideoFrame(
+                np.zeros((8, 8, 3), dtype=np.uint8),
+                frame_index=1,
+                timestamp_sec=1 / 30.15,
+            )
+        ]
+    )
+    processor.process_frames(
+        [
+            VideoFrame(
+                np.zeros((8, 8, 3), dtype=np.uint8),
+                frame_index=2,
+                timestamp_sec=2 / 30.15,
+            )
+        ],
+        reset_evidence_geometry_state=False,
+    )
+
+    assert processor.evidence_observations()[0]["ground_contact_point"] == pytest.approx(
+        [25.16, 9.6]
+    )
+
+
 def test_supervision_video_processor_generates_math_enriched_frame_report() -> None:
     calibration = CalibrationService().compute_homography(
         [

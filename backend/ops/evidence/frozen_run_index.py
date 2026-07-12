@@ -245,8 +245,7 @@ def _read_regular_file_without_symlinks(path: Path) -> tuple[Path, bytes]:
     source_path = Path(os.path.abspath(path))
     if len(source_path.parts) < 2:
         raise ValueError("frozen run index must be a regular file")
-    directory_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
-    directory_fd = os.open(source_path.anchor, directory_flags)
+    directory_fd = os.open(source_path.anchor, _directory_open_flags())
     try:
         for component in source_path.parts[1:-1]:
             next_fd = _open_verified_component(directory_fd, component, directory=True)
@@ -278,9 +277,8 @@ def _open_verified_component(parent_fd: int, name: str, *, directory: bool) -> i
         if directory:
             raise ValueError("frozen run index parent directory is invalid")
         raise ValueError("frozen run index must be a regular file")
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-    if directory:
-        flags |= getattr(os, "O_DIRECTORY", 0)
+    flags = _directory_open_flags() if directory else os.O_RDONLY
+    flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     descriptor = os.open(name, flags, dir_fd=parent_fd)
     try:
         opened = os.fstat(descriptor)
@@ -290,6 +288,14 @@ def _open_verified_component(parent_fd: int, name: str, *, directory: bool) -> i
         os.close(descriptor)
         raise
     return descriptor
+
+
+def _directory_open_flags() -> int:
+    for name in ("O_PATH", "O_SEARCH", "O_EXEC"):
+        flag = getattr(os, name, None)
+        if isinstance(flag, int):
+            return flag | getattr(os, "O_DIRECTORY", 0)
+    return os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
 
 
 def _file_identity(path_stat: os.stat_result) -> tuple[int, int, int]:

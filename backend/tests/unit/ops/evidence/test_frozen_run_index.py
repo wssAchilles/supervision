@@ -45,6 +45,22 @@ def test_frozen_run_index_loads_strict_utfpr_calibration_contract(tmp_path: Path
     assert index.source_path == path.resolve()
 
 
+@pytest.mark.skipif(os.name != "posix", reason="requires POSIX directory permissions")
+def test_frozen_run_index_traverses_execute_only_parent(tmp_path: Path) -> None:
+    from ops.evidence.frozen_run_index import FrozenRunIndex
+
+    parent = tmp_path / "execute-only"
+    parent.mkdir()
+    path = _write_index(parent)
+    parent.chmod(0o111)
+    try:
+        index = FrozenRunIndex.from_yaml(path)
+    finally:
+        parent.chmod(0o700)
+
+    assert index.contract_sha256 == canonical_hash(_valid_contract())
+
+
 @pytest.mark.parametrize("link_kind", ["leaf", "ancestor"])
 def test_frozen_run_index_rejects_symlinked_path_components(
     tmp_path: Path,

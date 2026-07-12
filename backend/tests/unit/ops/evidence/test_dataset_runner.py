@@ -978,6 +978,49 @@ def test_post_run_failure_voids_and_retains_the_complete_attempt(
         assert manifest["formal_status"] == "invalid"
 
 
+def test_voided_status_write_failure_still_invalidates_and_moves_attempt(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fixture = _dataset_fixture(tmp_path)
+    _patch_fixture_config_and_clean_repo(monkeypatch, fixture)
+    real_write_attempt = run_dataset_benchmark._write_attempt
+
+    def fail_voided_write(
+        path: Path,
+        *,
+        status: str,
+        error: str | None = None,
+    ) -> None:
+        if status == "voided":
+            raise OSError("voided status write failed")
+        real_write_attempt(path, status=status, error=error)
+
+    monkeypatch.setattr(run_dataset_benchmark, "_write_attempt", fail_voided_write)
+    monkeypatch.setattr(
+        run_dataset_benchmark,
+        "aggregate_ablation_runs",
+        lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("aggregate failed")),
+    )
+
+    with pytest.raises(ExceptionGroup, match="dataset attempt cleanup failed") as caught:
+        run_dataset_benchmark.run_dataset_benchmark(_fixture_argv(fixture))
+
+    assert [str(error) for error in caught.value.exceptions] == [
+        "aggregate failed",
+        "voided status write failed",
+    ]
+    invalid = next((fixture.output_root / ".invalid").iterdir())
+    assert json.loads((invalid / "attempt.json").read_text(encoding="utf-8"))["status"] == (
+        "running"
+    )
+    for profile in _PROFILES:
+        manifest = json.loads(
+            (invalid / "runs" / profile / "manifest.json").read_text(encoding="utf-8")
+        )
+        assert manifest["formal_status"] == "invalid"
+
+
 def test_publication_collision_preserves_existing_target_and_verified_attempt(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1005,7 +1048,7 @@ def test_publication_collision_preserves_existing_target_and_verified_attempt(
     )
 
 
-def test_failed_invalid_finalization_preserves_staging_attempt(
+def test_failed_invalid_finalization_still_moves_attempt_and_preserves_errors(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1031,16 +1074,18 @@ def test_failed_invalid_finalization_preserves_staging_attempt(
     monkeypatch.setattr(run_dataset_benchmark, "finalize_evidence_run", finalize_or_fail)
     monkeypatch.setattr(run_dataset_benchmark, "aggregate_ablation_runs", fail_aggregate)
 
-    with pytest.raises(ExceptionGroup, match="failed to invalidate formal runs"):
+    with pytest.raises(ExceptionGroup, match="dataset attempt cleanup failed") as caught:
         run_dataset_benchmark.run_dataset_benchmark(_fixture_argv(fixture))
 
-    staging = fixture.output_root / ".staging" / "batch-id"
-    assert staging.is_dir()
+    assert str(caught.value.exceptions[0]) == "aggregate failed"
+    assert "failed to invalidate formal runs" in str(caught.value.exceptions[1])
+    invalid = fixture.output_root / ".invalid" / "batch-id"
+    assert invalid.is_dir()
     assert invalidation_calls == list(_PROFILES)
-    assert json.loads((staging / "attempt.json").read_text(encoding="utf-8"))["status"] == (
+    assert json.loads((invalid / "attempt.json").read_text(encoding="utf-8"))["status"] == (
         "voided"
     )
-    assert not (fixture.output_root / ".invalid" / "batch-id").exists()
+    assert not (fixture.output_root / ".staging" / "batch-id").exists()
     assert not (fixture.output_root / ".verified" / "batch-id").exists()
     assert not (fixture.output_root / "batch-id").exists()
 
@@ -1067,9 +1112,11 @@ def test_invalid_attempt_collision_preserves_staging_and_existing_target(
         lambda *args, **kwargs: (_ for _ in ()).throw(ValueError("admission failed")),
     )
 
-    with pytest.raises(FileExistsError):
+    with pytest.raises(ExceptionGroup, match="dataset attempt cleanup failed") as caught:
         run_dataset_benchmark.run_dataset_benchmark(_argv(tmp_path, split="dev", formal=False))
 
+    assert str(caught.value.exceptions[0]) == "admission failed"
+    assert isinstance(caught.value.exceptions[1], FileExistsError)
     staging = output_root / ".staging" / "batch-id"
     assert staging.is_dir()
     assert json.loads((staging / "attempt.json").read_text(encoding="utf-8"))["status"] == (

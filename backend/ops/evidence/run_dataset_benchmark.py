@@ -334,13 +334,25 @@ def run_dataset_benchmark(
         rename_directory_noreplace(aggregate_part, staging / "aggregate")
         _write_attempt(staging, status="verified")
     except BaseException as exc:
-        _write_attempt(staging, status="voided", error=str(exc))
+        cleanup_errors: list[BaseException] = []
+        try:
+            _write_attempt(staging, status="voided", error=str(exc))
+        except BaseException as cleanup_error:
+            cleanup_errors.append(cleanup_error)
         if protocol is not None:
             try:
                 _invalidate_formal_runs(run_dirs, str(exc))
-            except BaseException as invalidation_error:
-                raise invalidation_error from exc
-        _move_invalid_attempt(staging, args.output_root / ".invalid" / attempt_id)
+            except BaseException as cleanup_error:
+                cleanup_errors.append(cleanup_error)
+        try:
+            _move_invalid_attempt(staging, args.output_root / ".invalid" / attempt_id)
+        except BaseException as cleanup_error:
+            cleanup_errors.append(cleanup_error)
+        if cleanup_errors:
+            raise BaseExceptionGroup(
+                "dataset attempt cleanup failed",
+                [exc, *cleanup_errors],
+            ) from None
         raise
 
     verified = args.output_root / ".verified" / attempt_id

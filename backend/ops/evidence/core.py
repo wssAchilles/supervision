@@ -712,7 +712,12 @@ def verify_run(
             errors.append(str(exc))
             truth_match_load_failed = True
     configuration = manifest.get("configuration")
-    if configuration is not None:
+    if configuration is None:
+        if require_formal or (
+            manifest_formal_state and manifest.get("dataset_split") == "test"
+        ):
+            errors.append("formal run requires configuration mapping")
+    else:
         if not isinstance(configuration, dict):
             errors.append("invalid configuration: expected an object")
         elif manifest.get("configuration_hash") != canonical_hash(configuration):
@@ -926,10 +931,14 @@ def _validate_interval_calibration_source(manifest: Mapping[str, Any]) -> None:
     if type(sample_count) is not int or sample_count < len(block_ids):
         raise ValueError("sample_count must cover every validation block")
     bootstrap = source["cluster_bootstrap"]
-    if not isinstance(bootstrap, Mapping) or dict(bootstrap) != {
-        "iterations": 10_000,
-        "seed": 0,
-    }:
+    if not isinstance(bootstrap, Mapping) or set(bootstrap) != {"iterations", "seed"}:
+        raise ValueError("cluster_bootstrap must use 10000 iterations and seed 0")
+    if (
+        type(bootstrap["iterations"]) is not int
+        or bootstrap["iterations"] != 10_000
+        or type(bootstrap["seed"]) is not int
+        or bootstrap["seed"] != 0
+    ):
         raise ValueError("cluster_bootstrap must use 10000 iterations and seed 0")
 
 

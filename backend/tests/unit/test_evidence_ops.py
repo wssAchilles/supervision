@@ -799,14 +799,8 @@ def test_verify_run_rejects_tampered_interval_calibration(tmp_path: Path) -> Non
     assert any("interval_calibration_hash mismatch" in error for error in verify_run(run_dir))
 
 
-def test_formal_utfpr_test_interval_run_requires_calibration(tmp_path: Path) -> None:
-    truth = replace(
-        _interval_truth(),
-        clip="set02.mp4",
-        camera_id="utfpr_set02",
-        anchor_bbox_xyxy=(10.0, 20.0, 30.0, 40.0),
-        eligible_group="Set02",
-    )
+def _write_formal_utfpr_interval_run(tmp_path: Path) -> Path:
+    truth = replace(_interval_truth(), anchor_bbox_xyxy=(10.0, 20.0, 30.0, 40.0))
     match = SpeedGroundTruthMatch(
         run_id="fixture-run",
         status=MatchStatus.MATCHED,
@@ -828,6 +822,15 @@ def test_formal_utfpr_test_interval_run_requires_calibration(tmp_path: Path) -> 
         "dataset_split": "test",
         "input_mode": "interval_association",
     }
+    contract_hash = "a" * 64
+    calibration_source = {
+        "frozen_contract_sha256": contract_hash,
+        "frozen_source_hash": "b" * 64,
+        "input_sha256": "c" * 64,
+        "validation_block_ids": ["set03-block-a", "set03-block-b"],
+        "sample_count": 2,
+        "cluster_bootstrap": {"iterations": 10_000, "seed": 0},
+    }
     run_dir = tmp_path / "fixture-run"
     write_evidence_run(
         run_dir,
@@ -837,27 +840,73 @@ def test_formal_utfpr_test_interval_run_requires_calibration(tmp_path: Path) -> 
         provenance={
             "run_id": "fixture-run",
             "formal": True,
+            "dataset_split": "test",
+            "statistical_protocol_hash": contract_hash,
             "configuration": configuration,
             "configuration_hash": canonical_hash(configuration),
+            "interval_calibration_source": calibration_source,
+            "interval_calibration_source_hash": canonical_hash(calibration_source),
         },
+        interval_calibration=IntervalCalibration(1.0, 2.5),
     )
+    return run_dir
 
-    assert "formal UTFPR test interval run requires interval_calibration" in verify_run(
-        run_dir,
-        require_formal=True,
-    )
+
+@pytest.mark.parametrize(
+    ("deleted_fields", "message"),
+    [
+        (
+            ("configuration", "configuration_hash"),
+            "formal run requires configuration mapping",
+        ),
+        (
+            ("interval_calibration", "interval_calibration_hash"),
+            "formal UTFPR test interval run requires interval_calibration",
+        ),
+        (
+            ("interval_calibration_source", "interval_calibration_source_hash"),
+            "formal UTFPR test interval run requires interval_calibration_source",
+        ),
+    ],
+)
+def test_formal_utfpr_test_interval_run_rejects_deleted_provenance(
+    tmp_path: Path,
+    deleted_fields: tuple[str, ...],
+    message: str,
+) -> None:
+    run_dir = _write_formal_utfpr_interval_run(tmp_path)
     manifest_path = run_dir / "manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    calibration_payload = {
-        "p50_radius": 0.67448975,
-        "p90_radius": 1.64485363,
-    }
-    manifest["interval_calibration"] = calibration_payload
-    manifest["interval_calibration_hash"] = canonical_hash(calibration_payload)
+    for field_name in deleted_fields:
+        manifest.pop(field_name)
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
 
-    assert "formal UTFPR test interval run requires interval_calibration_source" in verify_run(
-        run_dir, require_formal=True
+    assert message in verify_run(run_dir, require_formal=True)
+
+
+@pytest.mark.parametrize(
+    "cluster_bootstrap",
+    [
+        {"iterations": 10_000.0, "seed": 0},
+        {"iterations": 10_000, "seed": False},
+        {"iterations": 10_000, "seed": 0.0},
+    ],
+)
+def test_formal_utfpr_test_interval_run_rejects_non_integer_bootstrap_contract(
+    tmp_path: Path,
+    cluster_bootstrap: dict[str, object],
+) -> None:
+    run_dir = _write_formal_utfpr_interval_run(tmp_path)
+    manifest_path = run_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    source = manifest["interval_calibration_source"]
+    source["cluster_bootstrap"] = cluster_bootstrap
+    manifest["interval_calibration_source_hash"] = canonical_hash(source)
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    assert any(
+        "cluster_bootstrap must use 10000 iterations and seed 0" in error
+        for error in verify_run(run_dir, require_formal=True)
     )
 
 

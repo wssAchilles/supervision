@@ -100,6 +100,7 @@ def test_r0_projected_labels_are_legacy_not_openlabel_and_map_jpg_to_png(tmp_pat
         coordinate_mode="normalized",
     )
 
+    assert frame.coordinate_mode == "normalized"
     assert frame.schema_kind == "projected_only"
     assert frame.media_path is not None
     assert frame.media_path.name == "1650000000_s040_camera_basler_north_16mm.png"
@@ -160,6 +161,16 @@ def test_schema_classifier_rejects_mixed_label_shapes() -> None:
         module.classify_legacy_schema(payload)
 
 
+@pytest.mark.parametrize("field", ["dimension", "location", "orientation"])
+def test_camera_3d_rejects_empty_required_mappings(field: str) -> None:
+    module = _legacy()
+    payload = _payload(include_box3d=True)
+    payload["labels"][0]["box3d"][field] = {}
+
+    with pytest.raises(ValueError, match=rf"box3d\.{field}.*non-empty"):
+        module.classify_legacy_schema(payload)
+
+
 @pytest.mark.parametrize(
     ("release", "mode", "error"),
     [("R0", "pixel", "R0 requires normalized"), ("R1", "normalized", "R1 requires pixel")],
@@ -195,6 +206,7 @@ def test_r1_pixel_coordinates_are_not_numerically_reclassified(tmp_path: Path) -
         coordinate_mode="pixel",
     )
 
+    assert frame.coordinate_mode == "pixel"
     assert frame.labels[0].projected_corners_px["bottom_left_front"] == (0.1, 0.2)
 
 
@@ -238,6 +250,45 @@ def test_time_gap_over_200ms_breaks_id_continuity(tmp_path: Path) -> None:
 
     assert rows[1].id_continuity == 0.0
     assert "timestamp_gap_exceeds_0_2s" in rows[1].exclusion_reasons
+
+
+def test_blank_stable_id_is_rejected_and_excluded_from_continuity(tmp_path: Path) -> None:
+    module = _legacy()
+    frames = [
+        _load(
+            tmp_path,
+            _payload(image_file_name="first.jpg", timestamp_s=1.0),
+            release="R0",
+            subset="R0_S1",
+            sensor_id="s040_camera_basler_north_16mm",
+            coordinate_mode="normalized",
+        ),
+        _load(
+            tmp_path,
+            _payload(image_file_name="second.jpg", timestamp_s=1.1),
+            release="R0",
+            subset="R0_S1",
+            sensor_id="s040_camera_basler_north_16mm",
+            coordinate_mode="normalized",
+        ),
+        _load(
+            tmp_path,
+            _payload(image_file_name="blank.jpg", timestamp_s=1.2, object_id="   "),
+            release="R0",
+            subset="R0_S1",
+            sensor_id="s040_camera_basler_north_16mm",
+            coordinate_mode="normalized",
+        ),
+    ]
+
+    rows = module.audit_legacy_sequence(frames)
+    summary = module.summarize_legacy_audit(rows)
+
+    assert frames[2].labels[0].object_id is None
+    assert rows[2].rejected is True
+    assert rows[2].id_continuity is None
+    assert "stable_object_id_missing" in rows[2].exclusion_reasons
+    assert summary["id_continuity"] == 1.0
 
 
 def test_missing_world_coordinates_and_camera_are_descriptive_exclusions(tmp_path: Path) -> None:
@@ -290,10 +341,16 @@ def test_summary_exposes_only_descriptive_metrics(tmp_path: Path) -> None:
         coordinate_mode="normalized",
     )
 
-    summary = module.summarize_legacy_audit(module.audit_legacy_sequence([first, second]))
+    rows = module.audit_legacy_sequence([first, second])
+    summary = module.summarize_legacy_audit(rows)
 
+    assert {(row.coordinate_mode, row.schema_kind) for row in rows} == {
+        ("normalized", "projected_only")
+    }
     assert summary == {
         "no_speed_ground_truth": True,
+        "coordinate_mode_counts": {"normalized": 2},
+        "schema_kind_counts": {"projected_only": 2},
         "detection_coverage": 1.0,
         "id_continuity": 1.0,
         "rejection_rate": 0.0,

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import math
 import re
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -38,6 +39,7 @@ class LegacyFrame:
     subset: str
     sensor_id: str
     schema_kind: LegacySchemaKind
+    coordinate_mode: CoordinateMode
     timestamp_s: float
     media_name: str
     media_path: Path | None
@@ -51,6 +53,7 @@ class LegacyAuditRow:
     subset: str
     sensor_id: str
     schema_kind: LegacySchemaKind
+    coordinate_mode: CoordinateMode
     timestamp_s: float
     label_count: int
     detection_coverage: float
@@ -115,6 +118,7 @@ def load_legacy_frame(
         subset=subset,
         sensor_id=_nonempty_string(sensor_id, "sensor_id"),
         schema_kind=schema_kind,
+        coordinate_mode=mode,
         timestamp_s=timestamp_s,
         media_name=media_name,
         media_path=media_path,
@@ -127,7 +131,8 @@ def audit_legacy_sequence(frames: Sequence[LegacyFrame]) -> tuple[LegacyAuditRow
     rows: list[LegacyAuditRow] = []
     for frame in sorted(frames, key=lambda item: item.timestamp_s):
         reasons = _descriptive_exclusions(frame)
-        rejected = "r0_s2_sensor_conflict" in reasons
+        stable_id_missing = "stable_object_id_missing" in reasons
+        rejected = "r0_s2_sensor_conflict" in reasons or stable_id_missing
         sequence_key = (frame.release, frame.subset, frame.sensor_id)
         prior = previous.get(sequence_key)
         continuity: float | None = None
@@ -143,13 +148,17 @@ def audit_legacy_sequence(frames: Sequence[LegacyFrame]) -> tuple[LegacyAuditRow
                 continuity = 0.0
             else:
                 continuity = _id_continuity(prior, frame)
-        previous[sequence_key] = frame
+        if stable_id_missing:
+            continuity = None
+        else:
+            previous[sequence_key] = frame
         rows.append(
             LegacyAuditRow(
                 release=frame.release,
                 subset=frame.subset,
                 sensor_id=frame.sensor_id,
                 schema_kind=frame.schema_kind,
+                coordinate_mode=frame.coordinate_mode,
                 timestamp_s=frame.timestamp_s,
                 label_count=len(frame.labels),
                 detection_coverage=1.0 if frame.labels else 0.0,
@@ -165,7 +174,7 @@ def summarize_legacy_audit(
     rows: Sequence[LegacyAuditRow],
     *,
     metrics: Sequence[str] = _ALLOWED_METRICS,
-) -> dict[str, bool | float]:
+) -> dict[str, bool | float | dict[str, int]]:
     requested = tuple(metrics)
     forbidden = [metric for metric in requested if metric not in _ALLOWED_METRICS]
     if forbidden:
@@ -174,7 +183,11 @@ def summarize_legacy_audit(
             f"metric requests are forbidden: {', '.join(forbidden)}"
         )
 
-    result: dict[str, bool | float] = {"no_speed_ground_truth": True}
+    result: dict[str, bool | float | dict[str, int]] = {
+        "no_speed_ground_truth": True,
+        "coordinate_mode_counts": dict(Counter(row.coordinate_mode for row in rows)),
+        "schema_kind_counts": dict(Counter(row.schema_kind for row in rows)),
+    }
     if "detection_coverage" in requested:
         result["detection_coverage"] = _mean([row.detection_coverage for row in rows])
     if "id_continuity" in requested:
@@ -292,7 +305,8 @@ def _parse_labels(
 def _validate_box3d(value: Any) -> None:
     box3d = _mapping(value, "box3d")
     for field in ("dimension", "location", "orientation"):
-        _mapping(box3d.get(field), f"box3d.{field}")
+        if not _mapping(box3d.get(field), f"box3d.{field}"):
+            raise ValueError(f"box3d.{field} must be a non-empty object")
 
 
 def _mapping(value: Any, field: str) -> Mapping[str, Any]:
@@ -320,9 +334,12 @@ def _point(value: Any, field: str) -> tuple[float, float]:
 
 
 def _label_id(label: Mapping[str, Any]) -> int | str | None:
-    values = [
-        label.get(field) for field in ("id", "track_id", "uuid") if label.get(field) is not None
-    ]
+    values = []
+    for field in ("id", "track_id", "uuid"):
+        value = label.get(field)
+        if value is None or isinstance(value, str) and not value.strip():
+            continue
+        values.append(value)
     if not values:
         return None
     if any(isinstance(value, bool) or not isinstance(value, (int, str)) for value in values):

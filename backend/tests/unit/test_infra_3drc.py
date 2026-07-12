@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib
 import json
+from dataclasses import asdict
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -86,6 +87,38 @@ def test_scene_20_malformed_scene_json_fails_strictly(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("mutate", "error"),
     [
+        (lambda payload: payload.pop("description"), "description"),
+        (lambda payload: payload.update(description=""), "description"),
+        (lambda payload: payload.pop("info"), "info"),
+        (lambda payload: payload.update(info={}), "info"),
+        (lambda payload: payload.pop("total_frames_count"), "total_frames_count"),
+        (lambda payload: payload.update(total_frames_count=True), "total_frames_count"),
+        (lambda payload: payload.update(total_frames_count=0), "total_frames_count"),
+    ],
+)
+def test_scene_metadata_requires_strict_audit_fields(
+    tmp_path: Path,
+    mutate: Any,
+    error: str,
+) -> None:
+    module = _infra()
+    payload = {
+        "location": "Ingolstadt, Germany",
+        "weather": "Normal",
+        "day_light": "day",
+        "description": "official scene metadata",
+        "info": [],
+        "total_frames_count": 1,
+    }
+    mutate(payload)
+
+    with pytest.raises(ValueError, match=error):
+        module.load_scene_metadata(_write_json(tmp_path / "scene.json", payload))
+
+
+@pytest.mark.parametrize(
+    ("mutate", "error"),
+    [
         (lambda payload: payload["calibration"][0].update(T=[[1.0, 0.0, 0.0, 0.0]]), "3x4"),
         (lambda payload: payload["calibration"][-1]["k"][0].__setitem__(0, float("nan")), "finite"),
         (lambda payload: payload["calibration"][-1].update(D=[0.0] * 4), "length 5"),
@@ -134,7 +167,7 @@ def test_project_points_uses_sensor_to_camera_direction_and_rejects_invalid_pixe
     assert result.claim_scope == "projection_coverage_sanity_only"
 
 
-def test_object_projection_audit_reports_bbox_coverage_only() -> None:
+def test_object_projection_audit_reports_in_image_coverage_only() -> None:
     module = _infra()
     calibration = module.InfraCalibration(
         lidar_to_camera=np.eye(3, 4),
@@ -162,12 +195,15 @@ def test_object_projection_audit_reports_bbox_coverage_only() -> None:
         image_size=(100, 80),
     )
 
-    assert row.projected_point_count == 2
-    assert row.bbox_point_count == 1
-    assert row.projection_coverage == 1.0
-    assert row.bbox_coverage == 0.5
-    assert row.center_distance_px == pytest.approx(20.0)
-    assert row.claim_scope == "projection_coverage_sanity_only"
+    assert asdict(row) == {
+        "image_id": 7,
+        "association_key": "det_id:11",
+        "total_point_count": 2,
+        "projected_point_count": 2,
+        "projection_coverage": 1.0,
+        "rejection_reasons": (),
+        "claim_scope": "projection_coverage_sanity_only",
+    }
 
 
 def test_synchronization_accepts_exact_50ms_boundary() -> None:
@@ -177,6 +213,14 @@ def test_synchronization_accepts_exact_50ms_boundary() -> None:
     selected = module.select_synchronized_frame(10.0, [frame])
 
     assert selected == frame
+
+
+def test_synchronization_rejects_attempt_to_relax_50ms_hard_limit() -> None:
+    module = _infra()
+    frame = module.TimedSensorFrame("radar_01", 9.99, Path("radar.pcd"))
+
+    with pytest.raises(ValueError, match="must not exceed 0.050s"):
+        module.select_synchronized_frame(10.0, [frame], max_delta_s=0.051)
 
 
 @pytest.mark.parametrize(
@@ -281,7 +325,14 @@ def test_dataset_layout_requires_25_ingolstadt_scenes(tmp_path: Path) -> None:
 
     _write_json(
         tmp_path / "INFRA-3DRC_scene-25" / "scene.json",
-        {"location": "Munich, Germany"},
+        {
+            "location": "Munich, Germany",
+            "weather": "Normal",
+            "day_light": "day",
+            "description": "synthetic fixture",
+            "info": [],
+            "total_frames_count": 1,
+        },
     )
     with pytest.raises(ValueError, match="Ingolstadt"):
         module.validate_dataset_layout(tmp_path)

@@ -38,6 +38,7 @@ _RADAR_FIELDS = (
 )
 _RADAR_DTYPES = ("uint16",) + ("float32",) * 8
 _CLAIM_SCOPE = "projection_coverage_sanity_only"
+_MAX_SYNCHRONIZATION_DELTA_S = 0.05
 
 
 @dataclass(frozen=True)
@@ -95,10 +96,7 @@ class ObjectProjectionAudit:
     association_key: str
     total_point_count: int
     projected_point_count: int
-    bbox_point_count: int
     projection_coverage: float
-    bbox_coverage: float
-    center_distance_px: float | None
     rejection_reasons: tuple[str, ...]
     claim_scope: str = _CLAIM_SCOPE
 
@@ -165,7 +163,18 @@ def load_calibration(path: Path, *, scene_id: str) -> InfraCalibration:
 
 
 def load_scene_metadata(path: Path) -> Mapping[str, Any]:
-    return _load_json_object(path, "scene")
+    payload = _load_json_object(path, "scene")
+    _required_string(payload, "description", "scene")
+    if not isinstance(payload.get("info"), list):
+        raise ValueError("scene must contain info as a list")
+    total_frames_count = payload.get("total_frames_count")
+    if (
+        isinstance(total_frames_count, bool)
+        or not isinstance(total_frames_count, int)
+        or total_frames_count <= 0
+    ):
+        raise ValueError("scene total_frames_count must be a positive integer")
+    return payload
 
 
 def validate_dataset_layout(dataset_root: Path) -> tuple[InfraScene, ...]:
@@ -204,12 +213,14 @@ def select_synchronized_frame(
     camera_timestamp_s: float,
     candidates: Sequence[TimedSensorFrame],
     *,
-    max_delta_s: float = 0.05,
+    max_delta_s: float = _MAX_SYNCHRONIZATION_DELTA_S,
 ) -> TimedSensorFrame:
     if not math.isfinite(camera_timestamp_s):
         raise ValueError("camera timestamp must be finite")
     if not math.isfinite(max_delta_s) or max_delta_s < 0:
         raise ValueError("max synchronization delta must be finite and non-negative")
+    if max_delta_s > _MAX_SYNCHRONIZATION_DELTA_S:
+        raise ValueError("max synchronization delta must not exceed 0.050s")
     if not candidates:
         raise ValueError("synchronized sensor frame is missing")
     if len({frame.sensor for frame in candidates}) != 1:
@@ -345,7 +356,6 @@ def audit_object_projection(
     calibration: InfraCalibration,
     image_size: tuple[int, int],
 ) -> ObjectProjectionAudit:
-    bbox = _bbox(frame_object.bbox_xywh)
     points = np.asarray(frame_object.radar_points_xyz, dtype=np.float64).reshape(-1, 3)
     projection = project_points(
         points,
@@ -354,24 +364,12 @@ def audit_object_projection(
         distortion=calibration.distortion,
         image_size=image_size,
     )
-    x, y, width, height = bbox
-    inside = [(u, v) for u, v in projection.pixels if x <= u <= x + width and y <= v <= y + height]
-    center_distance: float | None = None
-    if projection.pixels:
-        projected_center = np.mean(np.asarray(projection.pixels), axis=0)
-        center_distance = math.hypot(
-            float(projected_center[0]) - (x + width / 2.0),
-            float(projected_center[1]) - (y + height / 2.0),
-        )
     return ObjectProjectionAudit(
         image_id=frame_object.image_id,
         association_key=frame_object.association_key,
         total_point_count=len(points),
         projected_point_count=len(projection.pixels),
-        bbox_point_count=len(inside),
         projection_coverage=projection.coverage,
-        bbox_coverage=len(inside) / len(projection.pixels) if projection.pixels else 0.0,
-        center_distance_px=center_distance,
         rejection_reasons=tuple(item.reason for item in projection.rejections),
     )
 

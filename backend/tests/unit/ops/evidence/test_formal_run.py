@@ -509,6 +509,88 @@ def test_verify_cli_requires_external_anchors_for_formal_run(
         verify_run_command.main(["--run-dir", str(run_dir)])
 
 
+def test_verify_cli_passes_explicit_frozen_profile_context(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paths = _formal_cli_fixture(tmp_path)
+    run_dir = _run_formal_fixture(paths, monkeypatch)
+    frozen_profile = object()
+    frozen_index = SimpleNamespace(
+        contract_sha256=_STATISTICS_HASH,
+        source_hash="f" * 64,
+        profiles={"full": frozen_profile},
+    )
+    monkeypatch.setattr(
+        verify_run_command,
+        "FrozenRunIndex",
+        SimpleNamespace(from_yaml=lambda _path: frozen_index),
+        raising=False,
+    )
+    captured: dict[str, object] = {}
+
+    def capture_verify_run(_run_dir: Path, **kwargs: object) -> list[str]:
+        captured.update(kwargs)
+        return []
+
+    monkeypatch.setattr(verify_run_command, "verify_run", capture_verify_run)
+    argv = _formal_verify_argv(paths, run_dir)
+    statistics_index = argv.index("--statistical-protocol")
+    del argv[statistics_index : statistics_index + 2]
+    argv.extend(
+        [
+            "--frozen-run-index",
+            str(tmp_path / "frozen.yaml"),
+            "--profile",
+            "full",
+        ]
+    )
+
+    assert verify_run_command.main(argv) is None
+    expected = captured["expected_interval_calibration"]
+    assert expected.profile == "full"
+    assert expected.frozen_contract_sha256 == _STATISTICS_HASH
+    assert expected.frozen_source_hash == "f" * 64
+    assert expected.frozen_profile is frozen_profile
+
+
+def test_verify_cli_rejects_frozen_index_outside_formal_contract(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paths = _formal_cli_fixture(tmp_path)
+    run_dir = _run_formal_fixture(paths, monkeypatch)
+    monkeypatch.setattr(
+        verify_run_command,
+        "FrozenRunIndex",
+        SimpleNamespace(
+            from_yaml=lambda _path: SimpleNamespace(
+                contract_sha256="0" * 64,
+                source_hash="f" * 64,
+                profiles={"full": object()},
+            )
+        ),
+        raising=False,
+    )
+    argv = _formal_verify_argv(paths, run_dir)
+    statistics_index = argv.index("--statistical-protocol")
+    del argv[statistics_index : statistics_index + 2]
+    argv.extend(
+        [
+            "--frozen-run-index",
+            str(tmp_path / "frozen.yaml"),
+            "--profile",
+            "full",
+        ]
+    )
+
+    with pytest.raises(
+        SystemExit,
+        match="frozen run index differs from formal statistical protocol",
+    ):
+        verify_run_command.main(argv)
+
+
 @pytest.mark.parametrize("tamper", ["false", "missing"])
 def test_verify_rejects_finalized_formal_manifest_downgrade(
     tmp_path: Path,

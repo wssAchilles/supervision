@@ -305,6 +305,10 @@ def _validated_block_ids(value: object) -> tuple[str, ...]:
     return block_ids
 
 
+def validate_interval_calibration_block_ids(value: object) -> tuple[str, ...]:
+    return _validated_block_ids(value)
+
+
 def _validated_ci95(value: object, field_name: str) -> tuple[float, float]:
     if not isinstance(value, tuple):
         raise ValueError(f"{field_name} must be a tuple")

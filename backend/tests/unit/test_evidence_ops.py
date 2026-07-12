@@ -23,6 +23,7 @@ from matplotlib.figure import Figure
 from ops.evidence import core as evidence_core
 from ops.evidence.core import (
     EvidenceAcceptancePolicy,
+    ExpectedIntervalCalibration,
     aggregate_ablation_runs,
     association_artifact_hash,
     canonical_hash,
@@ -38,6 +39,7 @@ from ops.evidence.core import (
     write_observation_cache,
     write_truth_events_csv,
 )
+from ops.evidence.frozen_run_index import FrozenProfileCalibration
 from ops.evidence.replay import build_interval_matches, replay_observations
 
 
@@ -799,7 +801,27 @@ def test_verify_run_rejects_tampered_interval_calibration(tmp_path: Path) -> Non
     assert any("interval_calibration_hash mismatch" in error for error in verify_run(run_dir))
 
 
+def _expected_interval_calibration() -> ExpectedIntervalCalibration:
+    return ExpectedIntervalCalibration(
+        profile="full",
+        frozen_contract_sha256="a" * 64,
+        frozen_source_hash="b" * 64,
+        frozen_profile=FrozenProfileCalibration(
+            calibration=IntervalCalibration(1.0, 2.5),
+            validation_block_ids=(
+                "Set03:000000-000060",
+                "Set03:000060-000120",
+            ),
+            input_sha256="c" * 64,
+            sample_count=2,
+            cluster_bootstrap_iterations=10_000,
+            cluster_bootstrap_seed=0,
+        ),
+    )
+
+
 def _write_formal_utfpr_interval_run(tmp_path: Path) -> Path:
+    expected = _expected_interval_calibration()
     truth = replace(_interval_truth(), anchor_bbox_xyxy=(10.0, 20.0, 30.0, 40.0))
     match = SpeedGroundTruthMatch(
         run_id="fixture-run",
@@ -822,14 +844,16 @@ def _write_formal_utfpr_interval_run(tmp_path: Path) -> Path:
         "dataset_split": "test",
         "input_mode": "interval_association",
     }
-    contract_hash = "a" * 64
     calibration_source = {
-        "frozen_contract_sha256": contract_hash,
-        "frozen_source_hash": "b" * 64,
-        "input_sha256": "c" * 64,
-        "validation_block_ids": ["set03-block-a", "set03-block-b"],
-        "sample_count": 2,
-        "cluster_bootstrap": {"iterations": 10_000, "seed": 0},
+        "frozen_contract_sha256": expected.frozen_contract_sha256,
+        "frozen_source_hash": expected.frozen_source_hash,
+        "input_sha256": expected.frozen_profile.input_sha256,
+        "validation_block_ids": list(expected.frozen_profile.validation_block_ids),
+        "sample_count": expected.frozen_profile.sample_count,
+        "cluster_bootstrap": {
+            "iterations": expected.frozen_profile.cluster_bootstrap_iterations,
+            "seed": expected.frozen_profile.cluster_bootstrap_seed,
+        },
     }
     run_dir = tmp_path / "fixture-run"
     write_evidence_run(
@@ -841,15 +865,43 @@ def _write_formal_utfpr_interval_run(tmp_path: Path) -> Path:
             "run_id": "fixture-run",
             "formal": True,
             "dataset_split": "test",
-            "statistical_protocol_hash": contract_hash,
+            "statistical_protocol_hash": expected.frozen_contract_sha256,
             "configuration": configuration,
             "configuration_hash": canonical_hash(configuration),
             "interval_calibration_source": calibration_source,
             "interval_calibration_source_hash": canonical_hash(calibration_source),
         },
-        interval_calibration=IntervalCalibration(1.0, 2.5),
+        interval_calibration=expected.frozen_profile.calibration,
     )
     return run_dir
+
+
+def test_formal_utfpr_test_interval_run_requires_external_calibration_context(
+    tmp_path: Path,
+) -> None:
+    run_dir = _write_formal_utfpr_interval_run(tmp_path)
+
+    assert (
+        "formal UTFPR test interval run requires external calibration context"
+        in verify_run(run_dir, require_formal=True)
+    )
+
+
+def test_formal_dev_point_run_does_not_require_interval_calibration_context(
+    tmp_path: Path,
+) -> None:
+    truths, predictions = _events()
+    matches = SpeedGroundTruthMatcher().match(truths, predictions, run_id="formal-dev")
+    run_dir = tmp_path / "formal-dev"
+    write_evidence_run(
+        run_dir,
+        truth_events=truths,
+        matches=matches,
+        profile=SpeedExperimentProfile.default(),
+        provenance={"run_id": "formal-dev", "formal": True, "dataset_split": "dev"},
+    )
+
+    assert verify_run(run_dir, require_formal=True) == []
 
 
 @pytest.mark.parametrize(
@@ -881,7 +933,11 @@ def test_formal_utfpr_test_interval_run_rejects_deleted_provenance(
         manifest.pop(field_name)
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
 
-    assert message in verify_run(run_dir, require_formal=True)
+    assert message in verify_run(
+        run_dir,
+        require_formal=True,
+        expected_interval_calibration=_expected_interval_calibration(),
+    )
 
 
 @pytest.mark.parametrize(
@@ -906,8 +962,113 @@ def test_formal_utfpr_test_interval_run_rejects_non_integer_bootstrap_contract(
 
     assert any(
         "cluster_bootstrap must use 10000 iterations and seed 0" in error
-        for error in verify_run(run_dir, require_formal=True)
+        for error in verify_run(
+            run_dir,
+            require_formal=True,
+            expected_interval_calibration=_expected_interval_calibration(),
+        )
     )
+
+
+@pytest.mark.parametrize(
+    ("tamper", "message"),
+    [
+        ("profile", "experiment_profile differs from expected frozen profile"),
+        ("p50_radius", "interval_calibration differs from expected frozen profile"),
+        ("p90_radius", "interval_calibration differs from expected frozen profile"),
+        ("frozen_source_hash", "frozen_source_hash differs from expected frozen run index"),
+        ("input_sha256", "input_sha256 differs from expected frozen profile"),
+        ("validation_block_ids", "validation_block_ids differs from expected frozen profile"),
+        ("sample_count", "sample_count differs from expected frozen profile"),
+    ],
+)
+def test_formal_utfpr_test_interval_run_rejects_self_rehashed_frozen_drift(
+    tmp_path: Path,
+    tamper: str,
+    message: str,
+) -> None:
+    run_dir = _write_formal_utfpr_interval_run(tmp_path)
+    manifest_path = run_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if tamper == "profile":
+        manifest["experiment_profile"] = "kalman"
+    elif tamper in {"p50_radius", "p90_radius"}:
+        manifest["interval_calibration"][tamper] += 0.5
+        manifest["interval_calibration_hash"] = canonical_hash(
+            manifest["interval_calibration"]
+        )
+    else:
+        source = manifest["interval_calibration_source"]
+        if tamper in {"frozen_source_hash", "input_sha256"}:
+            source[tamper] = "d" * 64
+        elif tamper == "validation_block_ids":
+            source[tamper] = ["Set03:000120-000180", "Set03:000180-000240"]
+        else:
+            source[tamper] += 1
+        manifest["interval_calibration_source_hash"] = canonical_hash(source)
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    assert any(
+        message in error
+        for error in verify_run(
+            run_dir,
+            require_formal=True,
+            expected_interval_calibration=_expected_interval_calibration(),
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    "validation_block_ids",
+    [
+        [" ", "Set03:000000-000060"],
+        ["Set03:000000-000061", "Set03:000061-000121"],
+        ["Set03:000000-000060"],
+    ],
+)
+def test_formal_utfpr_test_interval_run_rejects_invalid_validation_blocks(
+    tmp_path: Path,
+    validation_block_ids: list[str],
+) -> None:
+    run_dir = _write_formal_utfpr_interval_run(tmp_path)
+    manifest_path = run_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    source = manifest["interval_calibration_source"]
+    source["validation_block_ids"] = validation_block_ids
+    manifest["interval_calibration_source_hash"] = canonical_hash(source)
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    assert any(
+        "validation_block_ids" in error
+        for error in verify_run(
+            run_dir,
+            require_formal=True,
+            expected_interval_calibration=_expected_interval_calibration(),
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    "validation_block_ids",
+    [
+        [" ", "Set03:000000-000060"],
+        ["Set03:000000-000061", "Set03:000061-000121"],
+        ["Set03:000000-000060"],
+    ],
+)
+def test_manifest_source_rejects_invalid_validation_blocks_without_external_context(
+    tmp_path: Path,
+    validation_block_ids: list[str],
+) -> None:
+    run_dir = _write_formal_utfpr_interval_run(tmp_path)
+    manifest_path = run_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    source = manifest["interval_calibration_source"]
+    source["validation_block_ids"] = validation_block_ids
+    manifest["interval_calibration_source_hash"] = canonical_hash(source)
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    assert any("validation_block_ids" in error for error in verify_run(run_dir))
 
 
 def test_verify_run_detects_modified_output(tmp_path: Path) -> None:

@@ -16,7 +16,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from domain.speed.evidence import (
     AssociationStatus,
@@ -28,9 +28,15 @@ from domain.speed.evidence import (
     SpeedGroundTruthMatch,
     build_match_metrics,
 )
-from domain.speed.interval_calibration import IntervalCalibration
+from domain.speed.interval_calibration import (
+    IntervalCalibration,
+    validate_interval_calibration_block_ids,
+)
 
 from ops.evidence.publish import rename_directory_noreplace
+
+if TYPE_CHECKING:
+    from ops.evidence.frozen_run_index import FrozenProfileCalibration
 
 _OBSERVATION_FIELDS = {
     "frame_index",
@@ -68,6 +74,16 @@ _FORMAL_STATE_FIELDS = {
     "formal_verification_errors",
     "finalized_at",
 }
+
+
+@dataclass(frozen=True)
+class ExpectedIntervalCalibration:
+    profile: str
+    frozen_contract_sha256: str
+    frozen_source_hash: str
+    frozen_profile: FrozenProfileCalibration
+
+
 def manifest_has_formal_state(manifest: Mapping[str, Any]) -> bool:
     return any(field_name in manifest for field_name in _FORMAL_STATE_FIELDS) or {
         "dataset_split",
@@ -680,6 +696,7 @@ def verify_run(
     require_final: bool = False,
     require_formal: bool = False,
     expected_policy: EvidenceAcceptancePolicy | None = None,
+    expected_interval_calibration: ExpectedIntervalCalibration | None = None,
 ) -> list[str]:
     manifest_path = run_dir / "manifest.json"
     if run_dir.is_symlink():
@@ -712,10 +729,10 @@ def verify_run(
             errors.append(str(exc))
             truth_match_load_failed = True
     configuration = manifest.get("configuration")
+    valid_configuration = False
+    formal_utfpr_test_interval = False
     if configuration is None:
-        if require_formal or (
-            manifest_formal_state and manifest.get("dataset_split") == "test"
-        ):
+        if expected_interval_calibration is not None:
             errors.append("formal run requires configuration mapping")
     else:
         if not isinstance(configuration, dict):
@@ -723,13 +740,19 @@ def verify_run(
         elif manifest.get("configuration_hash") != canonical_hash(configuration):
             errors.append("configuration hash mismatch")
         else:
+            valid_configuration = True
             interval_run = configuration.get("input_mode") == "interval_association"
-            if (
+            formal_utfpr_test_interval = (
                 formal_state
                 and interval_run
                 and configuration.get("dataset_id") == "utfpr"
                 and configuration.get("dataset_split") == "test"
-            ):
+            )
+            if formal_utfpr_test_interval:
+                if require_formal and expected_interval_calibration is None:
+                    errors.append(
+                        "formal UTFPR test interval run requires external calibration context",
+                    )
                 if (
                     "interval_calibration" not in manifest
                     or "interval_calibration_hash" not in manifest
@@ -744,20 +767,35 @@ def verify_run(
                     errors.append(
                         "formal UTFPR test interval run requires interval_calibration_source",
                     )
-                else:
+                elif expected_interval_calibration is None:
                     try:
                         _validate_interval_calibration_source(manifest)
                     except ValueError as exc:
                         errors.append(f"invalid interval_calibration_source: {exc}")
-            errors.extend(
-                _verify_match_metrics(
-                    run_dir,
-                    "formal interval" if interval_run else "formal point",
-                    manifest,
+            if expected_interval_calibration is None:
+                errors.extend(
+                    _verify_match_metrics(
+                        run_dir,
+                        "formal interval" if interval_run else "formal point",
+                        manifest,
+                    )
                 )
+                if interval_run:
+                    errors.extend(_verify_interval_run_semantics(run_dir))
+    if expected_interval_calibration is not None:
+        if valid_configuration and not formal_utfpr_test_interval:
+            errors.append(
+                "external calibration context requires formal UTFPR test interval configuration"
             )
-            if interval_run:
-                errors.extend(_verify_interval_run_semantics(run_dir))
+        try:
+            _validate_expected_interval_calibration(
+                manifest,
+                expected_interval_calibration,
+            )
+        except ValueError as exc:
+            errors.append(str(exc))
+        errors.extend(_verify_match_metrics(run_dir, "formal interval", manifest))
+        errors.extend(_verify_interval_run_semantics(run_dir))
     policy: EvidenceAcceptancePolicy | None = None
     policy_payload = manifest.get("acceptance_policy")
     if policy_payload is not None:
@@ -896,7 +934,26 @@ def _interval_calibration_from_manifest(
     )
 
 
-def _validate_interval_calibration_source(manifest: Mapping[str, Any]) -> None:
+def _validate_expected_interval_calibration(
+    manifest: Mapping[str, Any],
+    expected: ExpectedIntervalCalibration,
+) -> None:
+    if manifest.get("experiment_profile") != expected.profile:
+        raise ValueError("experiment_profile differs from expected frozen profile")
+    calibration = _interval_calibration_from_manifest(manifest)
+    if calibration != expected.frozen_profile.calibration:
+        raise ValueError("interval_calibration differs from expected frozen profile")
+    try:
+        _validate_interval_calibration_source(manifest, expected=expected)
+    except ValueError as exc:
+        raise ValueError(f"invalid interval_calibration_source: {exc}") from exc
+
+
+def _validate_interval_calibration_source(
+    manifest: Mapping[str, Any],
+    *,
+    expected: ExpectedIntervalCalibration | None = None,
+) -> None:
     source = manifest.get("interval_calibration_source")
     expected_fields = {
         "frozen_contract_sha256",
@@ -920,13 +977,12 @@ def _validate_interval_calibration_source(manifest: Mapping[str, Any]) -> None:
     if source["frozen_contract_sha256"] != manifest.get("statistical_protocol_hash"):
         raise ValueError("frozen contract differs from statistical protocol")
     block_ids = source["validation_block_ids"]
-    if (
-        not isinstance(block_ids, list)
-        or len(block_ids) < 2
-        or not all(isinstance(block_id, str) for block_id in block_ids)
-        or block_ids != sorted(set(block_ids))
-    ):
-        raise ValueError("validation_block_ids must be unique, sorted, and contain two blocks")
+    if not isinstance(block_ids, list):
+        raise ValueError("validation_block_ids must be a list")
+    try:
+        validate_interval_calibration_block_ids(tuple(block_ids))
+    except ValueError as exc:
+        raise ValueError(f"invalid validation_block_ids: {exc}") from exc
     sample_count = source["sample_count"]
     if type(sample_count) is not int or sample_count < len(block_ids):
         raise ValueError("sample_count must cover every validation block")
@@ -940,6 +996,23 @@ def _validate_interval_calibration_source(manifest: Mapping[str, Any]) -> None:
         or bootstrap["seed"] != 0
     ):
         raise ValueError("cluster_bootstrap must use 10000 iterations and seed 0")
+    if expected is None:
+        return
+    frozen_profile = expected.frozen_profile
+    if source["frozen_contract_sha256"] != expected.frozen_contract_sha256:
+        raise ValueError("frozen_contract_sha256 differs from expected frozen run index")
+    if source["frozen_source_hash"] != expected.frozen_source_hash:
+        raise ValueError("frozen_source_hash differs from expected frozen run index")
+    if source["input_sha256"] != frozen_profile.input_sha256:
+        raise ValueError("input_sha256 differs from expected frozen profile")
+    if block_ids != list(frozen_profile.validation_block_ids):
+        raise ValueError("validation_block_ids differs from expected frozen profile")
+    if sample_count != frozen_profile.sample_count:
+        raise ValueError("sample_count differs from expected frozen profile")
+    if bootstrap["iterations"] != frozen_profile.cluster_bootstrap_iterations:
+        raise ValueError("cluster bootstrap iterations differ from expected frozen profile")
+    if bootstrap["seed"] != frozen_profile.cluster_bootstrap_seed:
+        raise ValueError("cluster bootstrap seed differs from expected frozen profile")
 
 
 def _verify_interval_match_rows(

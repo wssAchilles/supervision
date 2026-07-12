@@ -19,6 +19,7 @@ from domain.speed.evidence import (
 )
 
 from ops.evidence.core import (
+    ExpectedIntervalCalibration,
     aggregate_ablation_runs,
     association_artifact_hash,
     canonical_hash,
@@ -339,13 +340,22 @@ def run_dataset_benchmark(
             run_dirs.append(run_dir)
 
         verification_errors: list[str] = []
-        for run_dir in run_dirs:
+        for profile_name, run_dir in zip(_PROFILES, run_dirs, strict=True):
+            expected_calibration = None
+            if frozen_index is not None:
+                expected_calibration = ExpectedIntervalCalibration(
+                    profile=profile_name,
+                    frozen_contract_sha256=frozen_index.contract_sha256,
+                    frozen_source_hash=frozen_index.source_hash,
+                    frozen_profile=frozen_index.profiles[profile_name],
+                )
             errors = verify_run(
                 run_dir,
                 require_clean=protocol is not None,
                 require_final=protocol is not None,
                 require_formal=protocol is not None,
                 expected_policy=(protocol.acceptance_policy if protocol is not None else None),
+                expected_interval_calibration=expected_calibration,
             )
             verification_errors.extend(f"{run_dir.name}: {error}" for error in errors)
         if verification_errors:

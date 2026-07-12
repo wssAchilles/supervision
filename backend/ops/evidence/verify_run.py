@@ -15,6 +15,7 @@ from domain.speed.evidence import (
 )
 
 from ops.evidence.core import (
+    ExpectedIntervalCalibration,
     association_artifact_hash,
     canonical_hash,
     ground_truth_association_manifest_path,
@@ -31,6 +32,7 @@ from ops.evidence.formal import (
     requires_final_acceptance,
     validate_formal_provenance,
 )
+from ops.evidence.frozen_run_index import FrozenRunIndex
 from ops.evidence.replay import validate_interval_association_coverage
 
 _FORMAL_ANCHOR_ERROR = (
@@ -48,6 +50,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--formal-protocol", type=Path)
     parser.add_argument("--association-file", type=Path)
     parser.add_argument("--statistical-protocol", type=Path)
+    parser.add_argument("--frozen-run-index", type=Path)
+    parser.add_argument("--profile")
     args = parser.parse_args(argv)
     try:
         manifest = json.loads((args.run_dir / "manifest.json").read_text(encoding="utf-8"))
@@ -56,21 +60,53 @@ def main(argv: Sequence[str] | None = None) -> None:
     if not isinstance(manifest, dict):
         manifest = {}
     formal_state = manifest_has_formal_state(manifest)
+    frozen_anchor_requested = args.frozen_run_index is not None or args.profile is not None
     anchor_paths = (
         args.formal_protocol,
         args.association_file,
         args.statistical_protocol,
+        args.frozen_run_index,
     )
     requires_formal_anchors = args.require_formal or formal_state or any(
         path is not None for path in anchor_paths
     )
-    if requires_formal_anchors and any(path is None for path in anchor_paths):
+    if requires_formal_anchors and (
+        args.formal_protocol is None or args.association_file is None
+    ):
+        raise SystemExit(_FORMAL_ANCHOR_ERROR)
+    if frozen_anchor_requested:
+        if args.frozen_run_index is None or args.profile is None:
+            raise SystemExit(
+                "frozen interval verification requires --frozen-run-index and --profile"
+            )
+        if args.statistical_protocol is not None:
+            raise SystemExit(
+                "frozen interval verification cannot use --statistical-protocol"
+            )
+    elif requires_formal_anchors and args.statistical_protocol is None:
         raise SystemExit(_FORMAL_ANCHOR_ERROR)
     protocol = (
         FormalRunProtocol.from_yaml(args.formal_protocol)
         if args.formal_protocol is not None
         else None
     )
+    expected_interval_calibration = None
+    if args.frozen_run_index is not None:
+        assert args.profile is not None
+        assert protocol is not None
+        frozen_index = FrozenRunIndex.from_yaml(args.frozen_run_index)
+        if frozen_index.contract_sha256 != protocol.statistical_protocol_hash:
+            raise SystemExit("frozen run index differs from formal statistical protocol")
+        try:
+            frozen_profile = frozen_index.profiles[args.profile]
+        except KeyError as exc:
+            raise SystemExit(f"frozen run index has no profile: {args.profile}") from exc
+        expected_interval_calibration = ExpectedIntervalCalibration(
+            profile=args.profile,
+            frozen_contract_sha256=frozen_index.contract_sha256,
+            frozen_source_hash=frozen_index.source_hash,
+            frozen_profile=frozen_profile,
+        )
     errors = verify_run(
         args.run_dir,
         require_clean=args.require_clean,
@@ -78,6 +114,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         or (protocol is not None and requires_final_acceptance(protocol)),
         require_formal=requires_formal_anchors,
         expected_policy=protocol.acceptance_policy if protocol is not None else None,
+        expected_interval_calibration=expected_interval_calibration,
     )
     interval_association = False
     valid_formal_configuration = False
@@ -119,10 +156,11 @@ def main(argv: Sequence[str] | None = None) -> None:
             else:
                 if actual_association_hash != protocol.association_hash:
                     errors.append("formal association_hash differs from frozen protocol")
-        if not args.statistical_protocol.is_file():
-            errors.append("formal run requires an existing statistical protocol file")
-        elif sha256_file(args.statistical_protocol) != protocol.statistical_protocol_hash:
-            errors.append("formal statistical_protocol_hash differs from frozen protocol")
+        if args.statistical_protocol is not None:
+            if not args.statistical_protocol.is_file():
+                errors.append("formal run requires an existing statistical protocol file")
+            elif sha256_file(args.statistical_protocol) != protocol.statistical_protocol_hash:
+                errors.append("formal statistical_protocol_hash differs from frozen protocol")
     if errors:
         raise SystemExit("\n".join(errors))
     print("evidence run verified")

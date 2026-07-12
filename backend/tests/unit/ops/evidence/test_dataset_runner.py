@@ -849,6 +849,13 @@ def test_formal_runner_loads_each_bundle_once_and_writes_four_cross_bundle_runs(
 
     def tracked_verify(run_dir: Path, **kwargs: Any) -> list[str]:
         lifecycle.append(f"verify:{run_dir.name}")
+        assert "expected_interval_calibration" in kwargs
+        expected_calibration = kwargs.pop("expected_interval_calibration")
+        frozen_index = FrozenRunIndex.from_yaml(fixture.frozen_index_path)
+        assert expected_calibration.profile == run_dir.name
+        assert expected_calibration.frozen_contract_sha256 == frozen_index.contract_sha256
+        assert expected_calibration.frozen_source_hash == frozen_index.source_hash
+        assert expected_calibration.frozen_profile == frozen_index.profiles[run_dir.name]
         assert kwargs == {
             "require_clean": True,
             "require_final": True,
@@ -856,7 +863,11 @@ def test_formal_runner_loads_each_bundle_once_and_writes_four_cross_bundle_runs(
             "expected_policy": FormalRunProtocol.from_yaml(fixture.protocol_path).acceptance_policy,
         }
         assert all((run_dir.parent / profile).is_dir() for profile in _PROFILES)
-        return real_verify(run_dir, **kwargs)
+        return real_verify(
+            run_dir,
+            expected_interval_calibration=expected_calibration,
+            **kwargs,
+        )
 
     def aggregate(run_dirs: Iterable[Path], output_dir: Path) -> None:
         assert not [path for path in fixture.output_root.iterdir() if not path.name.startswith(".")]

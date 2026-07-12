@@ -15,6 +15,17 @@ uv sync --python 3.11 --all-extras --frozen
 export SUPERVISION_BENCHMARK_ROOT=/absolute/path/to/BrnoCompSpeed/dataset
 ```
 
+Drive 资产下载器还需要系统安装 [Google Cloud CLI](https://cloud.google.com/sdk/docs/install)，
+该工具不由 `uv sync` 提供。macOS 可在运行 fetch 命令前执行：
+
+```bash
+brew install --cask google-cloud-sdk
+gcloud auth login
+gcloud auth print-access-token >/dev/null
+```
+
+最后一条命令与 downloader 的认证调用一致；exit 0 表示当前登录可生成访问令牌。
+
 ### UTFPR Set01 关联 pilot
 
 UTFPR 论文 [DOI 10.1109/TITS.2016.2606369](https://doi.org/10.1109/TITS.2016.2606369)

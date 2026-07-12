@@ -131,6 +131,22 @@ PYTHONPATH=backend uv run --locked --all-extras python \
 候选缓存始终保持 `calibration_trusted=false`、`metric_speed_admitted=false`，验证后准入
 合同完成前不得进入正式 runner 或论文主表。
 
+候选 cache 完成后生成固定 truth/association bundle：
+
+```bash
+PYTHONPATH=backend uv run --locked --all-extras python \
+  -m ops.evidence.prepare_utfpr_set03_validation \
+  --config data/tests/utfpr_evidence.yaml \
+  --cache-dir data/cache/evidence/utfpr/Set03/metric_candidate_full \
+  --truth data/cache/evidence/raw/utfpr/Set03/Set03_video01.xml \
+  --output-dir data/cache/evidence/utfpr/Set03/validation_candidate_bundle
+```
+
+该 bundle 保留全部 eligible truth，只将超出解码范围的窗口改为固定 unmatched 关联。
+输出文件名是 `validation_bundle_manifest.json`，不会伪装成正式 dataset runner 所需的
+`bundle_manifest.json`；四个 profile 的候选验证直接复用其中相同的 truth、association
+artifact 和 observation cache。
+
 ### 历史 BrnoCompSpeed 适配器
 
 公开数据不纳入 Git。版本化配置 `data/tests/brnocompspeed_evidence.yaml` 固定 session1/2/3 为 dev/validation/test，每个地点包含 left/center/right 三个视角和官方 SHA1。准备阶段会额外生成 SHA256，原始长视频与缓存目录均受 `.gitignore` 保护。

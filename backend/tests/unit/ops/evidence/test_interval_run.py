@@ -11,6 +11,7 @@ from domain.speed.evidence import (
     GroundTruthAssociation,
     SpeedGroundTruthEvent,
 )
+from ops.evidence import core as core_module
 from ops.evidence import run_speed_benchmark
 from ops.evidence import verify_run as verify_run_command
 from ops.evidence.core import (
@@ -509,6 +510,61 @@ def test_nonfinal_split_verify_rejects_reanchored_interval_match_set_tampering(
         writer.writeheader()
         writer.writerows(rows)
     _reanchor_run_output(run_dir, match_path)
+
+    with pytest.raises(SystemExit, match=message):
+        verify_run_command.main(
+            _formal_verify_argv(
+                run_dir,
+                protocol_path,
+                association_path,
+                statistics_path,
+                require_final=False,
+            )
+        )
+
+
+@pytest.mark.parametrize(
+    ("field_name", "value", "message"),
+    [
+        ("gt_speed_kmh", "999.0", "match gt_speed_kmh differs from truth"),
+        ("measurement_line", "other", "match measurement_line differs from truth"),
+        ("eligible_group", "Other", "match eligible_group differs from truth"),
+        ("class_name", "truck", "match class_name differs from truth"),
+        ("lane_id", "other", "match lane_id differs from truth"),
+    ],
+)
+@pytest.mark.parametrize("dataset_split", ["dev", "validation"])
+def test_nonfinal_interval_rejects_reanchored_truth_field_tampering(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    field_name: str,
+    value: str,
+    message: str,
+    dataset_split: str,
+) -> None:
+    argv, _, association_path, protocol_path, statistics_path = _formal_interval_inputs(
+        tmp_path,
+        monkeypatch,
+        dataset_split=dataset_split,
+    )
+    run_dir = run_speed_benchmark._run(argv)
+    match_path = run_dir / "match_results.csv"
+    with match_path.open(newline="", encoding="utf-8") as handle:
+        rows = list(csv.DictReader(handle))
+    rows[0][field_name] = value
+    with match_path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+    metrics_path = run_dir / "metrics.json"
+    metrics_path.write_text(
+        json.dumps(
+            core_module.build_match_metrics(core_module.load_match_results_csv(match_path))
+        ),
+        encoding="utf-8",
+    )
+    _reanchor_run_output(run_dir, match_path)
+    _reanchor_run_output(run_dir, metrics_path)
 
     with pytest.raises(SystemExit, match=message):
         verify_run_command.main(

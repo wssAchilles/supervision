@@ -275,7 +275,17 @@ def test_finalize_evidence_run_hashes_nested_exports_and_detects_changes(
     run_dir = tmp_path / "run"
     (run_dir / "tables").mkdir(parents=True)
     (run_dir / "figures").mkdir()
-    (run_dir / "metrics.json").write_text('{"matched_count": 1}', encoding="utf-8")
+    (run_dir / "metrics.json").write_text('{"matched_count": 0}', encoding="utf-8")
+    (run_dir / "truth_events.csv").write_text(
+        "clip,camera_id,measurement_id,measurement_line,timestamp_s,frame_index,"
+        "lane_id,class_name,gt_speed_kmh,source,eligible_group\n",
+        encoding="utf-8",
+    )
+    (run_dir / "match_results.csv").write_text(
+        "status,clip,camera_id,measurement_id,measurement_line,truth_crossing_time_s,"
+        "truth_frame_index,lane_id,class_name,gt_speed_kmh,eligible_group\n",
+        encoding="utf-8",
+    )
     (run_dir / "tables" / "result.tex").write_text("1.000", encoding="utf-8")
     (run_dir / "figures" / "result.png").write_bytes(b"png")
     (run_dir / "manifest.json").write_text(
@@ -289,8 +299,10 @@ def test_finalize_evidence_run_hashes_nested_exports_and_detects_changes(
     assert manifest["formal_status"] == "verified"
     assert set(manifest["output_file_hashes"]) == {
         "figures/result.png",
+        "match_results.csv",
         "metrics.json",
         "tables/result.tex",
+        "truth_events.csv",
     }
     assert "manifest.json" not in manifest["output_file_hashes"]
     assert verify_run(run_dir) == []
@@ -643,6 +655,57 @@ def test_verify_cli_rejects_reanchored_formal_point_speed_without_metrics_update
 
     with pytest.raises(SystemExit, match="formal point metrics differ from match_results.csv"):
         verify_run_command.main(_formal_verify_argv(paths, run_dir))
+
+
+@pytest.mark.parametrize(
+    ("tamper", "message"),
+    [
+        ("duplicate", "duplicate truth reference in match_results.csv"),
+        ("missing", "match_results.csv is missing 1 truth references"),
+        ("extra", "match_results.csv references unknown truth"),
+    ],
+)
+@pytest.mark.parametrize("dataset_split", ["dev", "validation"])
+def test_nonfinal_formal_point_rejects_reanchored_match_set_tampering(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tamper: str,
+    message: str,
+    dataset_split: str,
+) -> None:
+    paths = _formal_cli_fixture(tmp_path, dataset_split=dataset_split)
+    run_dir = _run_formal_fixture(paths, monkeypatch)
+    match_path = run_dir / "match_results.csv"
+    with match_path.open(newline="", encoding="utf-8") as handle:
+        rows = list(csv.DictReader(handle))
+    fieldnames = list(rows[0])
+    if tamper == "duplicate":
+        rows.append(dict(rows[0]))
+    elif tamper == "missing":
+        rows.clear()
+    else:
+        extra = dict(rows[0])
+        extra["measurement_id"] = "unknown-truth"
+        rows.append(extra)
+    with match_path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(rows)
+    metrics_path = run_dir / "metrics.json"
+    metrics_path.write_text(
+        json.dumps(
+            core_module.build_match_metrics(core_module.load_match_results_csv(match_path))
+        ),
+        encoding="utf-8",
+    )
+    manifest_path = run_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["output_file_hashes"]["match_results.csv"] = sha256_file(match_path)
+    manifest["output_file_hashes"]["metrics.json"] = sha256_file(metrics_path)
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    with pytest.raises(SystemExit, match=message):
+        verify_run_command.main(_formal_verify_argv(paths, run_dir, require_final=False))
 
 
 def test_failed_test_run_is_finalized_as_invalid_and_retained(
@@ -1281,7 +1344,11 @@ def test_formal_benchmark_rejects_changed_association_file(
     assert not paths["output_root"].exists()
 
 
-def _formal_cli_fixture(tmp_path: Path) -> dict[str, object]:
+def _formal_cli_fixture(
+    tmp_path: Path,
+    *,
+    dataset_split: str = "test",
+) -> dict[str, object]:
     truth_path = tmp_path / "truth.csv"
     predictions_path = tmp_path / "predictions.csv"
     cache_manifest = tmp_path / "cache_manifest.json"
@@ -1337,7 +1404,7 @@ def _formal_cli_fixture(tmp_path: Path) -> dict[str, object]:
         f"""
 schema_version: {_SCHEMA_VERSION}
 protocol_id: fixture_test_v1
-dataset_split: test
+dataset_split: {dataset_split}
 configuration_hash: {configuration_hash}
 association_hash: {_ASSOCIATION_HASH}
 statistical_protocol_hash: {_STATISTICS_HASH}

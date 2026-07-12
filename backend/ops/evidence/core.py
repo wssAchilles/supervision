@@ -576,6 +576,18 @@ def verify_run(
     except ValueError as exc:
         return [str(exc)]
     errors: list[str] = []
+    truth_match_validation: tuple[
+        list[dict[str, str]],
+        list[Mapping[str, str]],
+        list[str],
+    ] | None = None
+    truth_match_load_failed = False
+    if manifest.get("formal") is True:
+        try:
+            truth_match_validation = _load_validated_truth_match_rows(run_dir)
+        except ValueError as exc:
+            errors.append(str(exc))
+            truth_match_load_failed = True
     configuration = manifest.get("configuration")
     if configuration is not None:
         if not isinstance(configuration, dict):
@@ -653,7 +665,16 @@ def verify_run(
             elif sha256_file(path) != expected:
                 errors.append(f"hash mismatch: {name}")
     if require_final and policy is not None:
-        errors.extend(_verify_acceptance_policy(run_dir, policy))
+        if not truth_match_load_failed:
+            errors.extend(
+                _verify_acceptance_policy(
+                    run_dir,
+                    policy,
+                    truth_match_validation=truth_match_validation,
+                )
+            )
+    elif truth_match_validation is not None:
+        errors.extend(truth_match_validation[2])
     return errors
 
 
@@ -832,6 +853,13 @@ def aggregate_ablation_runs(run_dirs: Iterable[Path], output_dir: Path) -> None:
 def _verify_acceptance_policy(
     run_dir: Path,
     policy: EvidenceAcceptancePolicy,
+    *,
+    truth_match_validation: tuple[
+        list[dict[str, str]],
+        list[Mapping[str, str]],
+        list[str],
+    ]
+    | None = None,
 ) -> list[str]:
     errors: list[str] = []
     truth_path = run_dir / "truth_events.csv"
@@ -841,44 +869,9 @@ def _verify_acceptance_policy(
         return ["final run requires truth_events.csv, match_results.csv and metrics.json"]
 
     try:
-        truth_rows = _read_verification_csv(
-            truth_path,
-            "truth_events.csv",
-            {
-                "clip",
-                "camera_id",
-                "measurement_id",
-                "measurement_line",
-                "timestamp_s",
-                "frame_index",
-                "lane_id",
-                "class_name",
-                "gt_speed_kmh",
-                "source",
-                "eligible_group",
-            },
-        )
-        match_rows = _read_verification_csv(
-            matches_path,
-            "match_results.csv",
-            {
-                "status",
-                "clip",
-                "camera_id",
-                "measurement_id",
-                "measurement_line",
-                "truth_crossing_time_s",
-                "truth_frame_index",
-                "lane_id",
-                "class_name",
-                "gt_speed_kmh",
-                "eligible_group",
-            },
-        )
-        validated_match_rows, reference_errors = _validated_truth_match_rows(
-            truth_rows,
-            match_rows,
-        )
+        if truth_match_validation is None:
+            truth_match_validation = _load_validated_truth_match_rows(run_dir)
+        truth_rows, validated_match_rows, reference_errors = truth_match_validation
         metrics = _read_json_object(metrics_path, "metrics.json")
         matched_metric = _metric_count(metrics, "matched_count")
     except ValueError as exc:
@@ -954,6 +947,47 @@ def _verify_acceptance_policy(
             if eligible_truth_metric != expected_eligible_total:
                 errors.append("metrics eligible_truth_count does not match frozen denominator")
     return errors
+
+
+def _load_validated_truth_match_rows(
+    run_dir: Path,
+) -> tuple[list[dict[str, str]], list[Mapping[str, str]], list[str]]:
+    truth_rows = _read_verification_csv(
+        run_dir / "truth_events.csv",
+        "truth_events.csv",
+        {
+            "clip",
+            "camera_id",
+            "measurement_id",
+            "measurement_line",
+            "timestamp_s",
+            "frame_index",
+            "lane_id",
+            "class_name",
+            "gt_speed_kmh",
+            "source",
+            "eligible_group",
+        },
+    )
+    match_rows = _read_verification_csv(
+        run_dir / "match_results.csv",
+        "match_results.csv",
+        {
+            "status",
+            "clip",
+            "camera_id",
+            "measurement_id",
+            "measurement_line",
+            "truth_crossing_time_s",
+            "truth_frame_index",
+            "lane_id",
+            "class_name",
+            "gt_speed_kmh",
+            "eligible_group",
+        },
+    )
+    validated_match_rows, errors = _validated_truth_match_rows(truth_rows, match_rows)
+    return truth_rows, validated_match_rows, errors
 
 
 def _validated_truth_match_rows(

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import shlex
 import sys
@@ -19,6 +20,7 @@ from ops.evidence.core import (
     association_artifact_hash,
     canonical_hash,
     export_thesis_results,
+    ground_truth_association_completion_path,
     ground_truth_association_manifest_path,
     load_ground_truth_association_manifest,
     load_ground_truth_associations_csv,
@@ -36,6 +38,7 @@ from ops.evidence.formal import (
     finalize_evidence_run,
     requires_final_acceptance,
     validate_formal_observation_cache_manifest,
+    validate_formal_observation_cache_model_binding,
     validate_formal_preflight,
     validate_formal_provenance,
 )
@@ -118,6 +121,10 @@ def _run(argv: Sequence[str] | None = None) -> Path:
         formal_fields = formal_protocol.provenance_fields(args.formal_protocol)
         if not args.association_file.is_file():
             raise SystemExit("formal run requires an existing association file")
+        try:
+            load_ground_truth_association_manifest(args.association_file)
+        except ValueError as exc:
+            raise SystemExit(f"formal association artifact invalid: {exc}") from exc
         if not args.statistical_protocol.is_file():
             raise SystemExit("formal run requires an existing statistical protocol file")
     else:
@@ -126,32 +133,45 @@ def _run(argv: Sequence[str] | None = None) -> Path:
     timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     run_id = f"{timestamp}-{profile.name}"
     cache_hash = None
+    cache_manifest_path: Path | None = None
+    cache_manifest_payload: Mapping[str, object] | None = None
+    cache_manifest_sha256: str | None = None
     association_hash = None
     dataset_paths = [args.truth_events]
     if args.observation_cache:
-        cache_manifest = args.observation_cache / "cache_manifest.json"
-        cache_hash = _load_observation_cache_hash(
-            cache_manifest,
-            formal=formal_protocol is not None,
+        cache_manifest_path = args.observation_cache / "cache_manifest.json"
+        cache_hash, cache_manifest_payload, cache_manifest_sha256 = (
+            _load_observation_cache_manifest_context(
+                cache_manifest_path,
+                formal=formal_protocol is not None,
+            )
         )
         dataset_paths.extend(
             [
-                cache_manifest,
+                cache_manifest_path,
                 args.observation_cache / "observations.jsonl",
             ]
         )
     elif args.observation_cache_manifest:
-        cache_hash = _load_observation_cache_hash(
-            args.observation_cache_manifest,
-            formal=formal_protocol is not None,
+        cache_manifest_path = args.observation_cache_manifest
+        cache_hash, cache_manifest_payload, cache_manifest_sha256 = (
+            _load_observation_cache_manifest_context(
+                cache_manifest_path,
+                formal=formal_protocol is not None,
+            )
         )
-        dataset_paths.append(args.observation_cache_manifest)
+        dataset_paths.append(cache_manifest_path)
     if args.predictions is not None:
         dataset_paths.append(args.predictions)
     if args.association_file is not None:
         dataset_paths.append(args.association_file)
-        if interval_requested:
-            dataset_paths.append(ground_truth_association_manifest_path(args.association_file))
+        if interval_requested or formal_protocol is not None:
+            dataset_paths.extend(
+                [
+                    ground_truth_association_manifest_path(args.association_file),
+                    ground_truth_association_completion_path(args.association_file),
+                ]
+            )
     if args.statistical_protocol is not None:
         dataset_paths.append(args.statistical_protocol)
     command_values = (
@@ -161,19 +181,34 @@ def _run(argv: Sequence[str] | None = None) -> Path:
     provenance = repository_provenance(
         repo_root,
         config=config,
-        dataset_paths=dataset_paths,
+        dataset_paths=(path for path in dataset_paths if path != cache_manifest_path),
         model_path=args.model,
         observation_cache_hash=cache_hash,
         command=command,
         random_seed=args.seed,
         repository_state=repository_state,
     )
+    if cache_manifest_path is not None and cache_manifest_sha256 is not None:
+        provenance["dataset_file_hashes"][str(cache_manifest_path)] = cache_manifest_sha256
     provenance["run_id"] = run_id
     provenance["configuration"] = config
+    if formal_protocol is not None and cache_manifest_payload is not None:
+        cache_model_errors = validate_formal_observation_cache_model_binding(
+            cache_manifest_payload,
+            model_name=provenance.get("model_name"),
+            model_weights_hash=provenance.get("model_weights_hash"),
+        )
+        if cache_model_errors:
+            raise SystemExit("\n".join(cache_model_errors))
     if formal_protocol is not None:
         provenance.update(formal_fields)
     if args.association_file is not None:
-        association_hash = association_artifact_hash(args.association_file)
+        try:
+            association_hash = association_artifact_hash(args.association_file)
+        except ValueError as exc:
+            if formal_protocol is not None:
+                raise SystemExit(f"formal association artifact invalid: {exc}") from exc
+            raise
         provenance["association_hash"] = association_hash
     if formal_protocol is not None:
         provenance["statistical_protocol_hash"] = sha256_file(args.statistical_protocol)
@@ -210,7 +245,11 @@ def _run(argv: Sequence[str] | None = None) -> Path:
             raise ValueError("observation cache hash changed after preflight")
         if association_manifest["observation_cache_hash"] != actual_cache_hash:
             raise ValueError("association observation cache hash mismatch")
-        if association_artifact_hash(args.association_file) != association_hash:
+        try:
+            current_association_hash = association_artifact_hash(args.association_file)
+        except ValueError as exc:
+            raise ValueError("association artifact changed after preflight") from exc
+        if current_association_hash != association_hash:
             raise ValueError("association artifact changed after preflight")
         _, reports = replay_observations(
             observations,
@@ -276,9 +315,20 @@ def _run(argv: Sequence[str] | None = None) -> Path:
 
 
 def _load_observation_cache_hash(path: Path, *, formal: bool = False) -> str:
-    manifest: object = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(manifest, Mapping):
+    cache_hash, _, _ = _load_observation_cache_manifest_context(path, formal=formal)
+    return cache_hash
+
+
+def _load_observation_cache_manifest_context(
+    path: Path,
+    *,
+    formal: bool = False,
+) -> tuple[str, Mapping[str, object], str]:
+    manifest_bytes = path.read_bytes()
+    payload: object = json.loads(manifest_bytes.decode("utf-8"))
+    if not isinstance(payload, Mapping):
         raise ValueError("observation cache manifest must be a JSON object")
+    manifest: Mapping[str, object] = payload
     cache_hash = manifest.get("observation_cache_hash")
     if (
         not isinstance(cache_hash, str)
@@ -290,7 +340,7 @@ def _load_observation_cache_hash(path: Path, *, formal: bool = False) -> str:
         errors = validate_formal_observation_cache_manifest(manifest)
         if errors:
             raise SystemExit("\n".join(errors))
-    return cache_hash
+    return cache_hash, manifest, hashlib.sha256(manifest_bytes).hexdigest()
 
 
 def _configuration_payload(

@@ -230,6 +230,23 @@ def validate_formal_observation_cache_manifest(
     return errors
 
 
+def validate_formal_observation_cache_model_binding(
+    manifest: Mapping[str, object],
+    *,
+    model_name: object,
+    model_weights_hash: object,
+) -> list[str]:
+    errors: list[str] = []
+    if manifest.get("model_hash") != model_weights_hash:
+        errors.append("formal observation cache model_hash differs from run model_weights_hash")
+    detector_config = manifest.get("detector_config")
+    if not isinstance(detector_config, Mapping):
+        errors.append("formal observation cache requires detector_config mapping")
+    elif detector_config.get("model_name") != model_name:
+        errors.append("formal observation cache detector model_name differs from run model_name")
+    return errors
+
+
 def requires_final_acceptance(protocol: FormalRunProtocol) -> bool:
     return protocol.dataset_split in {"test", "external_test"}
 

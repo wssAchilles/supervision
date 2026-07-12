@@ -22,6 +22,7 @@ from ops.evidence.core import (
     load_ground_truth_associations_csv,
     load_match_results_csv,
     load_truth_events_csv,
+    manifest_has_formal_state,
     sha256_file,
     verify_run,
 )
@@ -53,13 +54,13 @@ def main(argv: Sequence[str] | None = None) -> None:
         manifest = {}
     if not isinstance(manifest, dict):
         manifest = {}
-    formal = manifest.get("formal") is True
+    formal_state = manifest_has_formal_state(manifest)
     anchor_paths = (
         args.formal_protocol,
         args.association_file,
         args.statistical_protocol,
     )
-    if (formal or any(path is not None for path in anchor_paths)) and any(
+    if (formal_state or any(path is not None for path in anchor_paths)) and any(
         path is None for path in anchor_paths
     ):
         raise SystemExit(_FORMAL_ANCHOR_ERROR)
@@ -86,7 +87,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         else:
             valid_formal_configuration = True
             interval_association = configuration.get("input_mode") == "interval_association"
-    if formal:
+    if formal_state:
         if manifest.get("formal_finalized") is not True:
             errors.append("formal run is not finalized")
         if manifest.get("formal_status") != "verified":
@@ -106,11 +107,15 @@ def main(argv: Sequence[str] | None = None) -> None:
                     protocol.association_hash,
                 )
             )
-        elif (
-            valid_formal_configuration
-            and association_artifact_hash(args.association_file) != protocol.association_hash
-        ):
-            errors.append("formal association_hash differs from frozen protocol")
+        elif valid_formal_configuration:
+            try:
+                load_ground_truth_association_manifest(args.association_file)
+                actual_association_hash = association_artifact_hash(args.association_file)
+            except (OSError, UnicodeError, ValueError) as exc:
+                errors.append(f"formal association artifact invalid: {exc}")
+            else:
+                if actual_association_hash != protocol.association_hash:
+                    errors.append("formal association_hash differs from frozen protocol")
         if not args.statistical_protocol.is_file():
             errors.append("formal run requires an existing statistical protocol file")
         elif sha256_file(args.statistical_protocol) != protocol.statistical_protocol_hash:

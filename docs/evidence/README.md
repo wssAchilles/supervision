@@ -5,9 +5,50 @@
 ## 1. 环境与数据
 
 ```bash
-uv sync --all-extras --frozen
+uv sync --python 3.11 --all-extras --frozen
 export SUPERVISION_BENCHMARK_ROOT=/absolute/path/to/BrnoCompSpeed/dataset
 ```
+
+### UTFPR Set01 关联 pilot
+
+UTFPR Set01 使用官方 radar window 速度真值，并以车牌区域覆盖率冻结
+`measurement_id -> tracker_id` 关联。检测固定在 macOS Apple Silicon 的 MPS 后端；MPS
+不可用时命令会在视频解码前失败。
+
+```bash
+PYTHONPATH=backend uv run python -m ops.evidence.prepare_utfpr \
+  --config data/tests/utfpr_evidence.yaml \
+  --data-root data/cache/evidence/raw \
+  --model yolo11n.pt \
+  --bundle-output-dir data/cache/evidence/utfpr/Set01/pilot-bundle \
+  --set-id Set01
+```
+
+该命令一次生成并原子发布：
+
+```text
+pilot-bundle/
+  observation_cache/
+    observations.jsonl
+    cache_manifest.json
+  truth_events.csv
+  associations.csv
+  associations.csv.manifest.json
+  associations.csv.complete.json
+  audit/
+    association_sample.csv
+  bundle_manifest.json
+```
+
+association CSV、manifest 与 completion marker 是 write-once 工件。CSV 和 manifest 可从
+完全相同的崩溃残片恢复，completion marker 最后发布并绑定前两者的 SHA256；任一不同内容、
+符号链接或已完成工件都会拒绝，不能覆盖。审计 CSV 使用 seed 0 和 measurement identity 的
+SHA256 排序，固定抽取最多 30 条关联，输入顺序不会改变样本。
+
+Set01 当前标定模式是 `utfpr_pixel_proxy`。bundle 必须保持 `pilot_only=true`、
+`metric_speed_admitted=false` 和 `metric_units=pixel_proxy_not_meters`；它可用于关联规则
+开发与人工审计，不得进入正式速度 MAE/RMSE 或论文主结果。正式 benchmark 还会强制
+cache 的 `model_hash`、`detector_config.model_name` 与 run 的模型哈希和文件名一致。
 
 公开数据不纳入 Git。版本化配置 `data/tests/brnocompspeed_evidence.yaml` 固定 session1/2/3 为 dev/validation/test，每个地点包含 left/center/right 三个视角和官方 SHA1。准备阶段会额外生成 SHA256，原始长视频与缓存目录均受 `.gitignore` 保护。
 

@@ -294,6 +294,7 @@ def test_association_csv_is_sorted_and_rejects_duplicate_measurements(tmp_path: 
 def test_association_manifest_binds_csv_to_observation_cache(tmp_path: Path) -> None:
     association = _associated()
     path = tmp_path / "associations.csv"
+    completion_path = path.with_name(f"{path.name}.complete.json")
 
     write_ground_truth_associations_csv(
         path,
@@ -310,7 +311,245 @@ def test_association_manifest_binds_csv_to_observation_cache(tmp_path: Path) -> 
         "observation_cache_hash": "a" * 64,
         "association_csv_sha256": sha256_file(path),
     }
-    assert association_artifact_hash(path) != sha256_file(path)
+    completion = json.loads(completion_path.read_text(encoding="utf-8"))
+    assert completion == {
+        "schema_version": 1,
+        "association_csv_sha256": sha256_file(path),
+        "association_manifest_sha256": sha256_file(
+            path.with_name(f"{path.name}.manifest.json")
+        ),
+    }
+    assert association_artifact_hash(path) == canonical_hash(
+        {
+            "association_csv_sha256": completion["association_csv_sha256"],
+            "association_manifest_sha256": completion["association_manifest_sha256"],
+            "association_completion_sha256": sha256_file(completion_path),
+        }
+    )
+
+
+def test_association_manifest_rejects_missing_completion_marker(tmp_path: Path) -> None:
+    path = tmp_path / "associations.csv"
+    write_ground_truth_associations_csv(
+        path,
+        [_associated()],
+        observation_cache_hash="a" * 64,
+    )
+    path.with_name(f"{path.name}.complete.json").unlink(missing_ok=True)
+
+    with pytest.raises(ValueError, match="association artifact is incomplete"):
+        load_ground_truth_association_manifest(path)
+
+
+@pytest.mark.parametrize(
+    ("mutation", "message"),
+    [
+        ({"schema_version": 2}, "unsupported association completion schema_version"),
+        ({"association_csv_sha256": "b" * 64}, "completion CSV hash mismatch"),
+        (
+            {"association_manifest_sha256": "b" * 64},
+            "completion manifest hash mismatch",
+        ),
+    ],
+)
+def test_association_manifest_rejects_invalid_completion_marker(
+    tmp_path: Path,
+    mutation: dict[str, object],
+    message: str,
+) -> None:
+    path = tmp_path / "associations.csv"
+    completion_path = path.with_name(f"{path.name}.complete.json")
+    write_ground_truth_associations_csv(
+        path,
+        [_associated()],
+        observation_cache_hash="a" * 64,
+    )
+    completion = json.loads(completion_path.read_text(encoding="utf-8"))
+    completion.update(mutation)
+    completion_path.write_text(json.dumps(completion), encoding="utf-8")
+
+    with pytest.raises(ValueError, match=message):
+        load_ground_truth_association_manifest(path)
+
+
+def test_association_manifest_rejects_completion_symlink(tmp_path: Path) -> None:
+    path = tmp_path / "associations.csv"
+    completion_path = path.with_name(f"{path.name}.complete.json")
+    write_ground_truth_associations_csv(
+        path,
+        [_associated()],
+        observation_cache_hash="a" * 64,
+    )
+    completion_bytes = completion_path.read_bytes()
+    completion_path.unlink()
+    target = tmp_path / "completion.target"
+    target.write_bytes(completion_bytes)
+    completion_path.symlink_to(target)
+
+    with pytest.raises(ValueError, match="completion must be a regular file"):
+        load_ground_truth_association_manifest(path)
+
+
+def test_association_artifact_recovers_identical_incomplete_publication(tmp_path: Path) -> None:
+    source = tmp_path / "source.csv"
+    partial = tmp_path / "partial.csv"
+    associations = [_associated()]
+    write_ground_truth_associations_csv(
+        source,
+        associations,
+        observation_cache_hash="a" * 64,
+    )
+    partial.write_bytes(source.read_bytes())
+
+    write_ground_truth_associations_csv(
+        partial,
+        associations,
+        observation_cache_hash="a" * 64,
+    )
+
+    assert load_ground_truth_association_manifest(partial)["association_csv_sha256"] == sha256_file(
+        partial
+    )
+    assert partial.with_name(f"{partial.name}.complete.json").is_file()
+
+
+def test_association_artifact_recovers_identical_csv_and_manifest_residue(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "source.csv"
+    partial = tmp_path / "partial.csv"
+    associations = [_associated()]
+    write_ground_truth_associations_csv(
+        source,
+        associations,
+        observation_cache_hash="a" * 64,
+    )
+    partial.write_bytes(source.read_bytes())
+    partial.with_name(f"{partial.name}.manifest.json").write_bytes(
+        source.with_name(f"{source.name}.manifest.json").read_bytes()
+    )
+
+    write_ground_truth_associations_csv(
+        partial,
+        associations,
+        observation_cache_hash="a" * 64,
+    )
+
+    assert partial.with_name(f"{partial.name}.complete.json").is_file()
+    assert load_ground_truth_association_manifest(partial)["association_csv_sha256"] == sha256_file(
+        partial
+    )
+
+
+def test_association_artifact_is_write_once(tmp_path: Path) -> None:
+    path = tmp_path / "associations.csv"
+    manifest_path = path.with_name(f"{path.name}.manifest.json")
+    write_ground_truth_associations_csv(
+        path,
+        [_associated()],
+        observation_cache_hash="a" * 64,
+    )
+    expected_csv = path.read_bytes()
+    expected_manifest = manifest_path.read_bytes()
+
+    with pytest.raises(ValueError, match="association artifact already exists"):
+        write_ground_truth_associations_csv(
+            path,
+            [replace(_associated(), tracker_id=8)],
+            observation_cache_hash="b" * 64,
+        )
+
+    assert path.read_bytes() == expected_csv
+    assert manifest_path.read_bytes() == expected_manifest
+
+
+@pytest.mark.parametrize(
+    ("destination", "symlink"),
+    [
+        ("csv", False),
+        ("csv", True),
+        ("manifest", False),
+        ("manifest", True),
+        ("completion", False),
+        ("completion", True),
+    ],
+)
+def test_association_artifact_rejects_preexisting_destination(
+    tmp_path: Path,
+    destination: str,
+    symlink: bool,
+) -> None:
+    path = tmp_path / "associations.csv"
+    manifest_path = path.with_name(f"{path.name}.manifest.json")
+    completion_path = path.with_name(f"{path.name}.complete.json")
+    destinations = {
+        "csv": path,
+        "manifest": manifest_path,
+        "completion": completion_path,
+    }
+    existing_path = destinations[destination]
+    if symlink:
+        target = tmp_path / f"{destination}.target"
+        target.write_bytes(b"sentinel")
+        existing_path.symlink_to(target)
+    else:
+        existing_path.write_bytes(b"sentinel")
+
+    with pytest.raises(ValueError, match="association artifact already exists"):
+        write_ground_truth_associations_csv(
+            path,
+            [_associated()],
+            observation_cache_hash="a" * 64,
+        )
+
+    assert existing_path.read_bytes() == b"sentinel"
+    for other_path in set(destinations.values()) - {existing_path}:
+        assert not other_path.exists()
+        assert not other_path.is_symlink()
+
+
+@pytest.mark.parametrize("raced_destination", ["csv", "manifest", "completion"])
+def test_association_artifact_publish_does_not_clobber_concurrent_destination(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    raced_destination: str,
+) -> None:
+    path = tmp_path / "associations.csv"
+    manifest_path = path.with_name(f"{path.name}.manifest.json")
+    completion_path = path.with_name(f"{path.name}.complete.json")
+    destinations = {
+        "csv": path,
+        "manifest": manifest_path,
+        "completion": completion_path,
+    }
+    raced_path = destinations[raced_destination]
+    original_link = os.link
+    injected = False
+
+    def inject_destination(source: str | Path, destination: str | Path) -> None:
+        nonlocal injected
+        if Path(destination) == raced_path and not injected:
+            injected = True
+            if raced_destination == "completion":
+                assert path.is_file()
+                assert manifest_path.is_file()
+            raced_path.write_bytes(b"concurrent")
+        original_link(source, destination)
+
+    monkeypatch.setattr(os, "link", inject_destination)
+
+    with pytest.raises(ValueError, match="association artifact already exists"):
+        write_ground_truth_associations_csv(
+            path,
+            [_associated()],
+            observation_cache_hash="a" * 64,
+        )
+
+    assert raced_path.read_bytes() == b"concurrent"
+    for other_path in set(destinations.values()) - {raced_path}:
+        assert not other_path.exists()
+        assert not other_path.is_symlink()
+    assert {item.name for item in tmp_path.iterdir()} == {raced_path.name}
 
 
 @pytest.mark.parametrize(
@@ -375,24 +614,20 @@ def test_legacy_association_write_rejects_path_with_sidecar(tmp_path: Path) -> N
     assert manifest_path.read_bytes() == expected_manifest
 
 
-@pytest.mark.parametrize("existing", [False, True])
+def test_legacy_association_hash_remains_available_for_nonformal_runs(tmp_path: Path) -> None:
+    path = tmp_path / "associations.csv"
+    write_ground_truth_associations_csv(path, [_associated()])
+
+    assert association_artifact_hash(path) == sha256_file(path)
+
+
 def test_association_artifact_publish_failure_leaves_no_partial_or_stale_pair(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    existing: bool,
 ) -> None:
     path = tmp_path / "associations.csv"
     manifest_path = path.with_name(f"{path.name}.manifest.json")
-    expected_csv = expected_manifest = None
-    if existing:
-        write_ground_truth_associations_csv(
-            path,
-            [_associated()],
-            observation_cache_hash="a" * 64,
-        )
-        expected_csv = path.read_bytes()
-        expected_manifest = manifest_path.read_bytes()
-    original_replace = os.replace
+    original_link = os.link
     failed = False
 
     def fail_manifest_publish(source: str | Path, destination: str | Path) -> None:
@@ -400,9 +635,9 @@ def test_association_artifact_publish_failure_leaves_no_partial_or_stale_pair(
         if Path(destination) == manifest_path and not failed:
             failed = True
             raise OSError("manifest publish failed")
-        original_replace(source, destination)
+        original_link(source, destination)
 
-    monkeypatch.setattr(os, "replace", fail_manifest_publish)
+    monkeypatch.setattr(os, "link", fail_manifest_publish)
 
     with pytest.raises(OSError, match="manifest publish failed"):
         write_ground_truth_associations_csv(
@@ -411,15 +646,35 @@ def test_association_artifact_publish_failure_leaves_no_partial_or_stale_pair(
             observation_cache_hash="b" * 64,
         )
 
-    if existing:
-        assert path.read_bytes() == expected_csv
-        assert manifest_path.read_bytes() == expected_manifest
-        assert {item.name for item in tmp_path.iterdir()} == {
-            path.name,
-            manifest_path.name,
-        }
-    else:
-        assert list(tmp_path.iterdir()) == []
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_association_artifact_rollback_preserves_replaced_destination(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = tmp_path / "associations.csv"
+    manifest_path = path.with_name(f"{path.name}.manifest.json")
+    original_link = os.link
+
+    def replace_csv_then_fail(source: str | Path, destination: str | Path) -> None:
+        if Path(destination) == manifest_path:
+            path.unlink()
+            path.write_bytes(b"concurrent replacement")
+            raise OSError("manifest publish failed")
+        original_link(source, destination)
+
+    monkeypatch.setattr(os, "link", replace_csv_then_fail)
+
+    with pytest.raises(OSError, match="manifest publish failed"):
+        write_ground_truth_associations_csv(
+            path,
+            [_associated()],
+            observation_cache_hash="a" * 64,
+        )
+
+    assert path.read_bytes() == b"concurrent replacement"
+    assert not manifest_path.exists()
 
 
 def test_association_csv_load_rejects_duplicate_associated_trackers(tmp_path: Path) -> None:

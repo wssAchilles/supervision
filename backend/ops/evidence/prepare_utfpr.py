@@ -1,10 +1,17 @@
 from __future__ import annotations
 
 import argparse
+import csv
+import ctypes
+import errno
 import hashlib
+import json
+import os
 import shutil
+import sys
 import tempfile
-from collections.abc import Iterable, Sequence
+from collections import Counter
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
@@ -14,7 +21,9 @@ import yaml
 from domain.calibration.models import CalibrationPoint, HomographyResult
 from domain.calibration.service import CalibrationService
 from domain.detection.service import DetectionService
+from domain.speed.evidence import GroundTruthAssociation, SpeedGroundTruthEvent
 from domain.zones.models import ZoneConfig
+from infrastructure.benchmarks.utfpr import UTFPRSpeedAdapter, build_utfpr_associations
 from infrastructure.cv.supervision_adapter import SupervisionRuntimeAdapter
 from infrastructure.cv.video_processor import (
     OpenCVVideoFrameSource,
@@ -22,8 +31,17 @@ from infrastructure.cv.video_processor import (
     VideoFrame,
 )
 
-from ops.evidence.core import sha256_file, write_observation_cache
+from ops.evidence.core import (
+    association_artifact_hash,
+    load_observation_cache,
+    load_observation_cache_manifest,
+    sha256_file,
+    write_ground_truth_associations_csv,
+    write_observation_cache,
+    write_truth_events_csv,
+)
 from ops.evidence.fetch_drive_asset import DriveAsset, load_manifest
+from ops.evidence.replay import validate_interval_association_coverage
 
 _UTFPR_VEHICLE_CLASS_IDS = {2, 3, 5, 7}
 _UTFPR_FPS = 30.15
@@ -33,6 +51,29 @@ _UTFPR_SET01_VIDEO_ASSET = "Set01_video01.h264"
 _UTFPR_SET01_TRUTH_ASSET = "Set01_video01.xml"
 _UTFPR_SET01_VIDEO_PATH = "utfpr/Set01/Set01_video01.h264"
 _UTFPR_SET01_TRUTH_PATH = "utfpr/Set01/Set01_video01.xml"
+_MACOS_RENAME_EXCL = 0x00000004
+_LINUX_RENAME_NOREPLACE = 0x00000001
+_LINUX_AT_FDCWD = -100
+_ASSOCIATION_AUDIT_FIELDS = (
+    "audit_rank",
+    "selection_hash",
+    "dataset_id",
+    "clip",
+    "camera_id",
+    "measurement_id",
+    "frame_index",
+    "frame_start",
+    "frame_end",
+    "class_name",
+    "lane_id",
+    "gt_speed_kmh",
+    "anchor_bbox_xyxy",
+    "association_status",
+    "tracker_id",
+    "spatial_compatible",
+    "temporal_overlap_frames",
+    "exclusion_reason",
+)
 
 
 class _UniqueKeyLoader(yaml.SafeLoader):
@@ -205,6 +246,14 @@ def inspect_video_frame_dimensions(video_path: Path) -> tuple[int, int]:
         capture.release()
 
 
+def _mps_is_available() -> bool:
+    try:
+        import torch
+    except ImportError:
+        return False
+    return bool(torch.backends.mps.is_available())
+
+
 def build_utfpr_pixel_proxy(
     frame_width: int,
     frame_height: int,
@@ -244,6 +293,8 @@ def build_utfpr_pilot_processor(
         raise ValueError("UTFPR detector device must be mps")
     if fps_override != _UTFPR_FPS:
         raise ValueError("UTFPR fps_override must be 30.15")
+    if not _mps_is_available():
+        raise RuntimeError("UTFPR detector requires available Apple MPS")
     frame_width, frame_height = inspect_video_frame_dimensions(video_path)
     calibration, calibration_context = build_utfpr_pixel_proxy(
         frame_width,
@@ -380,6 +431,278 @@ def prepare_observation_cache(
     )
 
 
+def _rename_directory_noreplace(source: Path, destination: Path) -> None:
+    libc = ctypes.CDLL(None, use_errno=True)
+    if sys.platform == "darwin":
+        try:
+            rename = libc.renamex_np
+        except AttributeError as exc:
+            raise OSError(errno.ENOTSUP, "renamex_np is unavailable") from exc
+        rename.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
+        rename.restype = ctypes.c_int
+        result = rename(
+            os.fsencode(source),
+            os.fsencode(destination),
+            _MACOS_RENAME_EXCL,
+        )
+    elif sys.platform.startswith("linux"):
+        try:
+            rename = libc.renameat2
+        except AttributeError as exc:
+            raise OSError(errno.ENOTSUP, "renameat2 is unavailable") from exc
+        rename.argtypes = [
+            ctypes.c_int,
+            ctypes.c_char_p,
+            ctypes.c_int,
+            ctypes.c_char_p,
+            ctypes.c_uint,
+        ]
+        rename.restype = ctypes.c_int
+        result = rename(
+            _LINUX_AT_FDCWD,
+            os.fsencode(source),
+            _LINUX_AT_FDCWD,
+            os.fsencode(destination),
+            _LINUX_RENAME_NOREPLACE,
+        )
+    else:
+        raise OSError(
+            errno.ENOTSUP,
+            f"atomic no-replace rename is unavailable on {sys.platform}",
+        )
+    if result == 0:
+        return
+    error = ctypes.get_errno()
+    if error == errno.EEXIST:
+        raise FileExistsError(error, os.strerror(error), destination)
+    raise OSError(error, os.strerror(error), destination)
+
+
+def prepare_set01_evidence_bundle(
+    config_path: Path,
+    *,
+    data_root: Path,
+    model_path: Path,
+    output_dir: Path,
+    set_id: str = "Set01",
+    max_frames: int | None = None,
+) -> str:
+    if max_frames is not None and max_frames <= 0:
+        raise ValueError("max_frames must be positive")
+    if output_dir.exists() or output_dir.is_symlink():
+        raise ValueError(f"output already exists: {output_dir}")
+    config = load_utfpr_pilot_config(config_path, set_id=set_id)
+    truth_path = data_root / config.truth_asset.local_path
+    output_dir.parent.mkdir(parents=True, exist_ok=True)
+    temporary = Path(
+        tempfile.mkdtemp(
+            prefix=f".{output_dir.name}.",
+            suffix=".part",
+            dir=output_dir.parent,
+        )
+    )
+    try:
+        cache_dir = temporary / "observation_cache"
+        cache_hash = prepare_observation_cache(
+            config_path,
+            data_root=data_root,
+            model_path=model_path,
+            output_dir=cache_dir,
+            set_id=set_id,
+            max_frames=max_frames,
+        )
+        observations, actual_cache_hash = load_observation_cache(cache_dir)
+        if actual_cache_hash != cache_hash:
+            raise ValueError("UTFPR observation cache changed during bundle preparation")
+        cache_manifest = load_observation_cache_manifest(cache_dir)
+        _validate_set01_bundle_cache_manifest(
+            cache_manifest,
+            config=config,
+            model_path=model_path,
+            truth_path=truth_path,
+        )
+        truth_events = UTFPRSpeedAdapter().load_ground_truth(
+            truth_path,
+            set_id=config.set_id,
+            clip=str(cache_manifest["clip"]),
+        )
+        if not truth_events:
+            raise ValueError("UTFPR Set01 has no eligible radar truth events")
+        associations = build_utfpr_associations(
+            truth_events,
+            observations,
+            min_anchor_coverage=config.min_anchor_coverage,
+            ambiguity_coverage_margin=config.ambiguity_coverage_margin,
+        )
+        validate_interval_association_coverage(truth_events, associations)
+
+        truth_output = temporary / "truth_events.csv"
+        association_output = temporary / "associations.csv"
+        write_truth_events_csv(truth_output, truth_events)
+        write_ground_truth_associations_csv(
+            association_output,
+            associations,
+            observation_cache_hash=cache_hash,
+        )
+        audit_rows = build_association_audit_rows(truth_events, associations)
+        audit_output = temporary / "audit" / "association_sample.csv"
+        _write_association_audit_csv(audit_output, audit_rows)
+        status_counts = Counter(item.status.value for item in associations)
+        bundle_manifest = {
+            "schema_version": 1,
+            "dataset_id": "utfpr",
+            "set_id": config.set_id,
+            "split": config.split,
+            "clip": cache_manifest["clip"],
+            "camera_id": config.camera_id,
+            "configuration_hash": config.source_hash,
+            "model_hash": cache_manifest["model_hash"],
+            "video_hash": cache_manifest["video_hash"],
+            "truth_hash": cache_manifest["truth_hash"],
+            "observation_cache_path": "observation_cache",
+            "observation_cache_hash": cache_hash,
+            "truth_events_path": truth_output.name,
+            "truth_events_sha256": sha256_file(truth_output),
+            "eligible_truth_count": len(truth_events),
+            "association_path": association_output.name,
+            "association_artifact_hash": association_artifact_hash(association_output),
+            "association_status_counts": dict(sorted(status_counts.items())),
+            "audit_sample_path": "audit/association_sample.csv",
+            "audit_sample_sha256": sha256_file(audit_output),
+            "audit_sample_count": len(audit_rows),
+            "audit_sample_target": 30,
+            "audit_sample_seed": 0,
+            "pilot_only": True,
+            "calibration_source": "utfpr_pixel_proxy",
+            "calibration_mode": "utfpr_pixel_proxy",
+            "metric_speed_admitted": False,
+            "metric_units": "pixel_proxy_not_meters",
+        }
+        manifest_path = temporary / "bundle_manifest.json"
+        manifest_path.write_text(
+            json.dumps(bundle_manifest, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        _validate_set01_bundle_cache_manifest(
+            load_observation_cache_manifest(cache_dir),
+            config=config,
+            model_path=model_path,
+            truth_path=truth_path,
+        )
+        bundle_hash = sha256_file(manifest_path)
+        try:
+            _rename_directory_noreplace(temporary, output_dir)
+        except FileExistsError as exc:
+            raise ValueError(f"output already exists: {output_dir}") from exc
+    except BaseException:
+        shutil.rmtree(temporary, ignore_errors=True)
+        raise
+    return bundle_hash
+
+
+def build_association_audit_rows(
+    truth_events: Iterable[SpeedGroundTruthEvent],
+    associations: Iterable[GroundTruthAssociation],
+    *,
+    sample_size: int = 30,
+    seed: int = 0,
+) -> list[dict[str, object]]:
+    if sample_size <= 0:
+        raise ValueError("association audit sample_size must be positive")
+    truths = list(truth_events)
+    association_by_key = validate_interval_association_coverage(truths, associations)
+    ranked = sorted(
+        truths,
+        key=lambda truth: _association_audit_selection_key(truth, seed=seed),
+    )[:sample_size]
+    rows: list[dict[str, object]] = []
+    for audit_rank, truth in enumerate(ranked, start=1):
+        selection_hash, _ = _association_audit_selection_key(truth, seed=seed)
+        association = association_by_key[
+            (truth.dataset_id, truth.clip, truth.camera_id, truth.measurement_id)
+        ]
+        rows.append(
+            {
+                "audit_rank": audit_rank,
+                "selection_hash": selection_hash,
+                "dataset_id": truth.dataset_id,
+                "clip": truth.clip,
+                "camera_id": truth.camera_id,
+                "measurement_id": truth.measurement_id,
+                "frame_index": truth.frame_index,
+                "frame_start": truth.frame_start,
+                "frame_end": truth.frame_end,
+                "class_name": truth.class_name,
+                "lane_id": truth.lane_id,
+                "gt_speed_kmh": truth.gt_speed_kmh,
+                "anchor_bbox_xyxy": json.dumps(
+                    list(truth.anchor_bbox_xyxy or ()),
+                    separators=(",", ":"),
+                ),
+                "association_status": association.status.value,
+                "tracker_id": association.tracker_id,
+                "spatial_compatible": association.spatial_compatible,
+                "temporal_overlap_frames": association.temporal_overlap_frames,
+                "exclusion_reason": association.exclusion_reason,
+            }
+        )
+    return rows
+
+
+def _association_audit_selection_key(
+    truth: SpeedGroundTruthEvent,
+    *,
+    seed: int,
+) -> tuple[str, str]:
+    identity = "\x1f".join(
+        (truth.dataset_id, truth.clip, truth.camera_id, truth.measurement_id)
+    )
+    digest = hashlib.sha256(f"{seed}\x1f{identity}".encode()).hexdigest()
+    return digest, identity
+
+
+def _write_association_audit_csv(
+    path: Path,
+    rows: Iterable[Mapping[str, object]],
+) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=_ASSOCIATION_AUDIT_FIELDS)
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def _validate_set01_bundle_cache_manifest(
+    manifest: Mapping[str, object],
+    *,
+    config: UTFPRPilotConfig,
+    model_path: Path,
+    truth_path: Path,
+) -> None:
+    expected_fields: dict[str, object] = {
+        "dataset_id": "utfpr",
+        "set_id": config.set_id,
+        "split": config.split,
+        "camera_id": config.camera_id,
+        "model_hash": sha256_file(model_path),
+        "truth_hash": sha256_file(truth_path),
+        "calibration_config_hash": config.source_hash,
+        "pilot_only": True,
+        "calibration_source": "utfpr_pixel_proxy",
+        "calibration_mode": "utfpr_pixel_proxy",
+        "metric_speed_admitted": False,
+        "metric_units": "pixel_proxy_not_meters",
+    }
+    for field_name, expected in expected_fields.items():
+        if manifest.get(field_name) != expected:
+            raise ValueError(f"UTFPR bundle cache {field_name} differs from frozen contract")
+    detector_config = manifest.get("detector_config")
+    if not isinstance(detector_config, Mapping):
+        raise ValueError("UTFPR bundle cache detector_config must be a mapping")
+    if detector_config.get("model_name") != model_path.name:
+        raise ValueError("UTFPR bundle cache model_name differs from model file")
+
+
 def _verify_and_hash_local_asset(path: Path, asset: DriveAsset) -> str:
     if path.is_symlink() or not path.is_file():
         raise ValueError(f"local asset is missing or unsafe: {path}")
@@ -427,23 +750,35 @@ def _publish_observation_cache(
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Prepare the UTFPR Set01 pilot cache")
+    parser = argparse.ArgumentParser(description="Prepare UTFPR Set01 evidence artifacts")
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--data-root", type=Path, required=True)
     parser.add_argument("--model", type=Path, required=True)
-    parser.add_argument("--output-dir", type=Path, required=True)
+    output = parser.add_mutually_exclusive_group(required=True)
+    output.add_argument("--output-dir", type=Path)
+    output.add_argument("--bundle-output-dir", type=Path)
     parser.add_argument("--set-id", choices=("Set01",), default="Set01")
     parser.add_argument("--max-frames", type=int)
     args = parser.parse_args(argv)
-    cache_hash = prepare_observation_cache(
-        args.config,
-        data_root=args.data_root,
-        model_path=args.model,
-        output_dir=args.output_dir,
-        set_id=args.set_id,
-        max_frames=args.max_frames,
-    )
-    print(cache_hash)
+    if args.bundle_output_dir is not None:
+        artifact_hash = prepare_set01_evidence_bundle(
+            args.config,
+            data_root=args.data_root,
+            model_path=args.model,
+            output_dir=args.bundle_output_dir,
+            set_id=args.set_id,
+            max_frames=args.max_frames,
+        )
+    else:
+        artifact_hash = prepare_observation_cache(
+            args.config,
+            data_root=args.data_root,
+            model_path=args.model,
+            output_dir=args.output_dir,
+            set_id=args.set_id,
+            max_frames=args.max_frames,
+        )
+    print(artifact_hash)
     return 0
 
 

@@ -1,18 +1,33 @@
 from __future__ import annotations
 
+import csv
 import hashlib
 import json
 from collections.abc import Iterable
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 from domain.detection.models import Detection, Detections
+from domain.speed.evidence import (
+    AssociationStatus,
+    GroundTruthAssociation,
+    SpeedGroundTruthEvent,
+)
 from domain.zones.models import ZoneConfig
 from infrastructure.cv.supervision_adapter import SupervisionRuntimeAdapter
 from infrastructure.cv.video_processor import SupervisionVideoProcessor, VideoFrame
 from ops.evidence import prepare_utfpr
-from ops.evidence.core import load_observation_cache
+from ops.evidence.core import (
+    association_artifact_hash,
+    load_ground_truth_association_manifest,
+    load_ground_truth_associations_csv,
+    load_observation_cache,
+    load_truth_events_csv,
+    sha256_file,
+    write_observation_cache,
+)
 
 
 class FakeEvidenceProcessor:
@@ -120,6 +135,51 @@ def test_collect_evidence_observations_processes_frames_in_bounded_batches() -> 
     assert [row["frame_index"] for row in observations] == [1, 2, 3, 4, 5]
 
 
+def test_association_audit_sample_is_deterministic_and_capped_at_30() -> None:
+    truths = [
+        SpeedGroundTruthEvent(
+            dataset_id="utfpr",
+            clip="Set01_video01.h264",
+            camera_id="utfpr_set01",
+            measurement_id=f"measurement-{index:02d}",
+            measurement_line="radar_window",
+            frame_index=index,
+            frame_start=index,
+            frame_end=index + 5,
+            anchor_bbox_xyxy=(1.0, 2.0, 3.0, 4.0),
+            class_name="vehicle",
+            gt_speed_kmh=30.0 + index,
+            source="utfpr_official_radar",
+            eligible_group="Set01",
+        )
+        for index in range(40)
+    ]
+    associations = [
+        GroundTruthAssociation(
+            dataset_id=truth.dataset_id,
+            clip=truth.clip,
+            camera_id=truth.camera_id,
+            measurement_id=truth.measurement_id,
+            status=AssociationStatus.ASSOCIATED,
+            tracker_id=index + 1,
+            spatial_compatible=True,
+            temporal_overlap_frames=6,
+        )
+        for index, truth in enumerate(truths)
+    ]
+
+    first = prepare_utfpr.build_association_audit_rows(truths, associations)
+    second = prepare_utfpr.build_association_audit_rows(
+        reversed(truths),
+        reversed(associations),
+    )
+
+    assert first == second
+    assert len(first) == 30
+    assert [row["audit_rank"] for row in first] == list(range(1, 31))
+    assert len({row["measurement_id"] for row in first}) == 30
+
+
 def test_real_processor_observations_are_identical_across_chunk_sizes() -> None:
     one_frame_chunks = prepare_utfpr.collect_evidence_observations(
         _real_observation_processor(),
@@ -195,6 +255,7 @@ def test_inspect_video_frame_dimensions_uses_the_decoded_frame(
 def test_build_utfpr_pilot_processor_disables_metric_speed_and_uses_locked_fps(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(prepare_utfpr, "_mps_is_available", lambda: True)
     monkeypatch.setattr(
         prepare_utfpr,
         "inspect_video_frame_dimensions",
@@ -220,6 +281,26 @@ def test_build_utfpr_pilot_processor_disables_metric_speed_and_uses_locked_fps(
         "minimum_matching_threshold": 0.8,
         "frame_rate": 30.15,
     }
+
+
+def test_build_utfpr_pilot_processor_rejects_unavailable_mps_before_video_decode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(prepare_utfpr, "_mps_is_available", lambda: False, raising=False)
+
+    def fail_if_called(_: Path) -> tuple[int, int]:
+        raise AssertionError("video inspection must not run without MPS")
+
+    monkeypatch.setattr(prepare_utfpr, "inspect_video_frame_dimensions", fail_if_called)
+
+    with pytest.raises(RuntimeError, match="requires available Apple MPS"):
+        prepare_utfpr.build_utfpr_pilot_processor(
+            Path("set01.h264"),
+            model_path=Path("yolo11n.pt"),
+            device="mps",
+            fps_override=30.15,
+            confidence_threshold=0.25,
+        )
 
 
 @pytest.mark.parametrize(
@@ -599,6 +680,300 @@ def test_cli_prepares_single_frame_set01_pilot_cache(
     assert manifest["calibration_config_hash"] == expected_config_hash
     assert verified_assets == [video_path, truth_path, video_path, truth_path]
     assert not list(tmp_path.glob(".cache.*.part"))
+
+
+def test_cli_prepares_set01_truth_association_bundle(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    config_path = config_dir / "utfpr_evidence.yaml"
+    config_path.write_bytes(Path("data/tests/utfpr_evidence.yaml").read_bytes())
+    (config_dir / "thesis_datasets.yaml").write_bytes(
+        Path("data/tests/thesis_datasets.yaml").read_bytes()
+    )
+    data_root = tmp_path / "data"
+    video_path = data_root / "utfpr/Set01/Set01_video01.h264"
+    truth_path = data_root / "utfpr/Set01/Set01_video01.xml"
+    video_path.parent.mkdir(parents=True)
+    video_path.write_bytes(b"set01-video")
+    truth_path.write_bytes(
+        Path("backend/tests/fixtures/benchmarks/utfpr/set01_minimal.xml").read_bytes()
+    )
+    model_path = tmp_path / "yolo11n.pt"
+    model_path.write_bytes(b"model")
+
+    def fake_prepare_cache(
+        _config_path: Path,
+        *,
+        data_root: Path,
+        model_path: Path,
+        output_dir: Path,
+        set_id: str = "Set01",
+        max_frames: int | None = None,
+    ) -> str:
+        del max_frames
+        assert set_id == "Set01"
+        observations = [
+            {
+                "frame_index": 40,
+                "timestamp_s": 40 / 30.15,
+                "tracker_id": 1,
+                "class_id": 3,
+                "class_name": "motorcycle",
+                "bbox": [590.0, 690.0, 650.0, 770.0],
+                "detection_confidence": 0.9,
+                "ground_contact_point": [620.0, 770.0],
+                "world_point": [620.0, 770.0],
+                "calibration_quality": 0.0,
+            },
+            {
+                "frame_index": 71,
+                "timestamp_s": 71 / 30.15,
+                "tracker_id": 2,
+                "class_id": 2,
+                "class_name": "car",
+                "bbox": [1600.0, 900.0, 1760.0, 1000.0],
+                "detection_confidence": 0.9,
+                "ground_contact_point": [1680.0, 1000.0],
+                "world_point": [1680.0, 1000.0],
+                "calibration_quality": 0.0,
+            },
+        ]
+        return write_observation_cache(
+            output_dir,
+            observations,
+            {
+                "dataset_id": "utfpr",
+                "clip": "Set01_video01.h264",
+                "set_id": set_id,
+                "split": "dev",
+                "camera_id": "utfpr_set01",
+                "model_hash": sha256_file(model_path),
+                "video_hash": sha256_file(
+                    data_root / "utfpr/Set01/Set01_video01.h264"
+                ),
+                "truth_hash": sha256_file(
+                    data_root / "utfpr/Set01/Set01_video01.xml"
+                ),
+                "calibration_config_hash": sha256_file(_config_path),
+                "detector_config": {"model_name": model_path.name, "device": "mps"},
+                "tracker_config": {"type": "ByteTrack", "frame_rate": 30.15},
+                "pilot_only": True,
+                "calibration_source": "utfpr_pixel_proxy",
+                "calibration_mode": "utfpr_pixel_proxy",
+                "metric_speed_admitted": False,
+                "metric_units": "pixel_proxy_not_meters",
+            },
+        )
+
+    monkeypatch.setattr(prepare_utfpr, "prepare_observation_cache", fake_prepare_cache)
+    output_dir = tmp_path / "bundle"
+    original_sha256_file = prepare_utfpr.sha256_file
+
+    def reject_post_publish_manifest_read(path: Path) -> str:
+        if path == output_dir / "bundle_manifest.json":
+            raise AssertionError("published bundle must not be reread to compute its hash")
+        return original_sha256_file(path)
+
+    monkeypatch.setattr(prepare_utfpr, "sha256_file", reject_post_publish_manifest_read)
+
+    exit_code = prepare_utfpr.main(
+        [
+            "--config",
+            str(config_path),
+            "--data-root",
+            str(data_root),
+            "--model",
+            str(model_path),
+            "--bundle-output-dir",
+            str(output_dir),
+            "--set-id",
+            "Set01",
+        ]
+    )
+
+    manifest_path = output_dir / "bundle_manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    truths = load_truth_events_csv(output_dir / "truth_events.csv")
+    associations = load_ground_truth_associations_csv(output_dir / "associations.csv")
+    association_manifest = load_ground_truth_association_manifest(
+        output_dir / "associations.csv"
+    )
+    with (output_dir / "audit" / "association_sample.csv").open(
+        newline="",
+        encoding="utf-8",
+    ) as handle:
+        audit_rows = list(csv.DictReader(handle))
+    _, cache_hash = load_observation_cache(output_dir / "observation_cache")
+    assert exit_code == 0
+    assert capsys.readouterr().out.strip() == sha256_file(manifest_path)
+    assert len(truths) == 2
+    assert sorted(item.tracker_id for item in associations) == [1, 2]
+    assert association_manifest["observation_cache_hash"] == cache_hash
+    assert manifest["eligible_truth_count"] == 2
+    assert manifest["association_status_counts"] == {"associated": 2}
+    assert manifest["association_artifact_hash"] == association_artifact_hash(
+        output_dir / "associations.csv"
+    )
+    assert manifest["audit_sample_count"] == 2
+    assert manifest["audit_sample_target"] == 30
+    assert manifest["audit_sample_seed"] == 0
+    assert len(audit_rows) == 2
+    assert manifest["audit_sample_sha256"] == sha256_file(
+        output_dir / "audit" / "association_sample.csv"
+    )
+    assert manifest["observation_cache_hash"] == cache_hash
+    assert manifest["pilot_only"] is True
+    assert manifest["metric_speed_admitted"] is False
+    assert manifest["metric_units"] == "pixel_proxy_not_meters"
+    assert not list(tmp_path.glob(".bundle.*.part"))
+
+
+def test_bundle_publish_does_not_clobber_concurrent_empty_directory(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    output_dir = tmp_path / "bundle"
+    concurrent_dir = tmp_path / "concurrent-bundle"
+    concurrent_dir.mkdir()
+    concurrent_inode = concurrent_dir.stat().st_ino
+    cache_hash = "a" * 64
+    cache_manifest = {
+        "clip": "Set01_video01.h264",
+        "model_hash": "b" * 64,
+        "video_hash": "c" * 64,
+        "truth_hash": "d" * 64,
+    }
+    config = SimpleNamespace(
+        set_id="Set01",
+        split="dev",
+        camera_id="utfpr_set01",
+        source_hash="e" * 64,
+        min_anchor_coverage=0.5,
+        ambiguity_coverage_margin=0.05,
+        truth_asset=SimpleNamespace(local_path=Path("truth.xml")),
+    )
+    truth = SpeedGroundTruthEvent(
+        dataset_id="utfpr",
+        clip="Set01_video01.h264",
+        camera_id="utfpr_set01",
+        measurement_id="measurement-1",
+        measurement_line="radar_window",
+        frame_index=1,
+        frame_start=1,
+        frame_end=1,
+        anchor_bbox_xyxy=(1.0, 2.0, 3.0, 4.0),
+        class_name="car",
+        gt_speed_kmh=30.0,
+        source="utfpr_official_radar",
+        eligible_group="Set01",
+    )
+    association = GroundTruthAssociation(
+        dataset_id="utfpr",
+        clip=truth.clip,
+        camera_id=truth.camera_id,
+        measurement_id=truth.measurement_id,
+        status=AssociationStatus.ASSOCIATED,
+        tracker_id=1,
+        spatial_compatible=True,
+        temporal_overlap_frames=1,
+    )
+
+    def fake_prepare_cache(*args: object, **kwargs: object) -> str:
+        del args
+        Path(kwargs["output_dir"]).mkdir()
+        return cache_hash
+
+    monkeypatch.setattr(prepare_utfpr, "load_utfpr_pilot_config", lambda *args, **kwargs: config)
+    monkeypatch.setattr(prepare_utfpr, "prepare_observation_cache", fake_prepare_cache)
+    monkeypatch.setattr(
+        prepare_utfpr,
+        "load_observation_cache",
+        lambda _path: ([], cache_hash),
+    )
+    monkeypatch.setattr(
+        prepare_utfpr,
+        "load_observation_cache_manifest",
+        lambda _path: cache_manifest,
+    )
+    monkeypatch.setattr(
+        prepare_utfpr,
+        "_validate_set01_bundle_cache_manifest",
+        lambda *args, **kwargs: None,
+    )
+    monkeypatch.setattr(
+        prepare_utfpr,
+        "UTFPRSpeedAdapter",
+        lambda: SimpleNamespace(load_ground_truth=lambda *args, **kwargs: [truth]),
+    )
+    monkeypatch.setattr(
+        prepare_utfpr,
+        "build_utfpr_associations",
+        lambda *args, **kwargs: [association],
+    )
+
+    original_noreplace = prepare_utfpr._rename_directory_noreplace
+    original_rename = Path.rename
+
+    def publish_after_concurrent_create(source: Path, destination: Path) -> None:
+        assert destination == output_dir
+        assert not output_dir.exists()
+        original_rename(concurrent_dir, output_dir)
+        assert output_dir.stat().st_ino == concurrent_inode
+        original_noreplace(source, destination)
+
+    monkeypatch.setattr(
+        prepare_utfpr,
+        "_rename_directory_noreplace",
+        publish_after_concurrent_create,
+    )
+
+    with pytest.raises(ValueError, match="output already exists"):
+        prepare_utfpr.prepare_set01_evidence_bundle(
+            Path("unused.yaml"),
+            data_root=tmp_path,
+            model_path=tmp_path / "model.pt",
+            output_dir=output_dir,
+        )
+
+    assert output_dir.stat().st_ino == concurrent_inode
+    assert output_dir.is_dir()
+    assert not list(output_dir.iterdir())
+    assert not list(tmp_path.glob(".bundle.*.part"))
+
+
+@pytest.mark.parametrize("output_kind", ["directory", "file", "symlink"])
+def test_bundle_publish_rejects_existing_output_without_damage(
+    tmp_path: Path,
+    output_kind: str,
+) -> None:
+    output_dir = tmp_path / "bundle"
+    if output_kind == "directory":
+        output_dir.mkdir()
+        (output_dir / "sentinel").write_text("preserve", encoding="utf-8")
+    elif output_kind == "file":
+        output_dir.write_text("preserve", encoding="utf-8")
+    else:
+        output_dir.symlink_to(tmp_path / "missing-target", target_is_directory=True)
+
+    with pytest.raises(ValueError, match="output already exists"):
+        prepare_utfpr.prepare_set01_evidence_bundle(
+            Path("unused.yaml"),
+            data_root=tmp_path,
+            model_path=tmp_path / "model.pt",
+            output_dir=output_dir,
+        )
+
+    if output_kind == "directory":
+        assert (output_dir / "sentinel").read_text(encoding="utf-8") == "preserve"
+    elif output_kind == "file":
+        assert output_dir.read_text(encoding="utf-8") == "preserve"
+    else:
+        assert output_dir.readlink() == tmp_path / "missing-target"
+    assert not list(tmp_path.glob(".bundle.*.part"))
 
 
 @pytest.mark.parametrize("max_frames", [0, -1])

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 from dataclasses import replace
 from pathlib import Path
@@ -57,6 +58,11 @@ def test_interval_runner_consumes_frozen_association_without_crossing_time(
     assert not (run_dir / "matching_sensitivity.json").exists()
     manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["association_hash"] == association_artifact_hash(association_path)
+    assert set(manifest["dataset_file_hashes"]) >= {
+        str(association_path),
+        str(association_path.with_name(f"{association_path.name}.manifest.json")),
+        str(association_path.with_name(f"{association_path.name}.complete.json")),
+    }
     cache_manifest = json.loads((cache_dir / "cache_manifest.json").read_text(encoding="utf-8"))
     assert manifest["observation_cache_hash"] == cache_manifest["observation_cache_hash"]
     expected_configuration = _interval_configuration()
@@ -160,6 +166,48 @@ def test_interval_runner_rejects_cache_hash_changed_after_preflight(
         )
 
     assert not output_root.exists()
+
+
+def test_formal_interval_manifest_hashes_the_payload_used_for_model_binding(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    argv, _, _, _, _ = _formal_interval_inputs(tmp_path, monkeypatch)
+    cache_dir = Path(argv[argv.index("--observation-cache") + 1])
+    manifest_path = cache_dir / "cache_manifest.json"
+    original_bytes = manifest_path.read_bytes()
+    replacement = json.loads(original_bytes)
+    replacement["model_hash"] = "f" * 64
+    replacement["detector_config"]["model_name"] = "replacement.pt"
+    replacement_bytes = json.dumps(replacement, sort_keys=True).encode()
+    captured_provenance: dict[str, object] = {}
+
+    def provenance(*args: object, **kwargs: object) -> dict[str, object]:
+        if kwargs.get("include_asset_hashes") is False:
+            return {"git_commit": "abc123", "git_dirty": False}
+        manifest_path.write_bytes(replacement_bytes)
+        result = core_module.repository_provenance(*args, **kwargs)
+        result["model_name"] = "fixture.pt"
+        result["model_weights_hash"] = "e" * 64
+        captured_provenance.update(result)
+        return result
+
+    def stop_after_model_binding(_path: Path) -> str:
+        raise RuntimeError("model binding passed")
+
+    monkeypatch.setattr(run_speed_benchmark, "repository_provenance", provenance)
+    monkeypatch.setattr(
+        run_speed_benchmark,
+        "association_artifact_hash",
+        stop_after_model_binding,
+    )
+
+    with pytest.raises(RuntimeError, match="model binding passed"):
+        run_speed_benchmark._run(argv)
+
+    dataset_hashes = captured_provenance["dataset_file_hashes"]
+    assert isinstance(dataset_hashes, dict)
+    assert dataset_hashes[str(manifest_path)] == hashlib.sha256(original_bytes).hexdigest()
 
 
 def test_interval_runner_rejects_association_changed_after_consumption(
@@ -644,6 +692,7 @@ def test_verify_cli_rejects_finalized_interval_exclusion_point_fields(
     [
         ("cache_hash", "formal interval association cache hash differs from run"),
         ("missing_sidecar", "formal interval run requires association manifest"),
+        ("missing_completion", "missing completion marker"),
         ("identity", "formal interval association identity differs from truth"),
         ("coverage", "association coverage mismatch"),
         ("duplicate_tracker", "duplicate associated tracker_id"),
@@ -673,13 +722,23 @@ def test_verify_cli_rejects_reanchored_interval_association_tampering(
     if tamper == "missing_sidecar":
         sidecar_path.unlink()
         association_hash = sha256_file(association_path)
+    elif tamper == "missing_completion":
+        association_path.with_name(f"{association_path.name}.complete.json").unlink()
+        association_hash = canonical_hash(
+            {
+                "association_csv_sha256": sha256_file(association_path),
+                "association_manifest_sha256": sha256_file(sidecar_path),
+            }
+        )
     elif tamper == "cache_hash":
         sidecar["observation_cache_hash"] = "f" * 64
         sidecar_path.write_text(json.dumps(sidecar), encoding="utf-8")
+        _reseal_association_artifact(association_path)
         association_hash = association_artifact_hash(association_path)
     elif tamper == "identity":
         sidecar["clip"] = "other.mp4"
         sidecar_path.write_text(json.dumps(sidecar), encoding="utf-8")
+        _reseal_association_artifact(association_path)
         association_hash = association_artifact_hash(association_path)
     else:
         with association_path.open(newline="", encoding="utf-8") as handle:
@@ -696,6 +755,7 @@ def test_verify_cli_rejects_reanchored_interval_association_tampering(
             writer.writerows(rows)
         sidecar["association_csv_sha256"] = sha256_file(association_path)
         sidecar_path.write_text(json.dumps(sidecar), encoding="utf-8")
+        _reseal_association_artifact(association_path)
         association_hash = association_artifact_hash(association_path)
     _reanchor_formal_association(
         run_dir,
@@ -756,6 +816,8 @@ def _interval_inputs(
             "dataset_id": "utfpr",
             "clip": cache_clip,
             "camera_id": "utfpr_set01",
+            "model_hash": "e" * 64,
+            "detector_config": {"model_name": "fixture.pt"},
             "pilot_only": False,
             "metric_speed_admitted": True,
             "calibration_trusted": True,
@@ -860,6 +922,21 @@ acceptance_policy:
         str(statistics_path),
     ]
     return argv, output_root, association_path, protocol_path, statistics_path
+
+
+def _reseal_association_artifact(path: Path) -> None:
+    manifest_path = path.with_name(f"{path.name}.manifest.json")
+    path.with_name(f"{path.name}.complete.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "association_csv_sha256": sha256_file(path),
+                "association_manifest_sha256": sha256_file(manifest_path),
+            },
+            sort_keys=True,
+        ),
+        encoding="utf-8",
+    )
 
 
 def _reanchor_formal_association(

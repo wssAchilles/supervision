@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import csv
+import fcntl
 import hashlib
 import json
 import math
 import os
 import platform
+import stat
 import subprocess
 import tempfile
 from collections.abc import Iterable, Mapping, Sequence
@@ -49,6 +51,27 @@ _PROXY_GROUND_TRUTH_SOURCES = {
     "visual_prior",
     "visual_prior_proxy",
 }
+
+_FORMAL_STATE_FIELDS = {
+    "formal",
+    "formal_protocol_id",
+    "formal_protocol_hash",
+    "statistical_protocol_hash",
+    "parameters_frozen",
+    "test_access_authorized",
+    "formal_finalized",
+    "formal_status",
+    "formal_verification_errors",
+    "finalized_at",
+}
+
+
+def manifest_has_formal_state(manifest: Mapping[str, Any]) -> bool:
+    return any(field_name in manifest for field_name in _FORMAL_STATE_FIELDS) or {
+        "dataset_split",
+        "association_hash",
+        "acceptance_policy_hash",
+    } <= manifest.keys()
 
 
 @dataclass(frozen=True)
@@ -359,9 +382,12 @@ def write_ground_truth_associations_csv(
     rows = list(associations)
     _reject_duplicate_associations(rows)
     manifest_path = ground_truth_association_manifest_path(path)
+    completion_path = ground_truth_association_completion_path(path)
     if observation_cache_hash is None:
         if manifest_path.exists() or manifest_path.is_symlink():
             raise ValueError("legacy association CSV path already has a manifest")
+        if completion_path.exists() or completion_path.is_symlink():
+            raise ValueError("legacy association CSV path already has a completion marker")
         _write_csv(path, [asdict(item) for item in sorted(rows, key=_association_sort_key)])
         return
     identities = {(item.dataset_id, item.clip, item.camera_id) for item in rows}
@@ -375,10 +401,13 @@ def write_ground_truth_associations_csv(
         temporary_paths.append(csv_temporary)
         manifest_temporary = _temporary_sibling(manifest_path)
         temporary_paths.append(manifest_temporary)
+        completion_temporary = _temporary_sibling(completion_path)
+        temporary_paths.append(completion_temporary)
         _write_csv(
             csv_temporary,
             [asdict(item) for item in sorted(rows, key=_association_sort_key)],
         )
+        csv_hash = sha256_file(csv_temporary)
         _write_json(
             manifest_temporary,
             {
@@ -387,15 +416,32 @@ def write_ground_truth_associations_csv(
                 "clip": clip,
                 "camera_id": camera_id,
                 "observation_cache_hash": cache_hash,
-                "association_csv_sha256": sha256_file(csv_temporary),
+                "association_csv_sha256": csv_hash,
             },
         )
-        _publish_files(
-            (
-                (csv_temporary, path),
-                (manifest_temporary, manifest_path),
-            )
+        _write_json(
+            completion_temporary,
+            {
+                "schema_version": 1,
+                "association_csv_sha256": csv_hash,
+                "association_manifest_sha256": sha256_file(manifest_temporary),
+            },
         )
+        directory_descriptor = os.open(path.parent, os.O_RDONLY)
+        try:
+            fcntl.flock(directory_descriptor, fcntl.LOCK_EX)
+            if completion_path.exists() or completion_path.is_symlink():
+                raise ValueError(f"association artifact already exists: {completion_path}")
+            _publish_files(
+                (
+                    (csv_temporary, path),
+                    (manifest_temporary, manifest_path),
+                    (completion_temporary, completion_path),
+                ),
+                commit_path=completion_path,
+            )
+        finally:
+            os.close(directory_descriptor)
     finally:
         for temporary_path in temporary_paths:
             temporary_path.unlink(missing_ok=True)
@@ -405,9 +451,53 @@ def ground_truth_association_manifest_path(path: Path) -> Path:
     return path.with_name(f"{path.name}.manifest.json")
 
 
+def ground_truth_association_completion_path(path: Path) -> Path:
+    return path.with_name(f"{path.name}.complete.json")
+
+
 def load_ground_truth_association_manifest(path: Path) -> dict[str, Any]:
+    manifest, _ = _load_ground_truth_association_artifact(path)
+    return manifest
+
+
+def _load_ground_truth_association_artifact(
+    path: Path,
+) -> tuple[dict[str, Any], dict[str, str]]:
     manifest_path = ground_truth_association_manifest_path(path)
-    manifest = _read_json_object(manifest_path, manifest_path.name)
+    completion_path = ground_truth_association_completion_path(path)
+    if not completion_path.exists() and not completion_path.is_symlink():
+        raise ValueError("association artifact is incomplete: missing completion marker")
+    completion_bytes = _read_regular_file_bytes(
+        completion_path,
+        "association completion",
+    )
+    completion = _read_json_object_bytes(completion_bytes, completion_path.name)
+    completion_fields = {
+        "schema_version",
+        "association_csv_sha256",
+        "association_manifest_sha256",
+    }
+    if set(completion) != completion_fields:
+        raise ValueError("association completion fields differ from schema version 1")
+    if completion.get("schema_version") != 1:
+        raise ValueError("unsupported association completion schema_version")
+    expected_csv_hash = _sha256_value(
+        completion.get("association_csv_sha256"),
+        "association completion association_csv_sha256",
+    )
+    expected_manifest_hash = _sha256_value(
+        completion.get("association_manifest_sha256"),
+        "association completion association_manifest_sha256",
+    )
+    csv_bytes = _read_regular_file_bytes(path, "ground truth association CSV")
+    manifest_bytes = _read_regular_file_bytes(manifest_path, "association manifest")
+    actual_csv_hash = _sha256_bytes(csv_bytes)
+    actual_manifest_hash = _sha256_bytes(manifest_bytes)
+    if expected_csv_hash != actual_csv_hash:
+        raise ValueError("association completion CSV hash mismatch")
+    if expected_manifest_hash != actual_manifest_hash:
+        raise ValueError("association completion manifest hash mismatch")
+    manifest = _read_json_object_bytes(manifest_bytes, manifest_path.name)
     expected_fields = {
         "schema_version",
         "dataset_id",
@@ -428,29 +518,35 @@ def load_ground_truth_association_manifest(path: Path) -> dict[str, Any]:
         manifest.get("observation_cache_hash"),
         "association manifest observation_cache_hash",
     )
-    expected_csv_hash = _sha256_value(
+    manifest_csv_hash = _sha256_value(
         manifest.get("association_csv_sha256"),
         "association manifest association_csv_sha256",
     )
-    if expected_csv_hash != sha256_file(path):
+    if manifest_csv_hash != actual_csv_hash:
         raise ValueError("association manifest CSV hash mismatch")
-    manifest["association_csv_sha256"] = expected_csv_hash
-    return manifest
+    manifest["association_csv_sha256"] = manifest_csv_hash
+    return manifest, {
+        "association_csv_sha256": actual_csv_hash,
+        "association_manifest_sha256": actual_manifest_hash,
+        "association_completion_sha256": _sha256_bytes(completion_bytes),
+    }
 
 
 def association_artifact_hash(path: Path) -> str:
     manifest_path = ground_truth_association_manifest_path(path)
+    completion_path = ground_truth_association_completion_path(path)
     if manifest_path.is_symlink():
         raise ValueError("ground truth association manifest must not be a symlink")
-    if not manifest_path.exists():
-        return sha256_file(path)
-    manifest = load_ground_truth_association_manifest(path)
-    return canonical_hash(
-        {
-            "association_csv_sha256": manifest["association_csv_sha256"],
-            "association_manifest_sha256": sha256_file(manifest_path),
-        }
-    )
+    if completion_path.is_symlink():
+        raise ValueError("association completion must be a regular file")
+    manifest_exists = manifest_path.exists() or manifest_path.is_symlink()
+    completion_exists = completion_path.exists() or completion_path.is_symlink()
+    if not manifest_exists and not completion_exists:
+        return _sha256_bytes(_read_regular_file_bytes(path, "ground truth association CSV"))
+    if not manifest_exists or not completion_exists:
+        raise ValueError("association artifact is incomplete")
+    _, artifact_hashes = _load_ground_truth_association_artifact(path)
+    return canonical_hash(artifact_hashes)
 
 
 def write_observation_cache(
@@ -576,13 +672,16 @@ def verify_run(
     except ValueError as exc:
         return [str(exc)]
     errors: list[str] = []
+    formal_state = manifest_has_formal_state(manifest)
+    if formal_state and manifest.get("formal") is not True:
+        errors.append("formal run manifest cannot be downgraded")
     truth_match_validation: tuple[
         list[dict[str, str]],
         list[Mapping[str, str]],
         list[str],
     ] | None = None
     truth_match_load_failed = False
-    if manifest.get("formal") is True:
+    if formal_state:
         try:
             truth_match_validation = _load_validated_truth_match_rows(run_dir)
         except ValueError as exc:
@@ -1159,25 +1258,37 @@ def _temporary_sibling(path: Path) -> Path:
     return Path(temporary)
 
 
-def _publish_files(files: Sequence[tuple[Path, Path]]) -> None:
-    published: list[tuple[Path, bytes | None]] = []
+def _publish_files(
+    files: Sequence[tuple[Path, Path]],
+    *,
+    commit_path: Path,
+) -> None:
+    published: list[tuple[Path, Path]] = []
     try:
         for source, destination in files:
-            previous = destination.read_bytes() if destination.exists() else None
-            published.append((destination, previous))
-            os.replace(source, destination)
-    except BaseException:
-        for destination, previous in reversed(published):
-            if previous is None:
-                destination.unlink(missing_ok=True)
-                continue
-            restore = _temporary_sibling(destination)
             try:
-                restore.write_bytes(previous)
-                os.replace(restore, destination)
-            finally:
-                restore.unlink(missing_ok=True)
+                os.link(source, destination)
+            except FileExistsError as exc:
+                if destination != commit_path and _files_match(source, destination):
+                    continue
+                raise ValueError(f"association artifact already exists: {destination}") from exc
+            published.append((source, destination))
+    except BaseException:
+        for source, destination in reversed(published):
+            try:
+                if destination.samefile(source):
+                    destination.unlink()
+            except OSError:
+                pass
         raise
+
+
+def _files_match(source: Path, destination: Path) -> bool:
+    try:
+        destination_bytes = _read_regular_file_bytes(destination, destination.name)
+    except ValueError:
+        return False
+    return sha256_file(source) == _sha256_bytes(destination_bytes)
 
 
 def _truth_event_row(event: SpeedGroundTruthEvent) -> dict[str, Any]:
@@ -1316,6 +1427,33 @@ def _read_json_object(path: Path, label: str) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise ValueError(f"invalid {label}: expected a JSON object")
     return payload
+
+
+def _read_regular_file_bytes(path: Path, label: str) -> bytes:
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(descriptor, "rb") as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                raise ValueError(f"{label} must be a regular file")
+            return handle.read()
+    except ValueError:
+        raise
+    except OSError as exc:
+        raise ValueError(f"{label} must be a regular file") from exc
+
+
+def _read_json_object_bytes(payload_bytes: bytes, label: str) -> dict[str, Any]:
+    try:
+        payload = json.loads(payload_bytes.decode("utf-8"))
+    except (json.JSONDecodeError, UnicodeError) as exc:
+        raise ValueError(f"invalid {label}: unreadable JSON") from exc
+    if not isinstance(payload, dict):
+        raise ValueError(f"invalid {label}: expected a JSON object")
+    return payload
+
+
+def _sha256_bytes(payload: bytes) -> str:
+    return hashlib.sha256(payload).hexdigest()
 
 
 def _read_verification_csv(

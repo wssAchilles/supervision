@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from domain.speed.evidence import SpeedGroundTruthEvent
+from domain.speed.evidence import AssociationStatus, GroundTruthAssociation, SpeedGroundTruthEvent
 from ops.evidence import core as core_module
 from ops.evidence import formal as formal_module
 from ops.evidence import run_speed_benchmark
@@ -17,10 +17,12 @@ from ops.evidence.core import (
     EvidenceAcceptancePolicy,
     association_artifact_hash,
     canonical_hash,
+    ground_truth_association_completion_path,
     ground_truth_association_manifest_path,
     repository_provenance,
     sha256_file,
     verify_run,
+    write_ground_truth_associations_csv,
     write_truth_events_csv,
 )
 from ops.evidence.formal import (
@@ -38,6 +40,8 @@ _STATISTICS_HASH = hashlib.sha256(b"statistics").hexdigest()
 _TRUTH_HASH = "1" * 64
 _SCHEMA_VERSION = 1
 _FORMAL_CACHE_FIELDS: dict[str, object] = {
+    "model_hash": _MODEL_HASH,
+    "detector_config": {"model_name": "yolo11n.pt"},
     "pilot_only": False,
     "metric_speed_admitted": True,
     "calibration_trusted": True,
@@ -505,10 +509,61 @@ def test_verify_cli_requires_external_anchors_for_formal_run(
         verify_run_command.main(["--run-dir", str(run_dir)])
 
 
+@pytest.mark.parametrize("tamper", ["false", "missing"])
+def test_verify_rejects_finalized_formal_manifest_downgrade(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tamper: str,
+) -> None:
+    paths = _formal_cli_fixture(tmp_path)
+    run_dir = _run_formal_fixture(paths, monkeypatch)
+    manifest_path = run_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if tamper == "false":
+        manifest["formal"] = False
+    else:
+        manifest.pop("formal")
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    assert "formal run manifest cannot be downgraded" in verify_run(run_dir)
+    with pytest.raises(
+        SystemExit,
+        match=(
+            "formal run verification requires --formal-protocol, "
+            "--association-file and --statistical-protocol"
+        ),
+    ):
+        verify_run_command.main(["--run-dir", str(run_dir)])
+
+
+def test_verify_rejects_formal_provenance_after_state_fields_removed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paths = _formal_cli_fixture(tmp_path)
+    run_dir = _run_formal_fixture(paths, monkeypatch)
+    manifest_path = run_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    for field_name in core_module._FORMAL_STATE_FIELDS:
+        manifest.pop(field_name)
+    assert {"dataset_split", "association_hash", "acceptance_policy_hash"} <= manifest.keys()
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    assert "formal run manifest cannot be downgraded" in verify_run(run_dir)
+    with pytest.raises(
+        SystemExit,
+        match=(
+            "formal run verification requires --formal-protocol, "
+            "--association-file and --statistical-protocol"
+        ),
+    ):
+        verify_run_command.main(["--run-dir", str(run_dir)])
+
+
 @pytest.mark.parametrize(
     ("path_key", "message"),
     [
-        ("association_path", "formal association_hash differs from frozen protocol"),
+        ("association_path", "formal association artifact invalid"),
         (
             "statistics_path",
             "formal statistical_protocol_hash differs from frozen protocol",
@@ -536,31 +591,42 @@ def test_verify_cli_anchors_association_manifest(
     paths = _formal_cli_fixture(tmp_path)
     association_path = paths["association_path"]
     manifest_path = ground_truth_association_manifest_path(association_path)
-    association_manifest = {
-        "schema_version": 1,
-        "dataset_id": "fixture",
-        "clip": "clip.mp4",
-        "camera_id": "camera-a",
-        "observation_cache_hash": _CACHE_HASH,
-        "association_csv_sha256": sha256_file(association_path),
-    }
-    manifest_path.write_text(json.dumps(association_manifest), encoding="utf-8")
-    association_hash = association_artifact_hash(association_path)
-    protocol_path = paths["protocol_path"]
-    protocol_path.write_text(
-        protocol_path.read_text(encoding="utf-8").replace(
-            _ASSOCIATION_HASH,
-            association_hash,
-        ),
-        encoding="utf-8",
-    )
     run_dir = _run_formal_fixture(paths, monkeypatch)
 
     assert verify_run_command.main(_formal_verify_argv(paths, run_dir)) is None
 
+    association_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     association_manifest["camera_id"] = "camera-b"
     manifest_path.write_text(json.dumps(association_manifest), encoding="utf-8")
+    _reseal_association_artifact(association_path)
     with pytest.raises(SystemExit, match="formal association_hash differs from frozen protocol"):
+        verify_run_command.main(_formal_verify_argv(paths, run_dir))
+
+
+def test_verify_cli_rejects_missing_association_completion_marker(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paths = _formal_cli_fixture(tmp_path)
+    run_dir = _run_formal_fixture(paths, monkeypatch)
+    ground_truth_association_completion_path(paths["association_path"]).unlink()
+
+    with pytest.raises(SystemExit, match="formal association artifact invalid"):
+        verify_run_command.main(_formal_verify_argv(paths, run_dir))
+
+
+def test_verify_cli_rejects_bare_legacy_association(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paths = _formal_cli_fixture(tmp_path)
+    run_dir = _run_formal_fixture(paths, monkeypatch)
+    association_path = paths["association_path"]
+    ground_truth_association_manifest_path(association_path).unlink()
+    ground_truth_association_completion_path(association_path).unlink()
+    _reanchor_formal_association(paths, run_dir, sha256_file(association_path))
+
+    with pytest.raises(SystemExit, match="formal association artifact invalid"):
         verify_run_command.main(_formal_verify_argv(paths, run_dir))
 
 
@@ -1091,6 +1157,40 @@ def test_formal_benchmark_requires_explicit_trusted_metric_cache(
     assert not paths["output_root"].exists()
 
 
+@pytest.mark.parametrize(
+    ("tamper", "message"),
+    [
+        ("model_hash", "cache model_hash differs from run model_weights_hash"),
+        ("model_name", "cache detector model_name differs from run model_name"),
+    ],
+)
+def test_formal_benchmark_binds_observation_cache_to_run_model(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tamper: str,
+    message: str,
+) -> None:
+    paths = _formal_cli_fixture(tmp_path)
+    argv = paths["argv"]
+    manifest_path = Path(argv[argv.index("--observation-cache-manifest") + 1])
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if tamper == "model_hash":
+        manifest["model_hash"] = "f" * 64
+    else:
+        manifest["detector_config"]["model_name"] = "other.pt"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    monkeypatch.setattr(
+        run_speed_benchmark,
+        "repository_provenance",
+        lambda *args, **kwargs: _provenance(configuration_hash=paths["configuration_hash"]),
+    )
+
+    with pytest.raises(SystemExit, match=message):
+        run_speed_benchmark.main(argv)
+
+    assert not paths["output_root"].exists()
+
+
 def test_nonformal_cache_hash_allows_pilot_manifest(tmp_path: Path) -> None:
     manifest = tmp_path / "cache_manifest.json"
     manifest.write_text(
@@ -1337,8 +1437,47 @@ def test_formal_benchmark_rejects_changed_association_file(
 
     with pytest.raises(
         SystemExit,
-        match="formal association_hash differs from frozen protocol",
+        match="formal association artifact invalid",
     ):
+        run_speed_benchmark.main(paths["argv"])
+
+    assert not paths["output_root"].exists()
+
+
+def test_formal_benchmark_rejects_missing_association_completion_marker(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paths = _formal_cli_fixture(tmp_path)
+    ground_truth_association_completion_path(paths["association_path"]).unlink()
+    monkeypatch.setattr(
+        run_speed_benchmark,
+        "repository_provenance",
+        lambda *args, **kwargs: _provenance(configuration_hash=paths["configuration_hash"]),
+    )
+
+    with pytest.raises(SystemExit, match="formal association artifact invalid"):
+        run_speed_benchmark.main(paths["argv"])
+
+    assert not paths["output_root"].exists()
+
+
+def test_formal_benchmark_rejects_bare_legacy_association(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paths = _formal_cli_fixture(tmp_path)
+    association_path = paths["association_path"]
+    ground_truth_association_manifest_path(association_path).unlink()
+    ground_truth_association_completion_path(association_path).unlink()
+    _rewrite_formal_protocol_association_hash(paths, sha256_file(association_path))
+    monkeypatch.setattr(
+        run_speed_benchmark,
+        "repository_provenance",
+        lambda *args, **kwargs: _provenance(configuration_hash=paths["configuration_hash"]),
+    )
+
+    with pytest.raises(SystemExit, match="formal association artifact invalid"):
         run_speed_benchmark.main(paths["argv"])
 
     assert not paths["output_root"].exists()
@@ -1385,7 +1524,23 @@ def _formal_cli_fixture(
         encoding="utf-8",
     )
     model_path.write_bytes(b"model")
-    association_path.write_bytes(b"association")
+    write_ground_truth_associations_csv(
+        association_path,
+        [
+            GroundTruthAssociation(
+                dataset_id="fixture",
+                clip="clip.mp4",
+                camera_id="camera-a",
+                measurement_id="truth-1",
+                status=AssociationStatus.ASSOCIATED,
+                tracker_id=7,
+                spatial_compatible=True,
+                temporal_overlap_frames=1,
+            )
+        ],
+        observation_cache_hash=_CACHE_HASH,
+    )
+    association_hash = association_artifact_hash(association_path)
     statistics_path.write_bytes(b"statistics")
     configuration_hash = canonical_hash(
         {
@@ -1406,7 +1561,7 @@ schema_version: {_SCHEMA_VERSION}
 protocol_id: fixture_test_v1
 dataset_split: {dataset_split}
 configuration_hash: {configuration_hash}
-association_hash: {_ASSOCIATION_HASH}
+association_hash: {association_hash}
 statistical_protocol_hash: {_STATISTICS_HASH}
 parameters_frozen: true
 test_access_authorized: true
@@ -1449,8 +1604,54 @@ acceptance_policy:
         "output_root": output_root,
         "protocol_path": protocol_path,
         "association_path": association_path,
+        "association_hash": association_hash,
         "statistics_path": statistics_path,
     }
+
+
+def _reseal_association_artifact(path: Path) -> None:
+    completion_path = ground_truth_association_completion_path(path)
+    completion_path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "association_csv_sha256": sha256_file(path),
+                "association_manifest_sha256": sha256_file(
+                    ground_truth_association_manifest_path(path)
+                ),
+            },
+            sort_keys=True,
+        ),
+        encoding="utf-8",
+    )
+
+
+def _rewrite_formal_protocol_association_hash(
+    paths: dict[str, object],
+    association_hash: str,
+) -> None:
+    protocol_path = paths["protocol_path"]
+    protocol_path.write_text(
+        protocol_path.read_text(encoding="utf-8").replace(
+            f"association_hash: {paths['association_hash']}",
+            f"association_hash: {association_hash}",
+        ),
+        encoding="utf-8",
+    )
+    paths["association_hash"] = association_hash
+
+
+def _reanchor_formal_association(
+    paths: dict[str, object],
+    run_dir: Path,
+    association_hash: str,
+) -> None:
+    _rewrite_formal_protocol_association_hash(paths, association_hash)
+    manifest_path = run_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["association_hash"] = association_hash
+    manifest["formal_protocol_hash"] = sha256_file(paths["protocol_path"])
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
 
 
 def _run_formal_fixture(

@@ -1,5 +1,10 @@
 # 多数据集单目速度论文证据链 Implementation Plan
 
+> **Superseded:** 本历史计划已由[当前证据链说明](../../evidence/README.md)取代。现行 UTFPR
+> 真值是 inductive-loop scalar；`frame_start`/`frame_end` 是冻结的 annotation
+> evaluation/aggregation interval，并采用本地 inclusive endpoint，不是传感器平均窗口。
+> 下文仅保留为历史实施记录。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 以 UTFPR 形成单目速度主结果，以 TUMTraf 完成 LiDAR 外部验证，以 INFRA-3DRC 完成标定与跨传感器审计，并让全部论文数字可从不可变运行清单重建。

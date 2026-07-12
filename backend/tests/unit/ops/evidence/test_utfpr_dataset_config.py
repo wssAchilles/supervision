@@ -78,6 +78,46 @@ def test_utfpr_manifest_freezes_loop_role_and_private_mirror_license() -> None:
     } == {"official_loop_annotation"}
 
 
+@pytest.mark.parametrize(
+    ("mutation", "message"),
+    [
+        ("truth", "protocol semantics"),
+        ("window", "protocol semantics"),
+        ("endpoint", "protocol semantics"),
+        ("iframe", "protocol semantics"),
+        ("fps", "fps_override must be 30.15"),
+        ("extra", "protocol semantics"),
+        ("missing", "protocol semantics"),
+    ],
+)
+def test_load_utfpr_dataset_sets_rejects_protocol_drift(
+    tmp_path: Path,
+    mutation: str,
+    message: str,
+) -> None:
+    config_path = _copy_versioned_config(tmp_path)
+    payload = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    protocol = payload["protocol"]
+    if mutation == "truth":
+        protocol["truth_speed_definition"] = "radar_frame_window_average"
+    elif mutation == "window":
+        protocol["annotation_window_role"] = "sensor_measurement_window"
+    elif mutation == "endpoint":
+        protocol["annotation_window_endpoint_policy"] = "exclusive"
+    elif mutation == "iframe":
+        protocol["iframe_role"] = "truth_speed_anchor"
+    elif mutation == "fps":
+        protocol["fps_override"] = 25.0
+    elif mutation == "extra":
+        protocol["measurement_geometry"] = "radar_frame_window_no_line"
+    else:
+        protocol.pop("annotation_window_role")
+    config_path.write_text(yaml.safe_dump(payload, sort_keys=False), encoding="utf-8")
+
+    with pytest.raises(ValueError, match=message):
+        prepare_utfpr.load_utfpr_dataset_sets(config_path)
+
+
 @pytest.mark.parametrize("schema_version", [True, 1.0])
 def test_load_utfpr_dataset_sets_requires_integer_schema_version(
     tmp_path: Path,

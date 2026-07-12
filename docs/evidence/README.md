@@ -1,11 +1,17 @@
 # 论文级速度证据链
 
-该目录描述如何把项目的速度估计结果转换为可复现、可审计的论文证据。检测、ByteTrack 和过线基础能力沿用 [Roboflow Supervision](https://github.com/roboflow/supervision)；真实速度真值采用 [BrnoCompSpeed](https://github.com/JakubSochor/BrnoCompSpeed) 官方 `gt_data.pkl`。
+该目录描述如何把项目的速度估计结果转换为可复现、可审计的多数据集论文证据。检测、
+ByteTrack 和过线基础能力沿用 [Roboflow Supervision](https://github.com/roboflow/supervision)。
+现行数据角色为：UTFPR 是速度主基准；TUMTraf R2 是 LiDAR annotation derived-reference
+外部参考；TUMTraf R0/R1 与 INFRA-3DRC 只用于描述性、投影和跨传感器审计。
+[BrnoCompSpeed](https://github.com/JakubSochor/BrnoCompSpeed) 保留为历史适配器，不是现行
+唯一真值来源。
 
 ## 1. 环境与数据
 
 ```bash
 uv sync --python 3.11 --all-extras --frozen
+# 仅运行历史 BrnoCompSpeed 适配器时需要
 export SUPERVISION_BENCHMARK_ROOT=/absolute/path/to/BrnoCompSpeed/dataset
 ```
 
@@ -18,11 +24,12 @@ schema 名称，不表示雷达传感器；其中 `speed` 是每辆车的线圈�
 
 官方代码固定在
 [`7f1ac866d06c6b51dc55c16546d25f0e00c7b037`](https://github.com/dluvizon/vehicle-dsm/tree/7f1ac866d06c6b51dc55c16546d25f0e00c7b037)，
-其[遗留 XML 读取器](https://github.com/dluvizon/vehicle-dsm/blob/7f1ac866d06c6b51dc55c16546d25f0e00c7b037/gst-plugin/src/gtruth/vehicles.cpp)
-读取 `iframe`、`frame_start`、`frame_end` 与 `speed`。发布标注约定 `iframe` 为 0-based，
-`frame_start=iframe`、`frame_end=iframe+40`；该区间用于车辆标注与关联，`iframe` 只作
-关联 anchor。本地协议把区间端点解释为 inclusive，并在该 annotation window 内聚合
-预测；这是本地评测方法，不是传感器平均窗口。事件固定使用
+其[标注写出代码](https://github.com/dluvizon/vehicle-dsm/blob/7f1ac866d06c6b51dc55c16546d25f0e00c7b037/gst-plugin/tools/groundtruth/cvplayer.py#L103-L126)
+将 `iframe` 转为 0-based，并写入 `frame_start=iframe`、`frame_end=iframe+40`；
+[遗留 XML 读取器](https://github.com/dluvizon/vehicle-dsm/blob/7f1ac866d06c6b51dc55c16546d25f0e00c7b037/gst-plugin/src/gtruth/vehicles.cpp)
+只支持读取这些 schema 字段。该区间用于车辆标注与关联，`iframe` 只作关联 anchor。
+本地协议把区间端点解释为 inclusive，并在该 annotation window 内聚合预测；这是本地
+评测方法，不是传感器平均窗口。事件固定使用
 `source=utfpr_inductive_loop` 与 `measurement_line=utfpr_annotation_window`。
 
 官方 upstream 数据链接由代码仓库 README 分为
@@ -69,6 +76,8 @@ Set01 当前标定模式是 `utfpr_pixel_proxy`。bundle 必须保持 `pilot_onl
 `metric_speed_admitted=false` 和 `metric_units=pixel_proxy_not_meters`；它可用于关联规则
 开发与人工审计，不得进入正式速度 MAE/RMSE 或论文主结果。正式 benchmark 还会强制
 cache 的 `model_hash`、`detector_config.model_name` 与 run 的模型哈希和文件名一致。
+
+### 历史 BrnoCompSpeed 适配器
 
 公开数据不纳入 Git。版本化配置 `data/tests/brnocompspeed_evidence.yaml` 固定 session1/2/3 为 dev/validation/test，每个地点包含 left/center/right 三个视角和官方 SHA1。准备阶段会额外生成 SHA256，原始长视频与缓存目录均受 `.gitignore` 保护。
 
@@ -184,4 +193,6 @@ PYTHONPATH=backend uv run python -m ops.evidence.export_thesis_results \
 
 ## 4. 当前外部阻塞
 
-仓库不包含约 200 GB 的 BrnoCompSpeed 原始数据。官方仓库要求联系数据集维护者取得数据，因此本提交能够完成环境、适配、匹配、消融配置、审计与导出代码，但不能在没有数据的情况下生成 9 相机最终指标。
+仓库不包含约 200 GB 的 BrnoCompSpeed 原始数据，历史 9 相机对比仍需向维护者申请数据。
+该限制不改变现行角色：UTFPR 承担主基准，TUMTraf R2 提供 derived-reference 外部参考，
+TUMTraf R0/R1 与 INFRA-3DRC 仅进入审计结果。

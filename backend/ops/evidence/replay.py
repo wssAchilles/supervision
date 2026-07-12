@@ -110,7 +110,7 @@ def build_interval_matches(
     *,
     run_id: str,
 ) -> list[SpeedGroundTruthMatch]:
-    """Aggregate profile speeds inside frozen physical measurement windows."""
+    """Aggregate profile speeds inside frozen evaluation/aggregation windows."""
     truths = sorted(
         truth_events,
         key=lambda item: (item.clip, item.camera_id, item.measurement_id),

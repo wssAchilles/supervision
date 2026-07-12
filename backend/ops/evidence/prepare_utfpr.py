@@ -143,6 +143,30 @@ class EvidenceObservationProcessor(Protocol):
         ...
 
 
+def _validate_utfpr_protocol(payload: Mapping[str, Any]) -> float:
+    protocol = _mapping(payload.get("protocol"), "UTFPR protocol")
+    if (
+        set(protocol)
+        != {
+            "fps_override",
+            "iframe_role",
+            "truth_speed_definition",
+            "annotation_window_role",
+            "annotation_window_endpoint_policy",
+        }
+        or protocol.get("iframe_role") != "association_anchor_only"
+        or protocol.get("truth_speed_definition") != "inductive_loop_scalar"
+        or protocol.get("annotation_window_role")
+        != "association_and_local_prediction_aggregation"
+        or protocol.get("annotation_window_endpoint_policy") != "local_inclusive"
+    ):
+        raise ValueError("UTFPR protocol semantics differ from the frozen contract")
+    fps_override = float(protocol["fps_override"])
+    if fps_override != _UTFPR_FPS:
+        raise ValueError("UTFPR fps_override must be 30.15")
+    return fps_override
+
+
 def load_utfpr_dataset_sets(config_path: Path) -> tuple[UTFPRDatasetSetConfig, ...]:
     payload = _mapping(
         yaml.load(config_path.read_bytes().decode("utf-8"), Loader=_UniqueKeyLoader),
@@ -156,6 +180,7 @@ def load_utfpr_dataset_sets(config_path: Path) -> tuple[UTFPRDatasetSetConfig, .
         or payload.get("dataset_id") != "utfpr"
     ):
         raise ValueError("UTFPR config requires schema_version 1 and dataset_id utfpr")
+    _validate_utfpr_protocol(payload)
     if payload.get("asset_manifest") != _UTFPR_ASSET_MANIFEST:
         raise ValueError("UTFPR config requires adjacent thesis_datasets.yaml")
     sets = _mapping(payload.get("sets"), "UTFPR sets config")
@@ -210,26 +235,7 @@ def load_utfpr_pilot_config(config_path: Path, *, set_id: str) -> UTFPRPilotConf
     )
     if payload.get("schema_version") != 1 or payload.get("dataset_id") != "utfpr":
         raise ValueError("UTFPR config requires schema_version 1 and dataset_id utfpr")
-    protocol = _mapping(payload.get("protocol"), "UTFPR protocol")
-    if (
-        set(protocol)
-        != {
-            "fps_override",
-            "iframe_role",
-            "truth_speed_definition",
-            "annotation_window_role",
-            "annotation_window_endpoint_policy",
-        }
-        or protocol.get("iframe_role") != "association_anchor_only"
-        or protocol.get("truth_speed_definition") != "inductive_loop_scalar"
-        or protocol.get("annotation_window_role")
-        != "association_and_local_prediction_aggregation"
-        or protocol.get("annotation_window_endpoint_policy") != "local_inclusive"
-    ):
-        raise ValueError("UTFPR protocol semantics differ from the frozen pilot contract")
-    fps_override = float(protocol["fps_override"])
-    if fps_override != _UTFPR_FPS:
-        raise ValueError("UTFPR fps_override must be 30.15")
+    fps_override = _validate_utfpr_protocol(payload)
 
     observation = _mapping(payload.get("observation"), "UTFPR observation config")
     chunk_size = int(observation["chunk_size"])

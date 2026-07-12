@@ -13,7 +13,11 @@ from domain.speed.ground_contact import GroundContactPoint
 from domain.speed.models import SpeedRecord
 from domain.tracking.models import Track
 from domain.zones.models import ZoneConfig, ZoneStats
-from infrastructure.cv.video_processor import SupervisionVideoProcessor, VideoFrame
+from infrastructure.cv.video_processor import (
+    OpenCVVideoFrameSource,
+    SupervisionVideoProcessor,
+    VideoFrame,
+)
 
 
 class FakeDetector:
@@ -102,6 +106,99 @@ class SequenceDetector:
             frame_index=frame_index,
             timestamp_sec=timestamp_sec,
         )
+
+
+def test_opencv_frame_source_uses_explicit_fps_override(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import cv2
+
+    class FakeCapture:
+        def __init__(self) -> None:
+            self.frames = [
+                np.zeros((2, 2, 3), dtype=np.uint8),
+                np.ones((2, 2, 3), dtype=np.uint8),
+            ]
+
+        def isOpened(self) -> bool:
+            return True
+
+        def get(self, property_id: int) -> float:
+            if property_id == cv2.CAP_PROP_FPS:
+                return 25.0
+            return 0.0
+
+        def read(self) -> tuple[bool, np.ndarray | None]:
+            if not self.frames:
+                return False, None
+            return True, self.frames.pop(0)
+
+        def release(self) -> None:
+            return None
+
+    monkeypatch.setattr(cv2, "VideoCapture", lambda _: FakeCapture())
+
+    frames = list(OpenCVVideoFrameSource("raw.h264", fps_override=30.15).frames())
+
+    assert [frame.frame_index for frame in frames] == [1, 2]
+    assert [frame.timestamp_sec for frame in frames] == pytest.approx(
+        [1 / 30.15, 2 / 30.15]
+    )
+
+
+@pytest.mark.parametrize("fps_override", [0.0, -1.0, float("nan"), float("inf")])
+def test_opencv_frame_source_rejects_invalid_fps_override(fps_override: float) -> None:
+    with pytest.raises(ValueError, match="fps_override must be finite and positive"):
+        OpenCVVideoFrameSource("raw.h264", fps_override=fps_override)
+
+
+def test_process_frames_can_preserve_evidence_state_across_batches() -> None:
+    calibration = CalibrationService().compute_homography(
+        [
+            CalibrationPoint(0, 0, 0, 0),
+            CalibrationPoint(100, 0, 100, 0),
+            CalibrationPoint(100, 100, 100, 100),
+            CalibrationPoint(0, 100, 0, 100),
+        ]
+    )
+    processor = SupervisionVideoProcessor(
+        detector=FakeDetector(),
+        adapter=FakeAdapter(),
+        calibration=calibration,
+        zone=ZoneConfig("tracking_only", [0, 0], [100, 0]),
+        fps=30.15,
+        frame_width=100,
+        frame_height=100,
+        calibration_context={
+            "calibration_source": "utfpr_pixel_proxy",
+            "calibration_trusted": False,
+        },
+        trajectory_reconstruction_enabled=False,
+    )
+
+    processor.process_frames(
+        [
+            VideoFrame(
+                np.zeros((8, 8, 3), dtype=np.uint8),
+                frame_index=1,
+                timestamp_sec=1 / 30.15,
+            )
+        ]
+    )
+    processor.process_frames(
+        [
+            VideoFrame(
+                np.zeros((8, 8, 3), dtype=np.uint8),
+                frame_index=2,
+                timestamp_sec=2 / 30.15,
+            )
+        ],
+        reset_evidence_geometry_state=False,
+    )
+
+    assert processor.evidence_observations()[0]["ground_contact_point"] == pytest.approx(
+        [25.16, 9.6]
+    )
 
 
 def test_supervision_video_processor_generates_math_enriched_frame_report() -> None:

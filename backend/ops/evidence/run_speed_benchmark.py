@@ -4,7 +4,7 @@ import argparse
 import json
 import shlex
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -16,10 +16,14 @@ from domain.speed.evidence import (
 )
 
 from ops.evidence.core import (
+    association_artifact_hash,
     canonical_hash,
     export_thesis_results,
+    ground_truth_association_manifest_path,
+    load_ground_truth_association_manifest,
     load_ground_truth_associations_csv,
     load_observation_cache,
+    load_observation_cache_manifest,
     load_prediction_events_csv,
     load_truth_events_csv,
     repository_provenance,
@@ -136,6 +140,8 @@ def _run(argv: Sequence[str] | None = None) -> Path:
         dataset_paths.append(args.predictions)
     if args.association_file is not None:
         dataset_paths.append(args.association_file)
+        if interval_requested:
+            dataset_paths.append(ground_truth_association_manifest_path(args.association_file))
     if args.statistical_protocol is not None:
         dataset_paths.append(args.statistical_protocol)
     command_values = (
@@ -157,7 +163,7 @@ def _run(argv: Sequence[str] | None = None) -> Path:
     if formal_protocol is not None:
         provenance.update(formal_fields)
     if args.association_file is not None:
-        provenance["association_hash"] = sha256_file(args.association_file)
+        provenance["association_hash"] = association_artifact_hash(args.association_file)
     if formal_protocol is not None:
         provenance["statistical_protocol_hash"] = sha256_file(args.statistical_protocol)
         formal_errors = validate_formal_provenance(provenance, formal_protocol)
@@ -176,10 +182,21 @@ def _run(argv: Sequence[str] | None = None) -> Path:
 
     matching_sensitivity = None
     if interval_truth:
-        clip, camera_id = _interval_identity(truths, args.clip, args.camera_id)
+        dataset_id, clip, camera_id = _interval_identity(truths, args.clip, args.camera_id)
+        association_manifest = load_ground_truth_association_manifest(args.association_file)
+        cache_manifest = load_observation_cache_manifest(args.observation_cache)
+        _validate_interval_source_context(
+            dataset_id=dataset_id,
+            clip=clip,
+            camera_id=camera_id,
+            association_manifest=association_manifest,
+            cache_manifest=cache_manifest,
+        )
         associations = load_ground_truth_associations_csv(args.association_file)
         validate_interval_association_coverage(truths, associations)
-        observations, _ = load_observation_cache(args.observation_cache)
+        observations, actual_cache_hash = load_observation_cache(args.observation_cache)
+        if association_manifest["observation_cache_hash"] != actual_cache_hash:
+            raise ValueError("association observation cache hash mismatch")
         _, reports = replay_observations(
             observations,
             profile=profile,
@@ -297,16 +314,39 @@ def _interval_identity(
     truths: Sequence[SpeedGroundTruthEvent],
     requested_clip: str | None,
     requested_camera_id: str | None,
-) -> tuple[str, str]:
-    identities = {(truth.clip, truth.camera_id) for truth in truths}
+) -> tuple[str, str, str]:
+    identities = {(truth.dataset_id, truth.clip, truth.camera_id) for truth in truths}
     if len(identities) != 1:
-        raise ValueError("interval run requires exactly one clip and camera")
-    clip, camera_id = next(iter(identities))
+        raise ValueError("interval run requires exactly one dataset, clip and camera")
+    dataset_id, clip, camera_id = next(iter(identities))
     if requested_clip is not None and requested_clip != clip:
         raise ValueError("--clip differs from interval truth")
     if requested_camera_id is not None and requested_camera_id != camera_id:
         raise ValueError("--camera-id differs from interval truth")
-    return clip, camera_id
+    return dataset_id, clip, camera_id
+
+
+def _validate_interval_source_context(
+    *,
+    dataset_id: str,
+    clip: str,
+    camera_id: str,
+    association_manifest: Mapping[str, object],
+    cache_manifest: Mapping[str, object],
+) -> None:
+    expected = {
+        "dataset_id": dataset_id,
+        "clip": clip,
+        "camera_id": camera_id,
+    }
+    if any(association_manifest.get(key) != value for key, value in expected.items()):
+        raise ValueError("association identity differs from interval truth")
+    if any(cache_manifest.get(key) != value for key, value in expected.items()):
+        raise ValueError("observation cache identity differs from interval truth")
+    if association_manifest.get("observation_cache_hash") != cache_manifest.get(
+        "observation_cache_hash"
+    ):
+        raise ValueError("association observation cache hash mismatch")
 
 
 if __name__ == "__main__":

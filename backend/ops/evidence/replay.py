@@ -221,6 +221,13 @@ def validate_interval_association_coverage(
         raise ValueError(
             f"association coverage mismatch: missing={len(missing)}, extra={len(extra)}"
         )
+    associated_tracker_ids = [
+        item.tracker_id
+        for item in association_list
+        if item.status is AssociationStatus.ASSOCIATED
+    ]
+    if len(set(associated_tracker_ids)) != len(associated_tracker_ids):
+        raise ValueError("associated tracker_id must be one-to-one")
     return dict(zip(association_keys, association_list, strict=True))
 
 

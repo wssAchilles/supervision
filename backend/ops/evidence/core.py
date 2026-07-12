@@ -307,10 +307,82 @@ def load_ground_truth_associations_csv(path: Path) -> list[GroundTruthAssociatio
 def write_ground_truth_associations_csv(
     path: Path,
     associations: Iterable[GroundTruthAssociation],
+    *,
+    observation_cache_hash: str | None = None,
 ) -> None:
     rows = list(associations)
     _reject_duplicate_associations(rows)
     _write_csv(path, [asdict(item) for item in sorted(rows, key=_association_sort_key)])
+    if observation_cache_hash is None:
+        return
+    identities = {(item.dataset_id, item.clip, item.camera_id) for item in rows}
+    if len(identities) != 1:
+        raise ValueError("association manifest requires exactly one dataset, clip and camera")
+    dataset_id, clip, camera_id = next(iter(identities))
+    _write_json(
+        ground_truth_association_manifest_path(path),
+        {
+            "schema_version": 1,
+            "dataset_id": dataset_id,
+            "clip": clip,
+            "camera_id": camera_id,
+            "observation_cache_hash": _sha256_value(
+                observation_cache_hash,
+                "observation_cache_hash",
+            ),
+            "association_csv_sha256": sha256_file(path),
+        },
+    )
+
+
+def ground_truth_association_manifest_path(path: Path) -> Path:
+    return path.with_name(f"{path.name}.manifest.json")
+
+
+def load_ground_truth_association_manifest(path: Path) -> dict[str, Any]:
+    manifest_path = ground_truth_association_manifest_path(path)
+    manifest = _read_json_object(manifest_path, manifest_path.name)
+    expected_fields = {
+        "schema_version",
+        "dataset_id",
+        "clip",
+        "camera_id",
+        "observation_cache_hash",
+        "association_csv_sha256",
+    }
+    if set(manifest) != expected_fields:
+        raise ValueError("association manifest fields differ from schema version 1")
+    if manifest.get("schema_version") != 1:
+        raise ValueError("unsupported association manifest schema_version")
+    for field_name in ("dataset_id", "clip", "camera_id"):
+        value = manifest.get(field_name)
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"association manifest {field_name} must not be empty")
+    manifest["observation_cache_hash"] = _sha256_value(
+        manifest.get("observation_cache_hash"),
+        "association manifest observation_cache_hash",
+    )
+    expected_csv_hash = _sha256_value(
+        manifest.get("association_csv_sha256"),
+        "association manifest association_csv_sha256",
+    )
+    if expected_csv_hash != sha256_file(path):
+        raise ValueError("association manifest CSV hash mismatch")
+    manifest["association_csv_sha256"] = expected_csv_hash
+    return manifest
+
+
+def association_artifact_hash(path: Path) -> str:
+    manifest_path = ground_truth_association_manifest_path(path)
+    if not manifest_path.exists():
+        return sha256_file(path)
+    manifest = load_ground_truth_association_manifest(path)
+    return canonical_hash(
+        {
+            "association_csv_sha256": manifest["association_csv_sha256"],
+            "association_manifest_sha256": sha256_file(manifest_path),
+        }
+    )
 
 
 def write_observation_cache(
@@ -338,7 +410,7 @@ def write_observation_cache(
 
 
 def load_observation_cache(cache_dir: Path) -> tuple[list[dict[str, Any]], str]:
-    manifest = json.loads((cache_dir / "cache_manifest.json").read_text(encoding="utf-8"))
+    manifest = load_observation_cache_manifest(cache_dir)
     rows = [
         json.loads(line)
         for line in (cache_dir / "observations.jsonl").read_text(encoding="utf-8").splitlines()
@@ -359,6 +431,10 @@ def load_observation_cache(cache_dir: Path) -> tuple[list[dict[str, Any]], str]:
     if actual != expected or len(rows) != int(manifest.get("count", -1)):
         raise ValueError("observation cache integrity check failed")
     return rows, actual
+
+
+def load_observation_cache_manifest(cache_dir: Path) -> dict[str, Any]:
+    return _read_json_object(cache_dir / "cache_manifest.json", "cache_manifest.json")
 
 
 def write_evidence_run(
@@ -917,11 +993,24 @@ def _association_sort_key(item: GroundTruthAssociation) -> tuple[str, str, str, 
 
 def _reject_duplicate_associations(associations: Iterable[GroundTruthAssociation]) -> None:
     seen: set[tuple[str, str, str, str]] = set()
+    associated_trackers: set[tuple[str, str, str, int]] = set()
     for association in associations:
         key = _association_sort_key(association)
         if key in seen:
             raise ValueError("duplicate association key: " + "/".join(key))
         seen.add(key)
+        tracker_id = association.tracker_id
+        if association.status is not AssociationStatus.ASSOCIATED or tracker_id is None:
+            continue
+        tracker_key = (
+            association.dataset_id,
+            association.clip,
+            association.camera_id,
+            tracker_id,
+        )
+        if tracker_key in associated_trackers:
+            raise ValueError(f"duplicate associated tracker_id: {tracker_id}")
+        associated_trackers.add(tracker_key)
 
 
 def _validate_observation_fields(row: Mapping[str, Any], index: int) -> None:
@@ -1084,6 +1173,13 @@ def _verification_optional_int(value: str | None, field_name: str) -> int | None
 
 def _optional_text(value: str | None) -> str | None:
     return value if value not in {None, "", "None"} else None
+
+
+def _sha256_value(value: Any, field: str) -> str:
+    text = str(value or "").lower()
+    if len(text) != 64 or any(character not in "0123456789abcdef" for character in text):
+        raise ValueError(f"{field} must be a SHA256 hex digest")
+    return text
 
 
 def _optional_float(value: str | None) -> float | None:

@@ -12,6 +12,7 @@ from domain.speed.evidence import (
 )
 from ops.evidence import run_speed_benchmark
 from ops.evidence.core import (
+    association_artifact_hash,
     canonical_hash,
     sha256_file,
     verify_run,
@@ -52,27 +53,10 @@ def test_interval_runner_consumes_frozen_association_without_crossing_time(
     assert rows[0]["time_delta_s"] == ""
     assert not (run_dir / "matching_sensitivity.json").exists()
     manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["association_hash"] == sha256_file(association_path)
+    assert manifest["association_hash"] == association_artifact_hash(association_path)
     cache_manifest = json.loads((cache_dir / "cache_manifest.json").read_text(encoding="utf-8"))
     assert manifest["observation_cache_hash"] == cache_manifest["observation_cache_hash"]
-    expected_configuration = {
-        "profile": "baseline_regression",
-        "max_time_diff_s": None,
-        "ambiguity_margin_s": None,
-        "input_mode": "interval_association",
-        "clip": None,
-        "camera_id": None,
-        "line_id": None,
-        "measurement_line": None,
-        "random_seed": 0,
-        "interval_aggregation": {
-            "window": "inclusive_frame_start_frame_end",
-            "validity": "physics_valid",
-            "per_frame_statistic": "median_speed_kmh",
-            "window_statistic": "median_of_frame_medians",
-            "tracklet_scope": "tracklet_parent_connected_component",
-        },
-    }
+    expected_configuration = _interval_configuration()
     assert manifest["configuration"] == expected_configuration
     assert manifest["configuration_hash"] == canonical_hash(expected_configuration)
     assert verify_run(run_dir) == []
@@ -106,10 +90,180 @@ def test_interval_runner_rejects_wrong_association_coverage_before_output(
     assert not output_root.exists()
 
 
+def test_interval_runner_rejects_association_from_different_cache(tmp_path: Path) -> None:
+    truth_path, association_path, cache_dir = _interval_inputs(
+        tmp_path,
+        association_cache_hash="f" * 64,
+    )
+    output_root = tmp_path / "outputs"
+
+    with pytest.raises(ValueError, match="association observation cache hash mismatch"):
+        run_speed_benchmark._run(
+            [
+                "--truth-events",
+                str(truth_path),
+                "--observation-cache",
+                str(cache_dir),
+                "--association-file",
+                str(association_path),
+                "--profile",
+                "baseline_regression",
+                "--output-root",
+                str(output_root),
+            ]
+        )
+
+    assert not output_root.exists()
+
+
+def test_interval_runner_rejects_cache_identity_that_differs_from_truth(
+    tmp_path: Path,
+) -> None:
+    truth_path, association_path, cache_dir = _interval_inputs(
+        tmp_path,
+        cache_clip="other.mp4",
+    )
+    output_root = tmp_path / "outputs"
+
+    with pytest.raises(ValueError, match="observation cache identity differs from interval truth"):
+        run_speed_benchmark._run(
+            [
+                "--truth-events",
+                str(truth_path),
+                "--observation-cache",
+                str(cache_dir),
+                "--association-file",
+                str(association_path),
+                "--profile",
+                "baseline_regression",
+                "--output-root",
+                str(output_root),
+            ]
+        )
+
+    assert not output_root.exists()
+
+
+@pytest.mark.parametrize(
+    ("association_clip", "cache_clip", "association_cache_hash", "message"),
+    [
+        (
+            "other.mp4",
+            "set01.mp4",
+            None,
+            "association identity differs from interval truth",
+        ),
+        (
+            "set01.mp4",
+            "other.mp4",
+            None,
+            "observation cache identity differs from interval truth",
+        ),
+        (
+            "set01.mp4",
+            "set01.mp4",
+            "f" * 64,
+            "association observation cache hash mismatch",
+        ),
+    ],
+)
+def test_formal_interval_runner_rejects_source_mismatch_before_replay(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    association_clip: str,
+    cache_clip: str,
+    association_cache_hash: str | None,
+    message: str,
+) -> None:
+    truth_path, association_path, cache_dir = _interval_inputs(
+        tmp_path,
+        association_clip=association_clip,
+        cache_clip=cache_clip,
+        association_cache_hash=association_cache_hash,
+    )
+    configuration_hash = canonical_hash(_interval_configuration())
+    cache_manifest = json.loads(
+        (cache_dir / "cache_manifest.json").read_text(encoding="utf-8")
+    )
+    statistics_path = tmp_path / "statistics.yaml"
+    statistics_path.write_bytes(b"statistics")
+    protocol_path = tmp_path / "formal.yaml"
+    protocol_path.write_text(
+        f"""
+schema_version: 1
+protocol_id: fixture_test_v1
+dataset_split: test
+configuration_hash: {configuration_hash}
+association_hash: {association_artifact_hash(association_path)}
+statistical_protocol_hash: {sha256_file(statistics_path)}
+parameters_frozen: true
+test_access_authorized: true
+acceptance_policy:
+  policy_id: fixture_policy_v1
+  minimum_matches: 1
+  minimum_groups: {{}}
+  minimum_matches_per_group: {{}}
+  required_group_values: {{}}
+  expected_eligible_truth_by_group: {{}}
+  require_clean: true
+  reject_proxy_ground_truth: true
+""".strip(),
+        encoding="utf-8",
+    )
+    output_root = tmp_path / "outputs"
+
+    def provenance(*args: object, **kwargs: object) -> dict[str, object]:
+        return {
+            "git_commit": "abc123",
+            "git_dirty": False,
+            "dependency_lock_hash": "d" * 64,
+            "model_name": "fixture.pt",
+            "model_weights_hash": "e" * 64,
+            "dataset_file_hashes": {"truth.csv": "1" * 64},
+            "configuration_hash": configuration_hash,
+            "observation_cache_hash": cache_manifest["observation_cache_hash"],
+            "command": "python -m ops.evidence.run_speed_benchmark --formal",
+            "random_seed": 0,
+        }
+
+    monkeypatch.setattr(run_speed_benchmark, "repository_provenance", provenance)
+    monkeypatch.setattr(
+        run_speed_benchmark,
+        "replay_observations",
+        lambda *args, **kwargs: pytest.fail("replay must not run for mismatched sources"),
+    )
+
+    with pytest.raises(ValueError, match=message):
+        run_speed_benchmark._run(
+            [
+                "--truth-events",
+                str(truth_path),
+                "--observation-cache",
+                str(cache_dir),
+                "--association-file",
+                str(association_path),
+                "--profile",
+                "baseline_regression",
+                "--output-root",
+                str(output_root),
+                "--formal",
+                "--formal-protocol",
+                str(protocol_path),
+                "--statistical-protocol",
+                str(statistics_path),
+            ]
+        )
+
+    assert not output_root.exists()
+
+
 def _interval_inputs(
     tmp_path: Path,
     *,
     association_measurement_id: str = "truth-interval",
+    association_cache_hash: str | None = None,
+    association_clip: str = "set01.mp4",
+    cache_clip: str = "set01.mp4",
 ) -> tuple[Path, Path, Path]:
     truth = SpeedGroundTruthEvent(
         dataset_id="utfpr",
@@ -129,22 +283,6 @@ def _interval_inputs(
     )
     truth_path = tmp_path / "truth.csv"
     write_truth_events_csv(truth_path, [truth])
-    association_path = tmp_path / "associations.csv"
-    write_ground_truth_associations_csv(
-        association_path,
-        [
-            GroundTruthAssociation(
-                dataset_id="utfpr",
-                clip="set01.mp4",
-                camera_id="utfpr_set01",
-                measurement_id=association_measurement_id,
-                status=AssociationStatus.ASSOCIATED,
-                tracker_id=7,
-                spatial_compatible=True,
-                temporal_overlap_frames=11,
-            )
-        ],
-    )
     cache_dir = tmp_path / "cache"
     observations = [
         {
@@ -161,9 +299,47 @@ def _interval_inputs(
         }
         for frame_index in range(11)
     ]
-    write_observation_cache(
+    cache_hash = write_observation_cache(
         cache_dir,
         observations,
-        {"dataset_id": "utfpr", "clip": "set01.mp4", "camera_id": "utfpr_set01"},
+        {"dataset_id": "utfpr", "clip": cache_clip, "camera_id": "utfpr_set01"},
+    )
+    association_path = tmp_path / "associations.csv"
+    write_ground_truth_associations_csv(
+        association_path,
+        [
+            GroundTruthAssociation(
+                dataset_id="utfpr",
+                clip=association_clip,
+                camera_id="utfpr_set01",
+                measurement_id=association_measurement_id,
+                status=AssociationStatus.ASSOCIATED,
+                tracker_id=7,
+                spatial_compatible=True,
+                temporal_overlap_frames=11,
+            )
+        ],
+        observation_cache_hash=association_cache_hash or cache_hash,
     )
     return truth_path, association_path, cache_dir
+
+
+def _interval_configuration() -> dict[str, object]:
+    return {
+        "profile": "baseline_regression",
+        "max_time_diff_s": None,
+        "ambiguity_margin_s": None,
+        "input_mode": "interval_association",
+        "clip": None,
+        "camera_id": None,
+        "line_id": None,
+        "measurement_line": None,
+        "random_seed": 0,
+        "interval_aggregation": {
+            "window": "inclusive_frame_start_frame_end",
+            "validity": "physics_valid",
+            "per_frame_statistic": "median_speed_kmh",
+            "window_statistic": "median_of_frame_medians",
+            "tracklet_scope": "tracklet_parent_connected_component",
+        },
+    }

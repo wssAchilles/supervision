@@ -204,6 +204,30 @@ def test_build_utfpr_associations_rejects_obvious_class_conflict() -> None:
     assert association.exclusion_reason == "no_compatible_anchor_candidate"
 
 
+def test_build_utfpr_associations_marks_shared_tracker_conflict_ambiguous() -> None:
+    truth = UTFPRSpeedAdapter().load_ground_truth(
+        FIXTURE,
+        set_id="Set01",
+        clip="set01.mp4",
+    )[1]
+    associations = build_utfpr_associations(
+        [truth, replace(truth, measurement_id="second-truth")],
+        [
+            _observation(71, 7, [1632.0, 930.0, 1738.0, 965.0]),
+            _observation(72, 7, [1630.0, 928.0, 1736.0, 963.0]),
+        ],
+        min_anchor_iou=0.5,
+        ambiguity_iou_margin=0.05,
+    )
+
+    assert [item.status for item in associations] == [
+        AssociationStatus.AMBIGUOUS,
+        AssociationStatus.AMBIGUOUS,
+    ]
+    assert {item.exclusion_reason for item in associations} == {"shared_tracker_conflict"}
+    assert all(item.tracker_id is None for item in associations)
+
+
 def test_load_ground_truth_canonicalizes_explicit_cloud_copy_suffix() -> None:
     events = UTFPRSpeedAdapter().load_ground_truth(
         FIXTURE,

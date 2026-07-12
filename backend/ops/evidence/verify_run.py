@@ -5,7 +5,7 @@ import json
 from collections.abc import Sequence
 from pathlib import Path
 
-from ops.evidence.core import sha256_file, verify_run
+from ops.evidence.core import association_artifact_hash, sha256_file, verify_run
 from ops.evidence.formal import (
     FormalRunProtocol,
     requires_final_acceptance,
@@ -66,7 +66,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         errors.extend(validate_formal_provenance(manifest, protocol))
         if not args.association_file.is_file():
             errors.append("formal run requires an existing association file")
-        elif sha256_file(args.association_file) != protocol.association_hash:
+        elif association_artifact_hash(args.association_file) != protocol.association_hash:
             errors.append("formal association_hash differs from frozen protocol")
         if not args.statistical_protocol.is_file():
             errors.append("formal run requires an existing statistical protocol file")

@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 import re
 import xml.etree.ElementTree as ET
+from collections import Counter
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
@@ -227,6 +228,31 @@ def build_utfpr_associations(
                 temporal_overlap_frames=len(overlap_frames),
             )
         )
+    tracker_counts = Counter(
+        item.tracker_id
+        for item in associations
+        if item.status is AssociationStatus.ASSOCIATED
+    )
+    shared_trackers = {
+        tracker_id
+        for tracker_id, count in tracker_counts.items()
+        if tracker_id is not None and count > 1
+    }
+    associations = [
+        GroundTruthAssociation(
+            dataset_id=item.dataset_id,
+            clip=item.clip,
+            camera_id=item.camera_id,
+            measurement_id=item.measurement_id,
+            status=AssociationStatus.AMBIGUOUS,
+            spatial_compatible=True,
+            temporal_overlap_frames=item.temporal_overlap_frames,
+            exclusion_reason="shared_tracker_conflict",
+        )
+        if item.tracker_id in shared_trackers
+        else item
+        for item in associations
+    ]
     return sorted(
         associations,
         key=lambda item: (item.clip, item.camera_id, item.measurement_id),

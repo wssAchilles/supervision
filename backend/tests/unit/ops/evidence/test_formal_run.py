@@ -14,8 +14,11 @@ from ops.evidence import run_speed_benchmark
 from ops.evidence import verify_run as verify_run_command
 from ops.evidence.core import (
     EvidenceAcceptancePolicy,
+    association_artifact_hash,
     canonical_hash,
+    ground_truth_association_manifest_path,
     repository_provenance,
+    sha256_file,
     verify_run,
     write_truth_events_csv,
 )
@@ -503,6 +506,41 @@ def test_verify_cli_rehashes_external_formal_inputs(
     paths[path_key].write_bytes(b"changed")
 
     with pytest.raises(SystemExit, match=message):
+        verify_run_command.main(_formal_verify_argv(paths, run_dir))
+
+
+def test_verify_cli_anchors_association_manifest(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paths = _formal_cli_fixture(tmp_path)
+    association_path = paths["association_path"]
+    manifest_path = ground_truth_association_manifest_path(association_path)
+    association_manifest = {
+        "schema_version": 1,
+        "dataset_id": "fixture",
+        "clip": "clip.mp4",
+        "camera_id": "camera-a",
+        "observation_cache_hash": _CACHE_HASH,
+        "association_csv_sha256": sha256_file(association_path),
+    }
+    manifest_path.write_text(json.dumps(association_manifest), encoding="utf-8")
+    association_hash = association_artifact_hash(association_path)
+    protocol_path = paths["protocol_path"]
+    protocol_path.write_text(
+        protocol_path.read_text(encoding="utf-8").replace(
+            _ASSOCIATION_HASH,
+            association_hash,
+        ),
+        encoding="utf-8",
+    )
+    run_dir = _run_formal_fixture(paths, monkeypatch)
+
+    assert verify_run_command.main(_formal_verify_argv(paths, run_dir)) is None
+
+    association_manifest["camera_id"] = "camera-b"
+    manifest_path.write_text(json.dumps(association_manifest), encoding="utf-8")
+    with pytest.raises(SystemExit, match="formal association_hash differs from frozen protocol"):
         verify_run_command.main(_formal_verify_argv(paths, run_dir))
 
 

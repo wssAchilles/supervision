@@ -20,8 +20,10 @@ from domain.speed.evidence import (
 from ops.evidence.core import (
     EvidenceAcceptancePolicy,
     aggregate_ablation_runs,
+    association_artifact_hash,
     canonical_hash,
     export_thesis_results,
+    load_ground_truth_association_manifest,
     load_ground_truth_associations_csv,
     load_observation_cache,
     load_truth_events_csv,
@@ -286,6 +288,46 @@ def test_association_csv_is_sorted_and_rejects_duplicate_measurements(tmp_path: 
     assert load_ground_truth_associations_csv(path) == list(reversed(associations))
     with pytest.raises(ValueError, match="duplicate association key"):
         write_ground_truth_associations_csv(path, [associations[2], associations[2]])
+
+
+def test_association_manifest_binds_csv_to_observation_cache(tmp_path: Path) -> None:
+    association = _associated()
+    path = tmp_path / "associations.csv"
+
+    write_ground_truth_associations_csv(
+        path,
+        [association],
+        observation_cache_hash="a" * 64,
+    )
+
+    manifest = load_ground_truth_association_manifest(path)
+    assert manifest == {
+        "schema_version": 1,
+        "dataset_id": "utfpr",
+        "clip": "set01.mp4",
+        "camera_id": "utfpr_set01",
+        "observation_cache_hash": "a" * 64,
+        "association_csv_sha256": sha256_file(path),
+    }
+    assert association_artifact_hash(path) != sha256_file(path)
+
+
+def test_association_csv_load_rejects_duplicate_associated_trackers(tmp_path: Path) -> None:
+    path = tmp_path / "associations.csv"
+    write_ground_truth_associations_csv(
+        path,
+        [_associated(), replace(_associated(), measurement_id="truth-2", tracker_id=8)],
+    )
+    with path.open(newline="", encoding="utf-8") as handle:
+        rows = list(csv.DictReader(handle))
+    rows[1]["tracker_id"] = rows[0]["tracker_id"]
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+
+    with pytest.raises(ValueError, match="duplicate associated tracker_id"):
+        load_ground_truth_associations_csv(path)
 
 
 def test_evidence_run_is_auditable_and_exports_latex(tmp_path: Path) -> None:
@@ -876,6 +918,19 @@ def test_interval_matches_require_exact_frozen_association_coverage(
     with pytest.raises(ValueError, match="association coverage"):
         build_interval_matches(
             [_interval_truth()],
+            associations,
+            [],
+            run_id="fixture-run",
+        )
+
+
+def test_interval_matches_reject_duplicate_associated_tracker_ids() -> None:
+    truths = [_interval_truth(), _interval_truth("second-truth")]
+    associations = [_associated(), _associated("second-truth")]
+
+    with pytest.raises(ValueError, match="associated tracker_id must be one-to-one"):
+        build_interval_matches(
+            truths,
             associations,
             [],
             run_id="fixture-run",

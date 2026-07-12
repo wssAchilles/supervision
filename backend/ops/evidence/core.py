@@ -1,14 +1,18 @@
 from __future__ import annotations
 
 import csv
+import ctypes
+import errno
 import fcntl
 import hashlib
 import json
 import math
 import os
 import platform
+import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
@@ -64,6 +68,9 @@ _FORMAL_STATE_FIELDS = {
     "formal_verification_errors",
     "finalized_at",
 }
+_MACOS_RENAME_EXCL = 0x00000004
+_LINUX_RENAME_NOREPLACE = 0x00000001
+_LINUX_AT_FDCWD = -100
 
 
 def manifest_has_formal_state(manifest: Mapping[str, Any]) -> bool:
@@ -884,73 +891,134 @@ def aggregate_ablation_runs(run_dirs: Iterable[Path], output_dir: Path) -> None:
         for index, name in enumerate(("baseline_regression", "kalman", "adaptive_fusion", "full"))
     }
     rows: list[dict[str, Any]] = []
-    cache_hashes: set[str] = set()
-    dataset_hashes: set[str] = set()
-    model_hashes: set[str] = set()
+    shared_inputs: dict[str, object] | None = None
     for run_dir in run_dirs:
         errors = verify_run(run_dir)
         if errors:
             raise ValueError(f"invalid evidence run {run_dir}: {'; '.join(errors)}")
-        manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
-        metrics = json.loads((run_dir / "metrics.json").read_text(encoding="utf-8"))
-        cache_hash = manifest.get("observation_cache_hash")
-        if not cache_hash:
-            raise ValueError(f"run has no observation cache hash: {run_dir}")
-        cache_hashes.add(str(cache_hash))
-        dataset_hashes.add(canonical_hash(manifest.get("dataset_file_hashes")))
-        model_hashes.add(str(manifest.get("model_weights_hash")))
-        rows.append({"profile": manifest["experiment_profile"], **metrics})
-    if {str(row["profile"]) for row in rows} != set(order):
+        manifest = _read_json_object(run_dir / "manifest.json", "manifest.json")
+        metrics = _read_json_object(run_dir / "metrics.json", "metrics.json")
+        ablation = _read_json_object(run_dir / "ablation.json", "ablation.json")
+        profile = manifest.get("experiment_profile")
+        if ablation.get("profile") != profile:
+            raise ValueError(f"ablation.json profile differs from manifest: {run_dir}")
+        if manifest_has_formal_state(manifest) and (
+            manifest.get("formal_finalized") is not True
+            or manifest.get("formal_status") != "verified"
+            or manifest.get("formal_verification_errors") != []
+        ):
+            raise ValueError(f"formal evidence run is not finalized and verified: {run_dir}")
+
+        dataset_hashes = manifest.get("dataset_file_hashes")
+        if not isinstance(dataset_hashes, Mapping) or not dataset_hashes:
+            raise ValueError(f"dataset_file_hashes must be a non-empty mapping: {run_dir}")
+        dataset_hashes = dict(dataset_hashes)
+        clip_keys = set(dataset_hashes)
+        inputs: dict[str, object] = {"dataset_file_hashes": dataset_hashes}
+        for mapping_field, scalar_field in (
+            ("observation_cache_hashes", "observation_cache_hash"),
+            ("association_hashes", "association_hash"),
+        ):
+            hashes = manifest.get(mapping_field)
+            if not isinstance(hashes, Mapping):
+                raise ValueError(f"{mapping_field} must be a mapping: {run_dir}")
+            hashes = dict(hashes)
+            if set(hashes) != clip_keys:
+                raise ValueError(f"{mapping_field} keys differ from dataset_file_hashes: {run_dir}")
+            if manifest.get(scalar_field) != canonical_hash(hashes):
+                raise ValueError(f"{scalar_field} differs from {mapping_field}: {run_dir}")
+            inputs[mapping_field] = hashes
+            inputs[scalar_field] = manifest[scalar_field]
+        for field_name in ("model_weights_hash", "configuration_hash"):
+            field_value = manifest.get(field_name)
+            if not isinstance(field_value, str) or not field_value:
+                raise ValueError(f"{field_name} must be a non-empty string: {run_dir}")
+            inputs[field_name] = field_value
+        if shared_inputs is None:
+            shared_inputs = inputs
+        elif inputs != shared_inputs:
+            raise ValueError(
+                "ablation runs must share dataset, cache, association, "
+                "model, and configuration hashes"
+            )
+        rows.append({"profile": profile, **metrics})
+    if len(rows) != len(order) or {str(row["profile"]) for row in rows} != set(order):
         raise ValueError("ablation export requires all four fixed profiles exactly once")
-    if len(cache_hashes) != 1:
-        raise ValueError("ablation runs must share one observation cache hash")
-    if len(dataset_hashes) != 1 or len(model_hashes) != 1:
-        raise ValueError("ablation runs must share dataset and model hashes")
+    assert shared_inputs is not None
     rows.sort(key=lambda row: order.get(str(row["profile"]), 99))
-    output_dir.mkdir(parents=True, exist_ok=False)
-    tables = output_dir / "tables"
-    figures = output_dir / "figures"
-    tables.mkdir()
-    figures.mkdir()
-    _write_json(
-        output_dir / "ablation.json",
-        {"observation_cache_hash": next(iter(cache_hashes)), "runs": rows},
+    if output_dir.exists() or output_dir.is_symlink():
+        raise ValueError(f"output already exists: {output_dir}")
+    output_dir.parent.mkdir(parents=True, exist_ok=True)
+    temporary = Path(
+        tempfile.mkdtemp(
+            prefix=f".{output_dir.name}.",
+            suffix=".part",
+            dir=output_dir.parent,
+        )
     )
-    lines = [
-        "\\begin{tabular}{lrrr}",
-        "Profile & N & MAE & RMSE \\\\",
-        "\\hline",
-    ]
-    lines.extend(
-        f"{row['profile']} & {row['matched_count']} & {row['speed_mae_kmh']:.3f} & "
-        f"{row['speed_rmse_kmh']:.3f} \\\\"
-        for row in rows
-    )
-    lines.append("\\end{tabular}")
-    (tables / "ablation_results.tex").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    try:
+        tables = temporary / "tables"
+        figures = temporary / "figures"
+        tables.mkdir()
+        figures.mkdir()
+        _write_json(
+            temporary / "ablation.json",
+            {
+                "observation_cache_hash": shared_inputs["observation_cache_hash"],
+                "runs": rows,
+            },
+        )
+        lines = [
+            "\\begin{tabular}{lrrr}",
+            "Profile & N & MAE & RMSE \\\\",
+            "\\hline",
+        ]
+        lines.extend(
+            f"{row['profile']} & {row['matched_count']} & {row['speed_mae_kmh']:.3f} & "
+            f"{row['speed_rmse_kmh']:.3f} \\\\"
+            for row in rows
+        )
+        lines.append("\\end{tabular}")
+        (tables / "ablation_results.tex").write_text(
+            "\n".join(lines) + "\n",
+            encoding="utf-8",
+        )
 
-    import matplotlib.pyplot as plt
+        import matplotlib.pyplot as plt
 
-    figure, axis = plt.subplots(figsize=(7.2, 3.8))
-    positions = range(len(rows))
-    axis.bar(
-        [position - 0.2 for position in positions],
-        [row["speed_mae_kmh"] for row in rows],
-        width=0.4,
-        label="MAE",
-    )
-    axis.bar(
-        [position + 0.2 for position in positions],
-        [row["speed_rmse_kmh"] for row in rows],
-        width=0.4,
-        label="RMSE",
-    )
-    axis.set_xticks(list(positions), [str(row["profile"]) for row in rows], rotation=15)
-    axis.set_ylabel("Speed error (km/h)")
-    axis.legend()
-    figure.tight_layout()
-    figure.savefig(figures / "ablation_error.png", dpi=180)
-    plt.close(figure)
+        figure, axis = plt.subplots(figsize=(7.2, 3.8))
+        try:
+            positions = range(len(rows))
+            axis.bar(
+                [position - 0.2 for position in positions],
+                [row["speed_mae_kmh"] for row in rows],
+                width=0.4,
+                label="MAE",
+            )
+            axis.bar(
+                [position + 0.2 for position in positions],
+                [row["speed_rmse_kmh"] for row in rows],
+                width=0.4,
+                label="RMSE",
+            )
+            axis.set_xticks(
+                list(positions),
+                [str(row["profile"]) for row in rows],
+                rotation=15,
+            )
+            axis.set_ylabel("Speed error (km/h)")
+            axis.legend()
+            figure.tight_layout()
+            figure.savefig(figures / "ablation_error.png", dpi=180)
+        finally:
+            plt.close(figure)
+        try:
+            _rename_directory_noreplace(temporary, output_dir)
+        except FileExistsError as exc:
+            raise ValueError(f"output already exists: {output_dir}") from exc
+    except BaseException:
+        shutil.rmtree(temporary, ignore_errors=True)
+        raise
 
 
 def _verify_acceptance_policy(
@@ -1260,6 +1328,53 @@ def _temporary_sibling(path: Path) -> Path:
     )
     os.close(descriptor)
     return Path(temporary)
+
+
+def _rename_directory_noreplace(source: Path, destination: Path) -> None:
+    libc = ctypes.CDLL(None, use_errno=True)
+    if sys.platform == "darwin":
+        try:
+            rename = libc.renamex_np
+        except AttributeError as exc:
+            raise OSError(errno.ENOTSUP, "renamex_np is unavailable") from exc
+        rename.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
+        rename.restype = ctypes.c_int
+        result = rename(
+            os.fsencode(source),
+            os.fsencode(destination),
+            _MACOS_RENAME_EXCL,
+        )
+    elif sys.platform.startswith("linux"):
+        try:
+            rename = libc.renameat2
+        except AttributeError as exc:
+            raise OSError(errno.ENOTSUP, "renameat2 is unavailable") from exc
+        rename.argtypes = [
+            ctypes.c_int,
+            ctypes.c_char_p,
+            ctypes.c_int,
+            ctypes.c_char_p,
+            ctypes.c_uint,
+        ]
+        rename.restype = ctypes.c_int
+        result = rename(
+            _LINUX_AT_FDCWD,
+            os.fsencode(source),
+            _LINUX_AT_FDCWD,
+            os.fsencode(destination),
+            _LINUX_RENAME_NOREPLACE,
+        )
+    else:
+        raise OSError(
+            errno.ENOTSUP,
+            f"atomic no-replace rename is unavailable on {sys.platform}",
+        )
+    if result == 0:
+        return
+    error = ctypes.get_errno()
+    if error == errno.EEXIST:
+        raise FileExistsError(error, os.strerror(error), destination)
+    raise OSError(error, os.strerror(error), destination)
 
 
 def _publish_files(

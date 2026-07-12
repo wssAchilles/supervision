@@ -2,13 +2,9 @@ from __future__ import annotations
 
 import argparse
 import csv
-import ctypes
-import errno
 import hashlib
 import json
-import os
 import shutil
-import sys
 import tempfile
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
@@ -32,6 +28,7 @@ from infrastructure.cv.video_processor import (
 )
 
 from ops.evidence.core import (
+    _rename_directory_noreplace,
     association_artifact_hash,
     load_observation_cache,
     load_observation_cache_manifest,
@@ -58,9 +55,6 @@ _UTFPR_DATASET_SPLITS = {
     "Set04": "test",
     "Set05": "test",
 }
-_MACOS_RENAME_EXCL = 0x00000004
-_LINUX_RENAME_NOREPLACE = 0x00000001
-_LINUX_AT_FDCWD = -100
 _ASSOCIATION_AUDIT_FIELDS = (
     "audit_rank",
     "selection_hash",
@@ -504,53 +498,6 @@ def prepare_observation_cache(
             "metric_units": "pixel_proxy_not_meters",
         },
     )
-
-
-def _rename_directory_noreplace(source: Path, destination: Path) -> None:
-    libc = ctypes.CDLL(None, use_errno=True)
-    if sys.platform == "darwin":
-        try:
-            rename = libc.renamex_np
-        except AttributeError as exc:
-            raise OSError(errno.ENOTSUP, "renamex_np is unavailable") from exc
-        rename.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
-        rename.restype = ctypes.c_int
-        result = rename(
-            os.fsencode(source),
-            os.fsencode(destination),
-            _MACOS_RENAME_EXCL,
-        )
-    elif sys.platform.startswith("linux"):
-        try:
-            rename = libc.renameat2
-        except AttributeError as exc:
-            raise OSError(errno.ENOTSUP, "renameat2 is unavailable") from exc
-        rename.argtypes = [
-            ctypes.c_int,
-            ctypes.c_char_p,
-            ctypes.c_int,
-            ctypes.c_char_p,
-            ctypes.c_uint,
-        ]
-        rename.restype = ctypes.c_int
-        result = rename(
-            _LINUX_AT_FDCWD,
-            os.fsencode(source),
-            _LINUX_AT_FDCWD,
-            os.fsencode(destination),
-            _LINUX_RENAME_NOREPLACE,
-        )
-    else:
-        raise OSError(
-            errno.ENOTSUP,
-            f"atomic no-replace rename is unavailable on {sys.platform}",
-        )
-    if result == 0:
-        return
-    error = ctypes.get_errno()
-    if error == errno.EEXIST:
-        raise FileExistsError(error, os.strerror(error), destination)
-    raise OSError(error, os.strerror(error), destination)
 
 
 def prepare_set01_evidence_bundle(

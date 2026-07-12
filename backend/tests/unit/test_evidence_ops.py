@@ -18,6 +18,8 @@ from domain.speed.evidence import (
     SpeedGroundTruthMatcher,
     build_matching_sensitivity,
 )
+from matplotlib.figure import Figure
+from ops.evidence import core as evidence_core
 from ops.evidence.core import (
     EvidenceAcceptancePolicy,
     aggregate_ablation_runs,
@@ -1302,11 +1304,36 @@ def test_interval_matches_reject_duplicate_associated_tracker_ids() -> None:
         )
 
 
-def test_ablation_export_requires_shared_observation_cache(tmp_path: Path) -> None:
+_ABLATION_PROFILES = ("baseline_regression", "kalman", "adaptive_fusion", "full")
+_ABLATION_CLIPS = ("clip-a.mp4", "clip-b.mp4")
+_ABLATION_HASH_SCALARS = {
+    "observation_cache_hashes": "observation_cache_hash",
+    "association_hashes": "association_hash",
+}
+
+
+def _write_ablation_run_set(tmp_path: Path) -> list[Path]:
     truths, predictions = _events()
     matches = SpeedGroundTruthMatcher().match(truths, predictions, run_id="fixture")
-    run_dirs = []
-    for profile_name in ("baseline_regression", "kalman", "adaptive_fusion", "full"):
+    observation_cache_hashes = {
+        clip: f"observation-cache-{index}" for index, clip in enumerate(_ABLATION_CLIPS)
+    }
+    association_hashes = {
+        clip: f"association-{index}" for index, clip in enumerate(_ABLATION_CLIPS)
+    }
+    shared_provenance = {
+        "observation_cache_hashes": observation_cache_hashes,
+        "observation_cache_hash": canonical_hash(observation_cache_hashes),
+        "association_hashes": association_hashes,
+        "association_hash": canonical_hash(association_hashes),
+        "dataset_file_hashes": {
+            clip: f"dataset-bundle-{index}" for index, clip in enumerate(_ABLATION_CLIPS)
+        },
+        "model_weights_hash": "model-weights",
+        "configuration_hash": "dataset-configuration",
+    }
+    run_dirs: list[Path] = []
+    for profile_name in _ABLATION_PROFILES:
         run_dir = tmp_path / profile_name
         write_evidence_run(
             run_dir,
@@ -1315,10 +1342,28 @@ def test_ablation_export_requires_shared_observation_cache(tmp_path: Path) -> No
             profile=SpeedExperimentProfile.named(profile_name),
             provenance={
                 "run_id": profile_name,
-                "observation_cache_hash": "same-cache",
+                **shared_provenance,
             },
         )
         run_dirs.append(run_dir)
+    return run_dirs
+
+
+def _read_run_manifest(run_dir: Path) -> dict[str, object]:
+    payload = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+    assert isinstance(payload, dict)
+    return payload
+
+
+def _write_run_manifest(run_dir: Path, manifest: dict[str, object]) -> None:
+    (run_dir / "manifest.json").write_text(
+        json.dumps(manifest, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+
+
+def test_ablation_export_requires_shared_observation_cache(tmp_path: Path) -> None:
+    run_dirs = _write_ablation_run_set(tmp_path)
 
     aggregate_ablation_runs(run_dirs, tmp_path / "aggregate")
 
@@ -1330,6 +1375,191 @@ def test_ablation_export_requires_shared_observation_cache(tmp_path: Path) -> No
         "full",
     ]
     assert (tmp_path / "aggregate" / "tables" / "ablation_results.tex").exists()
+
+
+@pytest.mark.parametrize("case", ["missing", "duplicate"])
+def test_ablation_export_requires_each_fixed_profile_exactly_once(
+    tmp_path: Path,
+    case: str,
+) -> None:
+    run_dirs = _write_ablation_run_set(tmp_path)
+    selected_runs = run_dirs[:-1] if case == "missing" else [*run_dirs, run_dirs[-1]]
+
+    with pytest.raises(ValueError, match="four fixed profiles"):
+        aggregate_ablation_runs(selected_runs, tmp_path / "aggregate")
+
+
+def test_ablation_export_rejects_manifest_ablation_profile_drift(tmp_path: Path) -> None:
+    run_dirs = _write_ablation_run_set(tmp_path)
+    run_dir = run_dirs[0]
+    ablation_path = run_dir / "ablation.json"
+    ablation = json.loads(ablation_path.read_text(encoding="utf-8"))
+    ablation["profile"] = "full"
+    ablation_path.write_text(
+        json.dumps(ablation, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    manifest = _read_run_manifest(run_dir)
+    output_hashes = manifest["output_file_hashes"]
+    assert isinstance(output_hashes, dict)
+    output_hashes["ablation.json"] = sha256_file(ablation_path)
+    _write_run_manifest(run_dir, manifest)
+
+    with pytest.raises(ValueError, match="ablation.json profile"):
+        aggregate_ablation_runs(run_dirs, tmp_path / "aggregate")
+
+
+@pytest.mark.parametrize(
+    "formal_state",
+    [
+        {
+            "formal": True,
+            "formal_finalized": False,
+            "formal_status": "verified",
+            "formal_verification_errors": [],
+        },
+        {
+            "formal": True,
+            "formal_finalized": True,
+            "formal_status": "invalid",
+            "formal_verification_errors": [],
+        },
+        {
+            "formal": True,
+            "formal_finalized": True,
+            "formal_status": "verified",
+            "formal_verification_errors": ["verification failed"],
+        },
+    ],
+)
+def test_ablation_export_rejects_unfinalized_or_invalid_formal_run(
+    tmp_path: Path,
+    formal_state: dict[str, object],
+) -> None:
+    run_dirs = _write_ablation_run_set(tmp_path)
+    manifest = _read_run_manifest(run_dirs[-1])
+    manifest.update(formal_state)
+    _write_run_manifest(run_dirs[-1], manifest)
+
+    with pytest.raises(ValueError):
+        aggregate_ablation_runs(run_dirs, tmp_path / "aggregate")
+
+
+@pytest.mark.parametrize(
+    ("field_name", "mutation"),
+    [
+        ("observation_cache_hashes", "missing"),
+        ("observation_cache_hash", "missing"),
+        ("association_hashes", "missing"),
+        ("association_hash", "missing"),
+        ("dataset_file_hashes", "missing"),
+        ("model_weights_hash", "missing"),
+        ("configuration_hash", "missing"),
+        ("observation_cache_hashes", "not_mapping"),
+        ("association_hashes", "not_mapping"),
+        ("observation_cache_hash", "forged"),
+        ("association_hash", "forged"),
+        ("observation_cache_hashes", "missing_clip"),
+        ("observation_cache_hashes", "extra_clip"),
+        ("association_hashes", "missing_clip"),
+        ("association_hashes", "extra_clip"),
+        ("observation_cache_hashes", "drift"),
+        ("association_hashes", "drift"),
+        ("dataset_file_hashes", "drift"),
+        ("model_weights_hash", "drift"),
+        ("configuration_hash", "drift"),
+    ],
+)
+def test_ablation_export_rejects_invalid_dataset_inputs(
+    tmp_path: Path,
+    field_name: str,
+    mutation: str,
+) -> None:
+    run_dirs = _write_ablation_run_set(tmp_path)
+    targets = run_dirs[-1:] if mutation == "drift" else run_dirs
+    for run_dir in targets:
+        manifest = _read_run_manifest(run_dir)
+        if mutation == "missing":
+            manifest.pop(field_name)
+        elif mutation == "not_mapping":
+            manifest[field_name] = []
+            manifest[_ABLATION_HASH_SCALARS[field_name]] = canonical_hash([])
+        elif mutation == "forged":
+            manifest[field_name] = "forged"
+        else:
+            value = manifest[field_name]
+            if isinstance(value, dict):
+                if mutation == "missing_clip":
+                    value.pop(_ABLATION_CLIPS[-1])
+                elif mutation == "extra_clip":
+                    value["extra.mp4"] = "extra"
+                else:
+                    value[_ABLATION_CLIPS[0]] = "drifted"
+                scalar_field = _ABLATION_HASH_SCALARS.get(field_name)
+                if scalar_field is not None:
+                    manifest[scalar_field] = canonical_hash(value)
+            else:
+                manifest[field_name] = "drifted"
+        _write_run_manifest(run_dir, manifest)
+
+    with pytest.raises(ValueError):
+        aggregate_ablation_runs(run_dirs, tmp_path / "aggregate")
+
+
+def test_ablation_export_rejects_invalid_run(tmp_path: Path) -> None:
+    run_dirs = _write_ablation_run_set(tmp_path)
+    (run_dirs[0] / "metrics.json").write_text("{}\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="invalid evidence run"):
+        aggregate_ablation_runs(run_dirs, tmp_path / "aggregate")
+
+    assert not (tmp_path / "aggregate").exists()
+
+
+@pytest.mark.parametrize("failure_point", ["write", "render"])
+def test_ablation_export_failure_leaves_no_output(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure_point: str,
+) -> None:
+    run_dirs = _write_ablation_run_set(tmp_path)
+    output_dir = tmp_path / "aggregate"
+
+    def fail(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError(f"{failure_point} failed")
+
+    target, attribute = (
+        (evidence_core, "_write_json") if failure_point == "write" else (Figure, "savefig")
+    )
+    monkeypatch.setattr(target, attribute, fail)
+
+    with pytest.raises(RuntimeError, match=f"{failure_point} failed"):
+        aggregate_ablation_runs(run_dirs, output_dir)
+
+    assert not output_dir.exists()
+    assert not list(tmp_path.glob(".aggregate.*.part"))
+
+
+def test_ablation_export_does_not_replace_concurrent_output(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run_dirs = _write_ablation_run_set(tmp_path)
+    output_dir = tmp_path / "aggregate"
+    original_savefig = Figure.savefig
+
+    def save_then_create_output(self: Figure, *args: object, **kwargs: object) -> None:
+        original_savefig(self, *args, **kwargs)
+        output_dir.mkdir()
+
+    monkeypatch.setattr(Figure, "savefig", save_then_create_output)
+
+    with pytest.raises(ValueError, match="output already exists"):
+        aggregate_ablation_runs(run_dirs, output_dir)
+
+    assert output_dir.is_dir()
+    assert not list(output_dir.iterdir())
+    assert not list(tmp_path.glob(".aggregate.*.part"))
 
 
 def _frame_report(
@@ -1360,19 +1590,3 @@ def _frame_report(
     if occlusion_band is not None:
         track["occlusion_band"] = occlusion_band
     return {"frame_index": frame_index, "active_tracks": [track]}
-
-
-def test_ablation_export_rejects_missing_profiles(tmp_path: Path) -> None:
-    truths, predictions = _events()
-    matches = SpeedGroundTruthMatcher().match(truths, predictions, run_id="fixture")
-    run_dir = tmp_path / "full"
-    write_evidence_run(
-        run_dir,
-        truth_events=truths,
-        matches=matches,
-        profile=SpeedExperimentProfile.default(),
-        provenance={"run_id": "full", "observation_cache_hash": "same-cache"},
-    )
-
-    with pytest.raises(ValueError, match="four fixed profiles"):
-        aggregate_ablation_runs([run_dir], tmp_path / "aggregate")

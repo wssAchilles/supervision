@@ -17,6 +17,13 @@ from infrastructure.cv.video_processor import SupervisionVideoProcessor, VideoFr
 from ops.evidence.fetch_drive_asset import DriveAsset, load_manifest
 
 _UTFPR_VEHICLE_CLASS_IDS = {2, 3, 5, 7}
+_UTFPR_FPS = 30.15
+_UTFPR_DEVICE = "mps"
+_UTFPR_ASSET_MANIFEST = "thesis_datasets.yaml"
+_UTFPR_SET01_VIDEO_ASSET = "Set01_video01.h264"
+_UTFPR_SET01_TRUTH_ASSET = "Set01_video01.xml"
+_UTFPR_SET01_VIDEO_PATH = "utfpr/Set01/Set01_video01.h264"
+_UTFPR_SET01_TRUTH_PATH = "utfpr/Set01/Set01_video01.xml"
 
 
 class _UniqueKeyLoader(yaml.SafeLoader):
@@ -49,12 +56,13 @@ class UTFPRPilotConfig:
     split: str
     camera_id: str
     fps_override: float
+    device: str
     chunk_size: int
     model_name: str
     confidence_threshold: float
     allowed_class_ids: tuple[int, ...]
-    min_anchor_iou: float
-    ambiguity_iou_margin: float
+    min_anchor_coverage: float
+    ambiguity_coverage_margin: float
     pilot_only: bool
     asset_manifest_path: Path
     video_asset: DriveAsset
@@ -89,6 +97,8 @@ def load_utfpr_pilot_config(config_path: Path, *, set_id: str) -> UTFPRPilotConf
     ):
         raise ValueError("UTFPR protocol semantics differ from the frozen pilot contract")
     fps_override = float(protocol["fps_override"])
+    if fps_override != _UTFPR_FPS:
+        raise ValueError("UTFPR fps_override must be 30.15")
 
     observation = _mapping(payload.get("observation"), "UTFPR observation config")
     chunk_size = int(observation["chunk_size"])
@@ -100,6 +110,9 @@ def load_utfpr_pilot_config(config_path: Path, *, set_id: str) -> UTFPRPilotConf
         raise ValueError("UTFPR pixel proxy must remain pilot_only")
     detector = _mapping(observation.get("detector"), "UTFPR detector config")
     tracker = _mapping(observation.get("tracker"), "UTFPR tracker config")
+    device = str(detector.get("device", ""))
+    if device != _UTFPR_DEVICE:
+        raise ValueError("UTFPR detector device must be mps")
     allowed_class_ids = tuple(int(value) for value in detector["allowed_class_ids"])
     if allowed_class_ids != tuple(sorted(_UTFPR_VEHICLE_CLASS_IDS)):
         raise ValueError("UTFPR detector vehicle class IDs differ from runtime contract")
@@ -109,10 +122,22 @@ def load_utfpr_pilot_config(config_path: Path, *, set_id: str) -> UTFPRPilotConf
         raise ValueError("UTFPR tracker frame_rate must equal fps_override")
 
     association = _mapping(payload.get("association"), "UTFPR association config")
+    if payload.get("asset_manifest") != _UTFPR_ASSET_MANIFEST:
+        raise ValueError("UTFPR config requires adjacent thesis_datasets.yaml")
+    if set_id != "Set01":
+        raise ValueError("UTFPR pilot preparation is restricted to Set01")
     sets = _mapping(payload.get("sets"), "UTFPR sets config")
     selected = _mapping(sets.get(set_id), f"UTFPR set {set_id}")
     split = str(selected["split"])
-    asset_manifest_path = config_path.parent / str(payload["asset_manifest"])
+    if split != "dev":
+        raise ValueError("UTFPR Set01 split must be dev")
+    if selected.get("video_asset") != _UTFPR_SET01_VIDEO_ASSET:
+        raise ValueError("UTFPR Set01 video asset must be Set01_video01.h264")
+    if selected.get("truth_asset") != _UTFPR_SET01_TRUTH_ASSET:
+        raise ValueError("UTFPR Set01 truth asset must be Set01_video01.xml")
+    if selected.get("camera_id") != "utfpr_set01":
+        raise ValueError("UTFPR Set01 camera ID must be utfpr_set01")
+    asset_manifest_path = config_path.parent / _UTFPR_ASSET_MANIFEST
     asset_manifest = load_manifest(asset_manifest_path)
     video_asset = asset_manifest.asset("utfpr", str(selected["video_asset"]))
     truth_asset = asset_manifest.asset("utfpr", str(selected["truth_asset"]))
@@ -122,18 +147,23 @@ def load_utfpr_pilot_config(config_path: Path, *, set_id: str) -> UTFPRPilotConf
         raise ValueError("UTFPR video asset role must be main_benchmark_video")
     if truth_asset.role != "official_radar_annotation":
         raise ValueError("UTFPR truth asset role must be official_radar_annotation")
+    if video_asset.local_path != _UTFPR_SET01_VIDEO_PATH:
+        raise ValueError("UTFPR Set01 video path differs from the canonical manifest")
+    if truth_asset.local_path != _UTFPR_SET01_TRUTH_PATH:
+        raise ValueError("UTFPR Set01 truth path differs from the canonical manifest")
 
     return UTFPRPilotConfig(
         set_id=set_id,
         split=split,
         camera_id=str(selected["camera_id"]),
         fps_override=fps_override,
+        device=device,
         chunk_size=chunk_size,
         model_name=str(detector["model_name"]),
         confidence_threshold=float(detector["confidence_threshold"]),
         allowed_class_ids=allowed_class_ids,
-        min_anchor_iou=float(association["min_anchor_iou"]),
-        ambiguity_iou_margin=float(association["ambiguity_iou_margin"]),
+        min_anchor_coverage=float(association["min_anchor_coverage"]),
+        ambiguity_coverage_margin=float(association["ambiguity_coverage_margin"]),
         pilot_only=True,
         asset_manifest_path=asset_manifest_path,
         video_asset=video_asset,
@@ -195,6 +225,10 @@ def build_utfpr_pilot_processor(
     fps_override: float,
     confidence_threshold: float,
 ) -> SupervisionVideoProcessor:
+    if device != _UTFPR_DEVICE:
+        raise ValueError("UTFPR detector device must be mps")
+    if fps_override != _UTFPR_FPS:
+        raise ValueError("UTFPR fps_override must be 30.15")
     frame_width, frame_height = inspect_video_frame_dimensions(video_path)
     calibration, calibration_context = build_utfpr_pixel_proxy(
         frame_width,

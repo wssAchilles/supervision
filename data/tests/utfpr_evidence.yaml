@@ -14,6 +14,7 @@ observation:
   pilot_only: true
   detector:
     model_name: yolo11n.pt
+    device: mps
     confidence_threshold: 0.25
     allowed_class_ids: [2, 3, 5, 7]
   tracker:
@@ -21,8 +22,8 @@ observation:
     frame_rate: 30.15
 
 association:
-  min_anchor_iou: 0.10
-  ambiguity_iou_margin: 0.05
+  min_anchor_coverage: 0.90
+  ambiguity_coverage_margin: 0.05
 
 sets:
   Set01:

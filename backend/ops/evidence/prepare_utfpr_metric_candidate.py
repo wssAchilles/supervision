@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import re
 import shutil
 import tempfile
 from collections.abc import Iterable, Sequence
@@ -29,6 +30,8 @@ from ops.evidence.prepare_utfpr import (
 from ops.evidence.publish import rename_directory_noreplace
 
 _GEOMETRY_DATASET_ID = "utfpr_official_set03_geometry"
+_OFFICIAL_TAIL_MEASUREMENT_ID = "Set03:Set03_video01.h264:000460"
+_ASSET_MANIFEST_NAME = "thesis_datasets.yaml"
 _GEOMETRY_ASSETS = {
     "Set03_lanes.xml": (
         "utfpr/Set03/lanes.xml",
@@ -81,20 +84,54 @@ def prepare_set03_metric_candidate_cache(
         raise ValueError("max_frames must be positive")
     if output_dir.exists() or output_dir.is_symlink():
         raise ValueError(f"output already exists: {output_dir}")
+    with tempfile.TemporaryDirectory(prefix="set03-metric-candidate-") as temporary:
+        return _prepare_set03_metric_candidate_cache(
+            config_path,
+            parameters_path=parameters_path,
+            data_root=data_root,
+            model_path=model_path,
+            lanes_path=lanes_path,
+            matrix_path=matrix_path,
+            output_dir=output_dir,
+            snapshot_root=Path(temporary),
+            max_frames=max_frames,
+        )
+
+
+def _prepare_set03_metric_candidate_cache(
+    config_path: Path,
+    *,
+    parameters_path: Path,
+    data_root: Path,
+    model_path: Path,
+    lanes_path: Path,
+    matrix_path: Path,
+    output_dir: Path,
+    snapshot_root: Path,
+    max_frames: int | None,
+) -> str:
+    manifest_path = config_path.parent / _ASSET_MANIFEST_NAME
     config_hash = _regular_file_hash(config_path, "UTFPR config")
-    runtime = load_utfpr_pilot_config(config_path, set_id="Set01")
-    if runtime.source_hash != config_hash:
-        raise ValueError("UTFPR config changed while loading")
-    asset_manifest_hash = _regular_file_hash(
-        runtime.asset_manifest_path,
+    asset_manifest_hash = _regular_file_hash(manifest_path, "thesis dataset manifest")
+    snapshot_config_dir = snapshot_root / "config"
+    snapshot_config_path = _snapshot_file(
+        config_path,
+        snapshot_config_dir / config_path.name,
+        config_hash,
+        "UTFPR config",
+    )
+    snapshot_manifest_path = _snapshot_file(
+        manifest_path,
+        snapshot_config_dir / manifest_path.name,
+        asset_manifest_hash,
         "thesis dataset manifest",
     )
-    set03 = _set03_config(load_utfpr_dataset_sets(config_path))
-    if (
-        _regular_file_hash(runtime.asset_manifest_path, "thesis dataset manifest")
-        != asset_manifest_hash
-    ):
-        raise ValueError("thesis dataset manifest changed while loading")
+    runtime = load_utfpr_pilot_config(snapshot_config_path, set_id="Set01")
+    if runtime.source_hash != config_hash:
+        raise ValueError("UTFPR config snapshot changed while loading")
+    if runtime.asset_manifest_path != snapshot_manifest_path:
+        raise ValueError("UTFPR config did not resolve the snapshotted thesis dataset manifest")
+    set03 = _set03_config(load_utfpr_dataset_sets(snapshot_config_path))
     if model_path.name != runtime.model_name:
         raise ValueError(f"model file name must be {runtime.model_name}")
     video_path = data_root / set03.video_asset.local_path
@@ -103,32 +140,80 @@ def prepare_set03_metric_candidate_cache(
     truth_hash = _verify_asset(truth_path, set03.truth_asset, "Set03 truth")
     model_hash = _regular_file_hash(model_path, "model")
     lanes_hash, matrix_hash = _load_set03_geometry_assets(
-        runtime.asset_manifest_path,
+        snapshot_manifest_path,
         data_root=data_root,
         lanes_path=lanes_path,
         matrix_path=matrix_path,
     )
     parameters_hash = _regular_file_hash(parameters_path, "candidate parameters")
-    parameters = load_utfpr_metric_candidate_parameters(parameters_path)
-    if parameters.source_sha256 != parameters_hash:
-        raise ValueError("candidate parameters changed while loading")
-    geometry = load_utfpr_geometry(lanes_path, matrix_path)
-    truth_events = UTFPRSpeedAdapter().load_ground_truth(
+    snapshot_data_root = snapshot_root / "data"
+    snapshot_video_path = _snapshot_file(
+        video_path,
+        snapshot_data_root / set03.video_asset.local_path,
+        video_hash,
+        "Set03 video",
+    )
+    snapshot_truth_path = _snapshot_file(
         truth_path,
+        snapshot_data_root / set03.truth_asset.local_path,
+        truth_hash,
+        "Set03 truth",
+    )
+    snapshot_lanes_path = _snapshot_file(
+        lanes_path,
+        snapshot_data_root / _GEOMETRY_ASSETS["Set03_lanes.xml"][0],
+        lanes_hash,
+        "Set03_lanes.xml",
+    )
+    snapshot_matrix_path = _snapshot_file(
+        matrix_path,
+        snapshot_data_root / _GEOMETRY_ASSETS["Set03_matrix.txt"][0],
+        matrix_hash,
+        "Set03_matrix.txt",
+    )
+    snapshot_model_path = _snapshot_file(
+        model_path,
+        snapshot_root / "model" / model_path.name,
+        model_hash,
+        "model",
+    )
+    snapshot_parameters_path = _snapshot_file(
+        parameters_path,
+        snapshot_root / "parameters" / parameters_path.name,
+        parameters_hash,
+        "candidate parameters",
+    )
+    if _verify_asset(snapshot_video_path, set03.video_asset, "Set03 video snapshot") != video_hash:
+        raise ValueError("Set03 video snapshot differs from the verified source")
+    if _verify_asset(snapshot_truth_path, set03.truth_asset, "Set03 truth snapshot") != truth_hash:
+        raise ValueError("Set03 truth snapshot differs from the verified source")
+    if _load_set03_geometry_assets(
+        snapshot_manifest_path,
+        data_root=snapshot_data_root,
+        lanes_path=snapshot_lanes_path,
+        matrix_path=snapshot_matrix_path,
+    ) != (lanes_hash, matrix_hash):
+        raise ValueError("UTFPR Set03 geometry snapshot differs from the verified source")
+    parameters = load_utfpr_metric_candidate_parameters(snapshot_parameters_path)
+    if parameters.source_sha256 != parameters_hash:
+        raise ValueError("candidate parameters snapshot changed while loading")
+    geometry = load_utfpr_geometry(snapshot_lanes_path, snapshot_matrix_path)
+    truth_events = UTFPRSpeedAdapter().load_ground_truth(
+        snapshot_truth_path,
         set_id=set03.set_id,
-        clip=video_path.name,
+        clip=snapshot_video_path.name,
     )
     if not truth_events:
         raise ValueError("UTFPR Set03 has no eligible truth windows")
     processor = build_utfpr_pilot_processor(
-        video_path,
-        model_path=model_path,
+        snapshot_video_path,
+        model_path=snapshot_model_path,
         device=runtime.device,
         fps_override=runtime.fps_override,
         confidence_threshold=runtime.confidence_threshold,
     )
     frame_source = OpenCVVideoFrameSource(
-        str(video_path),
+        str(snapshot_video_path),
         max_frames=max_frames,
         fps_override=runtime.fps_override,
     )
@@ -174,28 +259,23 @@ def prepare_set03_metric_candidate_cache(
         raise ValueError("UTFPR Set03 video changed during preparation")
     if _verify_asset(truth_path, set03.truth_asset, "Set03 truth") != truth_hash:
         raise ValueError("UTFPR Set03 truth changed during preparation")
-    if (
-        _load_set03_geometry_assets(
-            runtime.asset_manifest_path,
-            data_root=data_root,
-            lanes_path=lanes_path,
-            matrix_path=matrix_path,
-        )
-        != (lanes_hash, matrix_hash)
-    ):
+    if _load_set03_geometry_assets(
+        snapshot_manifest_path,
+        data_root=data_root,
+        lanes_path=lanes_path,
+        matrix_path=matrix_path,
+    ) != (lanes_hash, matrix_hash):
         raise ValueError("UTFPR Set03 geometry changed during preparation")
     for path, expected, label in (
         (model_path, model_hash, "model"),
         (config_path, config_hash, "UTFPR config"),
         (parameters_path, parameters_hash, "candidate parameters"),
-        (runtime.asset_manifest_path, asset_manifest_hash, "thesis dataset manifest"),
+        (manifest_path, asset_manifest_hash, "thesis dataset manifest"),
     ):
         if _regular_file_hash(path, label) != expected:
             raise ValueError(f"{label} changed during preparation")
 
-    observation_frame_indices = [
-        cast(int, row["frame_index"]) for row in source_observations
-    ]
+    observation_frame_indices = [cast(int, row["frame_index"]) for row in source_observations]
     metadata = {
         "dataset_id": "utfpr",
         "clip": video_path.name,
@@ -285,6 +365,8 @@ def _load_set03_geometry_assets(
             raise ValueError(f"{asset_id} role must be {expected_role}")
         if asset.split != "validation":
             raise ValueError(f"{asset_id} split must be validation")
+        if not isinstance(asset.sha256, str) or re.fullmatch(r"[0-9a-f]{64}", asset.sha256) is None:
+            raise ValueError(f"{asset_id} requires a lowercase 64-character SHA256")
         expected_path = data_root / expected_local_path
         if path.resolve(strict=False) != expected_path.resolve(strict=False):
             raise ValueError(f"{asset_id} path differs from the frozen manifest")
@@ -333,6 +415,12 @@ def _coverage_metadata(
     ):
         raise ValueError(f"video did not reach expected EOF frame {expected_decoded_frames}")
     uncovered_measurements.sort()
+    if max_frames is None and (
+        max_truth_anchor_frame != 24294
+        or max(frame_ends) != 24334
+        or uncovered_measurements != [_OFFICIAL_TAIL_MEASUREMENT_ID]
+    ):
+        raise ValueError("UTFPR Set03 official tail semantics differ from the validation bundle")
     return {
         "full_video_coverage": max_frames is None,
         "expected_decoded_frame_count": expected_decoded_frames,
@@ -369,6 +457,14 @@ def _regular_file_hash(path: Path, label: str) -> str:
     if path.is_symlink() or not path.is_file():
         raise ValueError(f"{label} must be a regular file: {path}")
     return sha256_file(path)
+
+
+def _snapshot_file(source: Path, destination: Path, expected_hash: str, label: str) -> Path:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(source, destination)
+    if _regular_file_hash(destination, f"{label} snapshot") != expected_hash:
+        raise ValueError(f"{label} changed while creating the verified snapshot")
+    return destination
 
 
 def _publish_cache(

@@ -167,6 +167,23 @@ def test_project_points_uses_sensor_to_camera_direction_and_rejects_invalid_pixe
     assert result.claim_scope == "projection_coverage_sanity_only"
 
 
+def test_project_points_matches_official_matrix_projection_with_nonzero_distortion() -> None:
+    module = _infra()
+
+    result = module.project_points(
+        np.array([[4.0, 0.0, 10.0]]),
+        sensor_to_camera=np.eye(3, 4),
+        camera_matrix=np.array(
+            [[100.0, 0.0, 50.0], [0.0, 100.0, 40.0], [0.0, 0.0, 1.0]],
+        ),
+        distortion=np.array([1.0, 0.0, 0.0, 0.0, 0.0]),
+        image_size=(120, 80),
+    )
+
+    assert len(result.pixels) == 1
+    assert result.pixels[0] == pytest.approx((90.0, 40.0))
+
+
 def test_object_projection_audit_reports_in_image_coverage_only() -> None:
     module = _infra()
     calibration = module.InfraCalibration(
@@ -213,6 +230,14 @@ def test_synchronization_accepts_exact_50ms_boundary() -> None:
     selected = module.select_synchronized_frame(10.0, [frame])
 
     assert selected == frame
+
+
+def test_synchronization_rejects_any_value_above_50ms() -> None:
+    module = _infra()
+    frame = module.TimedSensorFrame("radar_01", 9.9499999999995, Path("radar.pcd"))
+
+    with pytest.raises(ValueError, match="exceeds 0.050s"):
+        module.select_synchronized_frame(10.0, [frame])
 
 
 def test_synchronization_rejects_attempt_to_relax_50ms_hard_limit() -> None:

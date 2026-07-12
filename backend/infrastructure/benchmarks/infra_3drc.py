@@ -6,10 +6,10 @@ import math
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-import cv2
 import numpy as np
 from numpy.typing import NDArray
 
@@ -226,15 +226,15 @@ def select_synchronized_frame(
     if len({frame.sensor for frame in candidates}) != 1:
         raise ValueError("synchronization candidates must belong to one sensor")
 
-    deltas = [(abs(frame.timestamp_s - camera_timestamp_s), frame) for frame in candidates]
-    nearest_delta = min(delta for delta, _ in deltas)
-    if nearest_delta > max_delta_s + 1e-12:
-        raise ValueError(f"synchronization delta exceeds {max_delta_s:.3f}s")
-    nearest = [
-        frame
-        for delta, frame in deltas
-        if math.isclose(delta, nearest_delta, rel_tol=0.0, abs_tol=1e-12)
+    camera_timestamp = Decimal(str(camera_timestamp_s))
+    deltas = [
+        (abs(Decimal(str(frame.timestamp_s)) - camera_timestamp), frame)
+        for frame in candidates
     ]
+    nearest_delta = min(delta for delta, _ in deltas)
+    if nearest_delta > Decimal(str(max_delta_s)):
+        raise ValueError(f"synchronization delta exceeds {max_delta_s:.3f}s")
+    nearest = [frame for delta, frame in deltas if delta == nearest_delta]
     if len(nearest) != 1:
         raise ValueError("synchronization is ambiguous between equidistant frames")
     return nearest[0]
@@ -251,7 +251,8 @@ def project_points(
     points = _array(points_xyz, (-1, 3), "points_xyz")
     transform = _array(sensor_to_camera, (3, 4), "sensor_to_camera")
     intrinsics = _array(camera_matrix, (3, 3), "camera_matrix")
-    distortion_values = _array(distortion, (5,), "distortion", length_error="length 5")
+    # The official INFRA-3DRC projection is K @ T; D is schema-validated only.
+    _array(distortion, (5,), "distortion", length_error="length 5")
     width, height = _image_size(image_size)
     if len(points) == 0:
         return ProjectionSanity((), (), (), 0.0)
@@ -267,15 +268,13 @@ def project_points(
     accepted_indices: list[int] = []
     accepted_pixels: list[tuple[float, float]] = []
     if positive_indices:
-        rotation_vector, _ = cv2.Rodrigues(transform[:, :3])
-        projected, _ = cv2.projectPoints(
-            points[positive_indices],
-            rotation_vector,
-            transform[:, 3],
-            intrinsics,
-            distortion_values,
+        homogeneous_points = np.column_stack(
+            (points[positive_indices], np.ones(len(positive_indices)))
         )
-        for index, raw_pixel in zip(positive_indices, projected.reshape(-1, 2), strict=True):
+        projected = homogeneous_points @ (intrinsics @ transform).T
+        with np.errstate(divide="ignore", invalid="ignore"):
+            pixels = projected[:, :2] / projected[:, 2, None]
+        for index, raw_pixel in zip(positive_indices, pixels, strict=True):
             u, v = float(raw_pixel[0]), float(raw_pixel[1])
             if not math.isfinite(u) or not math.isfinite(v):
                 rejections.append(ProjectionRejection(index, "non_finite_projection"))

@@ -304,9 +304,24 @@ def _parse_labels(
 
 def _validate_box3d(value: Any) -> None:
     box3d = _mapping(value, "box3d")
-    for field in ("dimension", "location", "orientation"):
-        if not _mapping(box3d.get(field), f"box3d.{field}"):
+    official_fields = {
+        "dimension": {"length", "width", "height"},
+        "location": {"x", "y", "z"},
+        "orientation": {"rotationYaw"},
+    }
+    for field, expected in official_fields.items():
+        values = _mapping(box3d.get(field), f"box3d.{field}")
+        if not values:
             raise ValueError(f"box3d.{field} must be a non-empty object")
+        if set(values) != expected:
+            raise ValueError(f"box3d.{field} must contain exactly the official fields")
+        if any(
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(float(value))
+            for value in values.values()
+        ):
+            raise ValueError(f"box3d.{field} values must be finite numeric values")
 
 
 def _mapping(value: Any, field: str) -> Mapping[str, Any]:

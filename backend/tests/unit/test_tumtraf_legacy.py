@@ -172,6 +172,36 @@ def test_camera_3d_rejects_empty_required_mappings(field: str) -> None:
 
 
 @pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("dimension", {"garbage": 1.0}),
+        ("location", {"x": 1.0, "y": 2.0, "z": 3.0, "extra": 4.0}),
+        ("orientation", {"yaw": 0.1}),
+    ],
+)
+def test_camera_3d_requires_exact_official_fields(
+    field: str,
+    value: dict[str, float],
+) -> None:
+    module = _legacy()
+    payload = _payload(include_box3d=True)
+    payload["labels"][0]["box3d"][field] = value
+
+    with pytest.raises(ValueError, match=rf"box3d\.{field}.*official fields"):
+        module.classify_legacy_schema(payload)
+
+
+@pytest.mark.parametrize("invalid", [None, True, float("nan"), float("inf")])
+def test_camera_3d_requires_finite_numeric_values(invalid: Any) -> None:
+    module = _legacy()
+    payload = _payload(include_box3d=True)
+    payload["labels"][0]["box3d"]["orientation"]["rotationYaw"] = invalid
+
+    with pytest.raises(ValueError, match=r"box3d\.orientation.*finite numeric"):
+        module.classify_legacy_schema(payload)
+
+
+@pytest.mark.parametrize(
     ("release", "mode", "error"),
     [("R0", "pixel", "R0 requires normalized"), ("R1", "normalized", "R1 requires pixel")],
 )

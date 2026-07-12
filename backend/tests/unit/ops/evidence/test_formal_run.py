@@ -544,6 +544,18 @@ def test_verify_cli_anchors_association_manifest(
         verify_run_command.main(_formal_verify_argv(paths, run_dir))
 
 
+def test_association_artifact_hash_rejects_dangling_manifest_symlink(
+    tmp_path: Path,
+) -> None:
+    association_path = tmp_path / "associations.csv"
+    association_path.write_text("measurement_id,status\nm1,matched\n", encoding="utf-8")
+    manifest_path = ground_truth_association_manifest_path(association_path)
+    manifest_path.symlink_to(tmp_path / "missing-manifest.json")
+
+    with pytest.raises(ValueError, match="manifest must not be a symlink"):
+        association_artifact_hash(association_path)
+
+
 @pytest.mark.parametrize(
     ("manifest_changes", "message"),
     [

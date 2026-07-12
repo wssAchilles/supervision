@@ -396,6 +396,8 @@ def load_ground_truth_association_manifest(path: Path) -> dict[str, Any]:
 
 def association_artifact_hash(path: Path) -> str:
     manifest_path = ground_truth_association_manifest_path(path)
+    if manifest_path.is_symlink():
+        raise ValueError("ground truth association manifest must not be a symlink")
     if not manifest_path.exists():
         return sha256_file(path)
     manifest = load_ground_truth_association_manifest(path)

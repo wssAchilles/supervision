@@ -220,6 +220,117 @@ def test_verify_cli_rejects_finalized_interval_without_configuration(
         )
 
 
+def test_verify_cli_rejects_finalized_interval_truth_without_window_anchor(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    argv, _, association_path, protocol_path, statistics_path = _formal_interval_inputs(
+        tmp_path,
+        monkeypatch,
+    )
+    run_dir = run_speed_benchmark._run(argv)
+    truth_path = run_dir / "truth_events.csv"
+    with truth_path.open(newline="", encoding="utf-8") as handle:
+        rows = list(csv.DictReader(handle))
+    for field_name in ("frame_start", "frame_end", "anchor_bbox_xyxy"):
+        rows[0][field_name] = ""
+    with truth_path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+    _reanchor_run_output(run_dir, truth_path)
+
+    with pytest.raises(SystemExit, match="formal interval truth requires a valid window anchor"):
+        verify_run_command.main(
+            _formal_verify_argv(
+                run_dir,
+                protocol_path,
+                association_path,
+                statistics_path,
+            )
+        )
+
+
+@pytest.mark.parametrize(
+    ("field_name", "value", "message"),
+    [
+        (
+            "predicted_crossing_time_s",
+            "1.0",
+            "formal interval matches cannot contain crossing times",
+        ),
+        (
+            "predicted_frame_index",
+            "99",
+            "formal interval matches cannot contain predicted frames",
+        ),
+        (
+            "status",
+            "unmatched_prediction",
+            "formal interval matches cannot contain unmatched predictions",
+        ),
+    ],
+)
+def test_verify_cli_rejects_finalized_interval_match_point_fields(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    field_name: str,
+    value: str,
+    message: str,
+) -> None:
+    argv, _, association_path, protocol_path, statistics_path = _formal_interval_inputs(
+        tmp_path,
+        monkeypatch,
+    )
+    run_dir = run_speed_benchmark._run(argv)
+    match_path = run_dir / "match_results.csv"
+    with match_path.open(newline="", encoding="utf-8") as handle:
+        rows = list(csv.DictReader(handle))
+    rows[0][field_name] = value
+    with match_path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+    _reanchor_run_output(run_dir, match_path)
+
+    with pytest.raises(SystemExit, match=message):
+        verify_run_command.main(
+            _formal_verify_argv(
+                run_dir,
+                protocol_path,
+                association_path,
+                statistics_path,
+            )
+        )
+
+
+def test_verify_cli_rejects_finalized_interval_matching_sensitivity_artifact(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    argv, _, association_path, protocol_path, statistics_path = _formal_interval_inputs(
+        tmp_path,
+        monkeypatch,
+    )
+    run_dir = run_speed_benchmark._run(argv)
+    sensitivity_path = run_dir / "matching_sensitivity.json"
+    sensitivity_path.write_text("{}\n", encoding="utf-8")
+    _reanchor_run_output(run_dir, sensitivity_path)
+
+    with pytest.raises(
+        SystemExit,
+        match="formal interval run cannot contain matching_sensitivity.json",
+    ):
+        verify_run_command.main(
+            _formal_verify_argv(
+                run_dir,
+                protocol_path,
+                association_path,
+                statistics_path,
+            )
+        )
+
+
 @pytest.mark.parametrize(
     ("tamper", "message"),
     [
@@ -451,6 +562,14 @@ def _reanchor_formal_association(
     )
     manifest["association_hash"] = association_hash
     manifest["formal_protocol_hash"] = sha256_file(protocol_path)
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+
+def _reanchor_run_output(run_dir: Path, output_path: Path) -> None:
+    manifest_path = run_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    relative_path = output_path.relative_to(run_dir).as_posix()
+    manifest["output_file_hashes"][relative_path] = sha256_file(output_path)
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
 
 

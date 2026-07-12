@@ -354,6 +354,27 @@ def test_association_artifact_validation_preserves_existing_pair(
     assert manifest_path.read_bytes() == expected_manifest
 
 
+def test_legacy_association_write_rejects_path_with_sidecar(tmp_path: Path) -> None:
+    path = tmp_path / "associations.csv"
+    manifest_path = path.with_name(f"{path.name}.manifest.json")
+    write_ground_truth_associations_csv(
+        path,
+        [_associated()],
+        observation_cache_hash="a" * 64,
+    )
+    expected_csv = path.read_bytes()
+    expected_manifest = manifest_path.read_bytes()
+
+    with pytest.raises(ValueError, match="legacy association CSV path already has a manifest"):
+        write_ground_truth_associations_csv(
+            path,
+            [replace(_associated(), tracker_id=8)],
+        )
+
+    assert path.read_bytes() == expected_csv
+    assert manifest_path.read_bytes() == expected_manifest
+
+
 @pytest.mark.parametrize("existing", [False, True])
 def test_association_artifact_publish_failure_leaves_no_partial_or_stale_pair(
     tmp_path: Path,

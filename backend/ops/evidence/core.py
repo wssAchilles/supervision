@@ -314,7 +314,10 @@ def write_ground_truth_associations_csv(
 ) -> None:
     rows = list(associations)
     _reject_duplicate_associations(rows)
+    manifest_path = ground_truth_association_manifest_path(path)
     if observation_cache_hash is None:
+        if manifest_path.exists() or manifest_path.is_symlink():
+            raise ValueError("legacy association CSV path already has a manifest")
         _write_csv(path, [asdict(item) for item in sorted(rows, key=_association_sort_key)])
         return
     identities = {(item.dataset_id, item.clip, item.camera_id) for item in rows}
@@ -322,7 +325,6 @@ def write_ground_truth_associations_csv(
         raise ValueError("association manifest requires exactly one dataset, clip and camera")
     dataset_id, clip, camera_id = next(iter(identities))
     cache_hash = _sha256_value(observation_cache_hash, "observation_cache_hash")
-    manifest_path = ground_truth_association_manifest_path(path)
     temporary_paths: list[Path] = []
     try:
         csv_temporary = _temporary_sibling(path)

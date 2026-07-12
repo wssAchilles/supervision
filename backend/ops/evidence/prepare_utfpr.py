@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from collections.abc import Iterable
+import argparse
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
@@ -12,8 +13,13 @@ from domain.calibration.service import CalibrationService
 from domain.detection.service import DetectionService
 from domain.zones.models import ZoneConfig
 from infrastructure.cv.supervision_adapter import SupervisionRuntimeAdapter
-from infrastructure.cv.video_processor import SupervisionVideoProcessor, VideoFrame
+from infrastructure.cv.video_processor import (
+    OpenCVVideoFrameSource,
+    SupervisionVideoProcessor,
+    VideoFrame,
+)
 
+from ops.evidence.core import sha256_file, write_observation_cache
 from ops.evidence.fetch_drive_asset import DriveAsset, load_manifest
 
 _UTFPR_VEHICLE_CLASS_IDS = {2, 3, 5, 7}
@@ -122,6 +128,9 @@ def load_utfpr_pilot_config(config_path: Path, *, set_id: str) -> UTFPRPilotConf
         raise ValueError("UTFPR tracker frame_rate must equal fps_override")
 
     association = _mapping(payload.get("association"), "UTFPR association config")
+    min_anchor_coverage = float(association["min_anchor_coverage"])
+    if min_anchor_coverage != 0.90:
+        raise ValueError("UTFPR min_anchor_coverage must be 0.90")
     if payload.get("asset_manifest") != _UTFPR_ASSET_MANIFEST:
         raise ValueError("UTFPR config requires adjacent thesis_datasets.yaml")
     if set_id != "Set01":
@@ -162,7 +171,7 @@ def load_utfpr_pilot_config(config_path: Path, *, set_id: str) -> UTFPRPilotConf
         model_name=str(detector["model_name"]),
         confidence_threshold=float(detector["confidence_threshold"]),
         allowed_class_ids=allowed_class_ids,
-        min_anchor_coverage=float(association["min_anchor_coverage"]),
+        min_anchor_coverage=min_anchor_coverage,
         ambiguity_coverage_margin=float(association["ambiguity_coverage_margin"]),
         pilot_only=True,
         asset_manifest_path=asset_manifest_path,
@@ -277,7 +286,109 @@ def collect_evidence_observations(
     return observations
 
 
+def prepare_observation_cache(
+    config_path: Path,
+    *,
+    data_root: Path,
+    model_path: Path,
+    output_dir: Path,
+    set_id: str = "Set01",
+    max_frames: int | None = None,
+) -> str:
+    if max_frames is not None and max_frames <= 0:
+        raise ValueError("max_frames must be positive")
+    config = load_utfpr_pilot_config(config_path, set_id=set_id)
+    video_path = data_root / config.video_asset.local_path
+    truth_path = data_root / config.truth_asset.local_path
+    model_hash = sha256_file(model_path)
+    video_hash = sha256_file(video_path)
+    truth_hash = sha256_file(truth_path)
+    processor = build_utfpr_pilot_processor(
+        video_path,
+        model_path=model_path,
+        device=config.device,
+        fps_override=config.fps_override,
+        confidence_threshold=config.confidence_threshold,
+    )
+    frame_source = OpenCVVideoFrameSource(
+        str(video_path),
+        max_frames=max_frames,
+        fps_override=config.fps_override,
+    )
+    first_frame_index: int | None = None
+    last_frame_index: int | None = None
+
+    def frames_with_range() -> Iterable[VideoFrame]:
+        nonlocal first_frame_index, last_frame_index
+        for frame in frame_source.frames():
+            if first_frame_index is None:
+                first_frame_index = frame.frame_index
+            last_frame_index = frame.frame_index
+            yield frame
+
+    observations = collect_evidence_observations(
+        processor,
+        frames_with_range(),
+        chunk_size=config.chunk_size,
+    )
+    if first_frame_index is None or last_frame_index is None:
+        raise ValueError(f"UTFPR video did not yield frames: {video_path}")
+    return write_observation_cache(
+        output_dir,
+        observations,
+        {
+            "dataset_id": "utfpr",
+            "set_id": config.set_id,
+            "split": config.split,
+            "camera_id": config.camera_id,
+            "model_hash": model_hash,
+            "video_hash": video_hash,
+            "truth_hash": truth_hash,
+            "calibration_config_hash": sha256_file(config_path),
+            "detector_config": {
+                "model_name": config.model_name,
+                "device": config.device,
+                "confidence_threshold": config.confidence_threshold,
+                "allowed_class_ids": list(config.allowed_class_ids),
+            },
+            "tracker_config": {"type": "ByteTrack", "frame_rate": config.fps_override},
+            "frame_range": [first_frame_index, last_frame_index],
+            "command": "python -m ops.evidence.prepare_utfpr",
+            "pilot_only": True,
+            "calibration_source": "utfpr_pixel_proxy",
+            "calibration_mode": "utfpr_pixel_proxy",
+            "metric_speed_admitted": False,
+            "metric_units": "pixel_proxy_not_meters",
+        },
+    )
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Prepare the UTFPR Set01 pilot cache")
+    parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument("--data-root", type=Path, required=True)
+    parser.add_argument("--model", type=Path, required=True)
+    parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--set-id", choices=("Set01",), default="Set01")
+    parser.add_argument("--max-frames", type=int)
+    args = parser.parse_args(argv)
+    cache_hash = prepare_observation_cache(
+        args.config,
+        data_root=args.data_root,
+        model_path=args.model,
+        output_dir=args.output_dir,
+        set_id=args.set_id,
+        max_frames=args.max_frames,
+    )
+    print(cache_hash)
+    return 0
+
+
 def _mapping(value: Any, label: str) -> dict[str, Any]:
     if not isinstance(value, dict) or not all(isinstance(key, str) for key in value):
         raise ValueError(f"{label} must be an object with string keys")
     return value
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

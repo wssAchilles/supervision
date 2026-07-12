@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -10,6 +11,7 @@ from domain.zones.models import ZoneConfig
 from infrastructure.cv.supervision_adapter import SupervisionRuntimeAdapter
 from infrastructure.cv.video_processor import SupervisionVideoProcessor, VideoFrame
 from ops.evidence import prepare_utfpr
+from ops.evidence.core import load_observation_cache
 
 
 class FakeEvidenceProcessor:
@@ -28,7 +30,18 @@ class FakeEvidenceProcessor:
         self.batch_sizes.append(len(batch))
         self.reset_flags.append(reset_evidence_geometry_state)
         self._observations = [
-            {"frame_index": frame.frame_index, "timestamp_s": frame.timestamp_sec}
+            {
+                "frame_index": frame.frame_index,
+                "timestamp_s": frame.timestamp_sec,
+                "tracker_id": 1,
+                "class_id": 2,
+                "class_name": "car",
+                "bbox": [10.0, 10.0, 30.0, 40.0],
+                "detection_confidence": 0.9,
+                "ground_contact_point": [20.0, 40.0],
+                "world_point": [20.0, 40.0],
+                "calibration_quality": 0.0,
+            }
             for frame in batch
         ]
         return {}
@@ -414,3 +427,110 @@ def test_load_utfpr_pilot_config_rejects_set01_binding_drift(
 
     with pytest.raises(ValueError, match=message):
         prepare_utfpr.load_utfpr_pilot_config(config_path, set_id="Set01")
+
+
+def test_load_utfpr_pilot_config_rejects_anchor_coverage_drift(tmp_path: Path) -> None:
+    source_dir = Path("data/tests")
+    config_text = (source_dir / "utfpr_evidence.yaml").read_text(encoding="utf-8")
+    config_path = tmp_path / "utfpr_evidence.yaml"
+    config_path.write_text(
+        config_text.replace("  min_anchor_coverage: 0.90", "  min_anchor_coverage: 0.80", 1),
+        encoding="utf-8",
+    )
+    (tmp_path / "thesis_datasets.yaml").write_bytes(
+        (source_dir / "thesis_datasets.yaml").read_bytes()
+    )
+
+    with pytest.raises(ValueError, match="min_anchor_coverage must be 0.90"):
+        prepare_utfpr.load_utfpr_pilot_config(config_path, set_id="Set01")
+
+
+def test_cli_prepares_single_frame_set01_pilot_cache(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    data_root = tmp_path / "data"
+    video_path = data_root / "utfpr/Set01/Set01_video01.h264"
+    truth_path = data_root / "utfpr/Set01/Set01_video01.xml"
+    model_path = tmp_path / "yolo11n.pt"
+    video_path.parent.mkdir(parents=True)
+    video_path.write_bytes(b"set01-video")
+    truth_path.write_bytes(b"set01-truth")
+    model_path.write_bytes(b"model")
+    processor = FakeEvidenceProcessor()
+
+    class FakeFrameSource:
+        def __init__(
+            self,
+            _video_path: str,
+            max_frames: int | None = None,
+            frame_stride: int = 1,
+            fps_override: float | None = None,
+        ) -> None:
+            self.max_frames = max_frames
+
+        def frames(self) -> Iterable[VideoFrame]:
+            frames = _observation_frames()
+            return iter(frames if self.max_frames is None else frames[: self.max_frames])
+
+    monkeypatch.setattr(
+        prepare_utfpr,
+        "build_utfpr_pilot_processor",
+        lambda *args, **kwargs: processor,
+    )
+    monkeypatch.setattr(
+        prepare_utfpr,
+        "OpenCVVideoFrameSource",
+        FakeFrameSource,
+        raising=False,
+    )
+    output_dir = tmp_path / "cache"
+
+    exit_code = prepare_utfpr.main(
+        [
+            "--config",
+            "data/tests/utfpr_evidence.yaml",
+            "--data-root",
+            str(data_root),
+            "--model",
+            str(model_path),
+            "--output-dir",
+            str(output_dir),
+            "--max-frames",
+            "1",
+        ]
+    )
+
+    observations, cache_hash = load_observation_cache(output_dir)
+    manifest = json.loads((output_dir / "cache_manifest.json").read_text(encoding="utf-8"))
+    assert exit_code == 0
+    assert capsys.readouterr().out.strip() == cache_hash
+    assert len(observations) == 1
+    assert processor.batch_sizes == [1]
+    assert manifest["frame_range"] == [1, 1]
+    assert manifest["set_id"] == "Set01"
+    assert manifest["split"] == "dev"
+    assert manifest["detector_config"]["device"] == "mps"
+    assert manifest["tracker_config"] == {"type": "ByteTrack", "frame_rate": 30.15}
+    assert manifest["pilot_only"] is True
+    assert manifest["calibration_source"] == "utfpr_pixel_proxy"
+    assert manifest["calibration_mode"] == "utfpr_pixel_proxy"
+    assert manifest["metric_speed_admitted"] is False
+    assert manifest["metric_units"] == "pixel_proxy_not_meters"
+    assert manifest["truth_hash"]
+
+
+@pytest.mark.parametrize("max_frames", [0, -1])
+def test_prepare_observation_cache_rejects_nonpositive_max_frames(
+    tmp_path: Path,
+    max_frames: int,
+) -> None:
+    with pytest.raises(ValueError, match="max_frames must be positive"):
+        prepare_utfpr.prepare_observation_cache(
+            Path("data/tests/utfpr_evidence.yaml"),
+            data_root=tmp_path,
+            model_path=tmp_path / "yolo11n.pt",
+            output_dir=tmp_path / "cache",
+            max_frames=max_frames,
+        )

@@ -31,6 +31,7 @@ from ops.evidence.core import (
     write_truth_events_csv,
 )
 from ops.evidence.formal import FormalRunProtocol
+from ops.evidence.frozen_run_index import FrozenRunIndex, authorize_frozen_test_set
 
 _PROFILES = ("baseline_regression", "kalman", "adaptive_fusion", "full")
 _TEST_SETS = ("Set02", "Set04", "Set05")
@@ -44,7 +45,7 @@ class _DatasetFixture:
     model_path: Path
     output_root: Path
     protocol_path: Path
-    statistics_path: Path
+    frozen_index_path: Path
     bundle_dirs: dict[str, Path]
     cache_hashes: dict[str, str]
     association_hashes: dict[str, str]
@@ -88,14 +89,11 @@ def _argv(tmp_path: Path, *, split: str, formal: bool) -> list[str]:
         str(tmp_path / "output"),
     ]
     if formal:
-        values.extend(
-            [
-                "--formal-protocol",
-                str(tmp_path / "formal.yaml"),
-                "--statistical-protocol",
-                str(tmp_path / "statistics.yaml"),
-            ]
-        )
+        values.extend(["--formal-protocol", str(tmp_path / "formal.yaml")])
+        if split == "test":
+            values.extend(["--frozen-run-index", str(tmp_path / "frozen_run_index.yaml")])
+        else:
+            values.extend(["--statistical-protocol", str(tmp_path / "statistics.yaml")])
     return values
 
 
@@ -113,6 +111,26 @@ def _batch_configuration(configs: tuple[SimpleNamespace, ...]) -> dict[str, obje
             "per_frame_statistic": "median_speed_kmh",
             "window_statistic": "median_of_frame_medians",
             "tracklet_scope": "tracklet_parent_connected_component",
+        },
+    }
+
+
+def _frozen_contract() -> dict[str, object]:
+    return {
+        "schema_version": 1,
+        "dataset_id": "utfpr",
+        "validation_set": "Set03",
+        "validation_block_seconds": 60,
+        "authorized_test_sets": list(_TEST_SETS),
+        "profiles": {
+            profile: {
+                "calibration": {"p50_radius": 0.5, "p90_radius": 1.5},
+                "validation_block_ids": ["Set03:000000-000060"],
+                "input_sha256": f"{index}" * 64,
+                "sample_count": 20,
+                "cluster_bootstrap": {"iterations": 10_000, "seed": 0},
+            }
+            for index, profile in enumerate(_PROFILES, start=1)
         },
     }
 
@@ -234,8 +252,18 @@ def _dataset_fixture(tmp_path: Path) -> _DatasetFixture:
             encoding="utf-8",
         )
 
-    statistics_path = tmp_path / "statistics.yaml"
-    statistics_path.write_text("schema_version: 1\n", encoding="utf-8")
+    frozen_contract = _frozen_contract()
+    frozen_index_path = tmp_path / "frozen_run_index.yaml"
+    frozen_index_path.write_text(
+        yaml.safe_dump(
+            {
+                "frozen_contract": frozen_contract,
+                "contract_sha256": canonical_hash(frozen_contract),
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
     protocol_path = tmp_path / "formal.yaml"
     protocol_path.write_text(
         yaml.safe_dump(
@@ -245,7 +273,7 @@ def _dataset_fixture(tmp_path: Path) -> _DatasetFixture:
                 "dataset_split": "test",
                 "configuration_hash": canonical_hash(_batch_configuration(configs)),
                 "association_hash": canonical_hash(dict(sorted(association_hashes.items()))),
-                "statistical_protocol_hash": sha256_file(statistics_path),
+                "statistical_protocol_hash": canonical_hash(frozen_contract),
                 "parameters_frozen": True,
                 "test_access_authorized": True,
                 "acceptance_policy": EvidenceAcceptancePolicy(
@@ -264,7 +292,7 @@ def _dataset_fixture(tmp_path: Path) -> _DatasetFixture:
         model_path=model_path,
         output_root=tmp_path / "output",
         protocol_path=protocol_path,
-        statistics_path=statistics_path,
+        frozen_index_path=frozen_index_path,
         bundle_dirs=bundle_dirs,
         cache_hashes=dict(sorted(cache_hashes.items())),
         association_hashes=dict(sorted(association_hashes.items())),
@@ -285,8 +313,8 @@ def _fixture_argv(fixture: _DatasetFixture) -> list[str]:
         str(fixture.output_root),
         "--formal-protocol",
         str(fixture.protocol_path),
-        "--statistical-protocol",
-        str(fixture.statistics_path),
+        "--frozen-run-index",
+        str(fixture.frozen_index_path),
     ]
 
 
@@ -360,6 +388,203 @@ def test_formal_test_preflight_runs_before_bundle_or_attempt_access(
         run_dataset_benchmark.run_dataset_benchmark(_argv(tmp_path, split="test", formal=True))
 
     assert not (tmp_path / "output").exists()
+
+
+def test_formal_test_requires_frozen_run_index_before_bundle_access(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    fixture = _dataset_fixture(tmp_path)
+    _patch_fixture_config_and_clean_repo(monkeypatch, fixture)
+    argv = _fixture_argv(fixture)
+    option_index = argv.index("--frozen-run-index")
+    del argv[option_index : option_index + 2]
+    monkeypatch.setattr(
+        run_dataset_benchmark,
+        "_admit_bundles",
+        lambda *args, **kwargs: pytest.fail("bundle access preceded frozen index requirement"),
+    )
+
+    with pytest.raises(SystemExit):
+        run_dataset_benchmark.run_dataset_benchmark(argv)
+
+    assert "--split test requires --frozen-run-index" in capsys.readouterr().err
+    assert not fixture.output_root.exists()
+
+
+def test_formal_test_rejects_raw_statistical_protocol_second_anchor(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    fixture = _dataset_fixture(tmp_path)
+    _patch_fixture_config_and_clean_repo(monkeypatch, fixture)
+    statistics_path = tmp_path / "statistics.yaml"
+    statistics_path.write_text("schema_version: 1\n", encoding="utf-8")
+    argv = [
+        *_fixture_argv(fixture),
+        "--statistical-protocol",
+        str(statistics_path),
+    ]
+
+    with pytest.raises(SystemExit):
+        run_dataset_benchmark.run_dataset_benchmark(argv)
+
+    assert "--statistical-protocol is not valid for --split test" in capsys.readouterr().err
+    assert not fixture.output_root.exists()
+
+
+def test_formal_test_authorizes_each_selected_set_before_bundle_access(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fixture = _dataset_fixture(tmp_path)
+    _patch_fixture_config_and_clean_repo(monkeypatch, fixture)
+    loaded = FrozenRunIndex.from_yaml(fixture.frozen_index_path)
+    events: list[str] = []
+
+    class TrackingFrozenRunIndex:
+        @classmethod
+        def from_yaml(cls, path: Path) -> FrozenRunIndex:
+            assert path == fixture.frozen_index_path
+            events.append("load")
+            return loaded
+
+    def track_authorization(
+        path: Path,
+        set_id: str,
+        *,
+        expected_contract_sha256: str,
+        expected_source_hash: str,
+    ) -> FrozenRunIndex:
+        assert path == fixture.frozen_index_path
+        assert expected_contract_sha256 == loaded.contract_sha256
+        assert expected_source_hash == loaded.source_hash
+        events.append(f"authorize:{set_id}")
+        return loaded
+
+    def stop_at_bundle_access(*args: object, **kwargs: object) -> tuple[()]:
+        assert events == ["load", *(f"authorize:{set_id}" for set_id in _TEST_SETS)]
+        raise RuntimeError("bundle access followed frozen authorization")
+
+    monkeypatch.setattr(
+        run_dataset_benchmark,
+        "FrozenRunIndex",
+        TrackingFrozenRunIndex,
+        raising=False,
+    )
+    monkeypatch.setattr(
+        run_dataset_benchmark,
+        "authorize_frozen_test_set",
+        track_authorization,
+        raising=False,
+    )
+    monkeypatch.setattr(run_dataset_benchmark, "_admit_bundles", stop_at_bundle_access)
+
+    with pytest.raises(RuntimeError, match="bundle access followed frozen authorization"):
+        run_dataset_benchmark.run_dataset_benchmark(_fixture_argv(fixture))
+
+
+def test_formal_test_rejects_changed_frozen_index_before_bundle_access(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fixture = _dataset_fixture(tmp_path)
+    _patch_fixture_config_and_clean_repo(monkeypatch, fixture)
+    changed = False
+
+    def change_then_authorize(
+        path: Path,
+        set_id: str,
+        *,
+        expected_contract_sha256: str,
+        expected_source_hash: str,
+    ) -> FrozenRunIndex:
+        nonlocal changed
+        if not changed:
+            path.write_text(path.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+            changed = True
+        return authorize_frozen_test_set(
+            path,
+            set_id,
+            expected_contract_sha256=expected_contract_sha256,
+            expected_source_hash=expected_source_hash,
+        )
+
+    monkeypatch.setattr(
+        run_dataset_benchmark,
+        "authorize_frozen_test_set",
+        change_then_authorize,
+        raising=False,
+    )
+    monkeypatch.setattr(
+        run_dataset_benchmark,
+        "_admit_bundles",
+        lambda *args, **kwargs: pytest.fail("bundle access followed frozen index mutation"),
+    )
+
+    with pytest.raises(ValueError, match="changed after loading"):
+        run_dataset_benchmark.run_dataset_benchmark(_fixture_argv(fixture))
+
+    assert not fixture.output_root.exists()
+
+
+def test_formal_test_rejects_external_contract_mismatch_before_bundle_access(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fixture = _dataset_fixture(tmp_path)
+    protocol = yaml.safe_load(fixture.protocol_path.read_text(encoding="utf-8"))
+    protocol["statistical_protocol_hash"] = "f" * 64
+    fixture.protocol_path.write_text(
+        yaml.safe_dump(protocol, sort_keys=False),
+        encoding="utf-8",
+    )
+    _patch_fixture_config_and_clean_repo(monkeypatch, fixture)
+    monkeypatch.setattr(
+        run_dataset_benchmark,
+        "_admit_bundles",
+        lambda *args, **kwargs: pytest.fail("bundle access preceded contract anchor rejection"),
+    )
+
+    with pytest.raises(ValueError, match="external contract anchor"):
+        run_dataset_benchmark.run_dataset_benchmark(_fixture_argv(fixture))
+
+    assert not fixture.output_root.exists()
+
+
+@pytest.mark.parametrize(
+    ("set_id", "split"),
+    [("Set01", "dev"), ("Set03", "validation")],
+)
+def test_nonformal_dev_and_validation_do_not_require_frozen_authorization(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    set_id: str,
+    split: str,
+) -> None:
+    (tmp_path / "config.yaml").write_text("schema_version: 1\n", encoding="utf-8")
+    (tmp_path / "yolo11n.pt").write_bytes(b"fixture")
+    monkeypatch.setattr(
+        run_dataset_benchmark,
+        "load_utfpr_dataset_sets",
+        lambda path: (_set_config(set_id, split),),
+    )
+    monkeypatch.setattr(
+        run_dataset_benchmark,
+        "authorize_frozen_test_set",
+        lambda *args, **kwargs: pytest.fail("non-test split requested frozen authorization"),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        run_dataset_benchmark,
+        "_admit_bundles",
+        lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("admission reached")),
+    )
+
+    with pytest.raises(RuntimeError, match="admission reached"):
+        run_dataset_benchmark.run_dataset_benchmark(_argv(tmp_path, split=split, formal=False))
 
 
 def test_pilot_bundle_admission_fails_before_any_replay(
@@ -731,11 +956,9 @@ def test_nonformal_post_run_failure_keeps_original_error_and_moves_invalid(
     assert all((invalid / "runs" / profile / "manifest.json").is_file() for profile in _PROFILES)
 
 
-@pytest.mark.parametrize("anchor", ["protocol", "statistics"])
-def test_formal_anchor_recheck_precedes_bundle_access_and_attempt_creation(
+def test_formal_protocol_recheck_precedes_bundle_access_and_attempt_creation(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    anchor: str,
 ) -> None:
     fixture = _dataset_fixture(tmp_path)
     _patch_fixture_config_and_clean_repo(monkeypatch, fixture)
@@ -752,8 +975,10 @@ def test_formal_anchor_recheck_precedes_bundle_access_and_attempt_creation(
             protocol,
             configuration_hash=configuration_hash,
         )
-        path = fixture.protocol_path if anchor == "protocol" else fixture.statistics_path
-        path.write_text(path.read_text(encoding="utf-8") + "# changed\n", encoding="utf-8")
+        fixture.protocol_path.write_text(
+            fixture.protocol_path.read_text(encoding="utf-8") + "# changed\n",
+            encoding="utf-8",
+        )
         return errors
 
     monkeypatch.setattr(
@@ -767,7 +992,7 @@ def test_formal_anchor_recheck_precedes_bundle_access_and_attempt_creation(
         lambda *args, **kwargs: pytest.fail("bundle access preceded anchor recheck"),
     )
 
-    with pytest.raises(SystemExit, match="protocol file changed|statistical_protocol_hash"):
+    with pytest.raises(SystemExit, match="protocol file changed"):
         run_dataset_benchmark.run_dataset_benchmark(_fixture_argv(fixture))
 
     assert not fixture.output_root.exists()

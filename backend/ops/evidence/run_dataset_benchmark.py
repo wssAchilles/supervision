@@ -39,11 +39,12 @@ from ops.evidence.formal import (
     validate_formal_preflight,
     validate_formal_provenance,
 )
+from ops.evidence.frozen_run_index import FrozenRunIndex, authorize_frozen_test_set
 from ops.evidence.prepare_utfpr import (
     UTFPRDatasetSetConfig,
-    _rename_directory_noreplace,
     load_utfpr_dataset_sets,
 )
+from ops.evidence.publish import rename_directory_noreplace
 from ops.evidence.replay import (
     build_interval_matches,
     replay_observations,
@@ -124,11 +125,23 @@ def run_dataset_benchmark(
     parser.add_argument("--output-root", type=Path, required=True)
     parser.add_argument("--formal-protocol", type=Path)
     parser.add_argument("--statistical-protocol", type=Path)
+    parser.add_argument("--frozen-run-index", type=Path)
     args = parser.parse_args(argv)
-    if (args.formal_protocol is None) != (args.statistical_protocol is None):
-        parser.error("--formal-protocol and --statistical-protocol must be provided together")
     if args.split == "test" and args.formal_protocol is None:
-        parser.error("--split test requires formal protocol and statistical protocol")
+        parser.error("--split test requires --formal-protocol")
+    if args.formal_protocol is None:
+        if args.statistical_protocol is not None or args.frozen_run_index is not None:
+            parser.error("formal anchors require --formal-protocol")
+    elif args.split == "test":
+        if args.frozen_run_index is None:
+            parser.error("--split test requires --frozen-run-index")
+        if args.statistical_protocol is not None:
+            parser.error("--statistical-protocol is not valid for --split test")
+    else:
+        if args.statistical_protocol is None:
+            parser.error("formal dev/validation requires --statistical-protocol")
+        if args.frozen_run_index is not None:
+            parser.error("--frozen-run-index is only valid for --split test")
 
     selected = tuple(
         sorted(
@@ -169,6 +182,21 @@ def run_dataset_benchmark(
             args.formal_protocol,
             args.statistical_protocol,
         )
+        if args.split == "test":
+            contract_hash = protocol.statistical_protocol_hash
+            frozen_index_path = args.frozen_run_index
+            if contract_hash is None:
+                raise SystemExit("formal test split requires statistical_protocol_hash")
+            if frozen_index_path is None:
+                raise SystemExit("formal test split requires a frozen run index")
+            frozen_index = FrozenRunIndex.from_yaml(frozen_index_path)
+            for config in selected:
+                authorize_frozen_test_set(
+                    frozen_index_path,
+                    config.set_id,
+                    expected_contract_sha256=contract_hash,
+                    expected_source_hash=frozen_index.source_hash,
+                )
 
     attempt_id = _new_attempt_id()
     staging = args.output_root / ".staging" / attempt_id
@@ -299,7 +327,7 @@ def run_dataset_benchmark(
 
         aggregate_part = staging / ".aggregate.part"
         aggregate_ablation_runs(run_dirs, aggregate_part)
-        _rename_directory_noreplace(aggregate_part, staging / "aggregate")
+        rename_directory_noreplace(aggregate_part, staging / "aggregate")
         _write_attempt(staging, status="verified")
     except BaseException as exc:
         _write_attempt(staging, status="voided", error=str(exc))
@@ -313,9 +341,9 @@ def run_dataset_benchmark(
 
     verified = args.output_root / ".verified" / attempt_id
     verified.parent.mkdir(parents=True, exist_ok=True)
-    _rename_directory_noreplace(staging, verified)
+    rename_directory_noreplace(staging, verified)
     public = args.output_root / attempt_id
-    _rename_directory_noreplace(verified, public)
+    rename_directory_noreplace(verified, public)
     return public
 
 
@@ -337,12 +365,16 @@ def _dataset_configuration(
 def _recheck_formal_anchors(
     protocol: FormalRunProtocol,
     protocol_path: Path,
-    statistical_protocol_path: Path,
+    statistical_protocol_path: Path | None,
 ) -> dict[str, Any]:
     try:
         formal_fields = protocol.provenance_fields(protocol_path)
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
+    if protocol.dataset_split == "test":
+        return formal_fields
+    if statistical_protocol_path is None:
+        raise SystemExit("formal run requires a statistical protocol file")
     if statistical_protocol_path.is_symlink() or not statistical_protocol_path.is_file():
         raise SystemExit("formal run requires a regular statistical protocol file")
     if sha256_file(statistical_protocol_path) != protocol.statistical_protocol_hash:
@@ -642,7 +674,7 @@ def _invalidate_formal_runs(run_dirs: Sequence[Path], error: str) -> None:
 
 def _move_invalid_attempt(staging: Path, invalid: Path) -> None:
     invalid.parent.mkdir(parents=True, exist_ok=True)
-    _rename_directory_noreplace(staging, invalid)
+    rename_directory_noreplace(staging, invalid)
 
 
 def _new_attempt_id() -> str:

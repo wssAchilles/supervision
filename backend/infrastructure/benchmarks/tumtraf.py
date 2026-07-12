@@ -269,8 +269,14 @@ def _parse_calibration(
     )
     for name, raw_coordinate in sorted(raw_coordinate_systems.items()):
         coordinate = _mapping(raw_coordinate, f"coordinate_systems.{name}")
-        raw_parent = coordinate.get("parent")
-        parent = _optional_text(raw_parent, f"coordinate_systems.{name}.parent")
+        if "parent" not in coordinate:
+            raise ValueError(f"coordinate_systems.{name}.parent field is required")
+        raw_parent = coordinate["parent"]
+        parent = (
+            None
+            if raw_parent == ""
+            else _nonempty_text(raw_parent, f"coordinate_systems.{name}.parent")
+        )
         raw_pose = coordinate.get("pose_wrt_parent")
         pose_matrix = None
         if raw_pose is not None:

@@ -122,6 +122,37 @@ def test_load_r2_frame_accepts_static_pose_without_frame_transform(tmp_path: Pat
     assert frame.calibration.coordinate_systems["s110_lidar_ouster_south"].matrix4x4 == _identity4()
 
 
+def test_load_r2_frame_accepts_root_with_explicit_empty_parent(tmp_path: Path) -> None:
+    payload = _r2_payload()
+    path = tmp_path / "1688626890_123456789_s110_lidar_ouster_south.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    frame = load_r2_frame(path, subset="R2_S1")
+
+    assert payload["openlabel"]["coordinate_systems"]["s110_base"]["parent"] == ""
+    assert frame.calibration.coordinate_systems["s110_base"].parent is None
+
+
+@pytest.mark.parametrize(
+    "coordinate_system",
+    ["s110_lidar_ouster_south", "s110_camera_basler_south1_8mm"],
+)
+def test_load_r2_frame_rejects_referenced_coordinate_system_without_parent_field(
+    tmp_path: Path,
+    coordinate_system: str,
+) -> None:
+    payload = _r2_payload()
+    coordinate = payload["openlabel"]["coordinate_systems"][coordinate_system]
+    del coordinate["parent"]
+    del coordinate["pose_wrt_parent"]
+    payload["openlabel"]["frames"]["321"]["frame_properties"]["transforms"] = {}
+    path = tmp_path / "1688626890_123456789_s110_lidar_ouster_south.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="parent field is required"):
+        load_r2_frame(path, subset="R2_S1")
+
+
 @pytest.mark.parametrize("reverse", [False, True])
 def test_load_r2_frame_accepts_current_frame_transform_without_static_pose(
     tmp_path: Path,

@@ -1316,10 +1316,10 @@ def _write_ablation_run_set(tmp_path: Path) -> list[Path]:
     truths, predictions = _events()
     matches = SpeedGroundTruthMatcher().match(truths, predictions, run_id="fixture")
     observation_cache_hashes = {
-        clip: f"observation-cache-{index}" for index, clip in enumerate(_ABLATION_CLIPS)
+        clip: f"{index + 11:064x}" for index, clip in enumerate(_ABLATION_CLIPS)
     }
     association_hashes = {
-        clip: f"association-{index}" for index, clip in enumerate(_ABLATION_CLIPS)
+        clip: f"{index + 21:064x}" for index, clip in enumerate(_ABLATION_CLIPS)
     }
     shared_provenance = {
         "observation_cache_hashes": observation_cache_hashes,
@@ -1329,8 +1329,8 @@ def _write_ablation_run_set(tmp_path: Path) -> list[Path]:
         "dataset_file_hashes": {
             clip: f"{index + 1:064x}" for index, clip in enumerate(_ABLATION_CLIPS)
         },
-        "model_weights_hash": "model-weights",
-        "configuration_hash": "dataset-configuration",
+        "model_weights_hash": "a" * 64,
+        "configuration_hash": "b" * 64,
     }
     run_dirs: list[Path] = []
     for profile_name in _ABLATION_PROFILES:
@@ -1512,16 +1512,14 @@ def test_ablation_export_rejects_invalid_dataset_inputs(
                 if mutation == "missing_clip":
                     value.pop(_ABLATION_CLIPS[-1])
                 elif mutation == "extra_clip":
-                    value["extra.mp4"] = "extra"
+                    value["extra.mp4"] = "e" * 64
                 else:
-                    value[_ABLATION_CLIPS[0]] = (
-                        "f" * 64 if field_name == "dataset_file_hashes" else "drifted"
-                    )
+                    value[_ABLATION_CLIPS[0]] = "f" * 64
                 scalar_field = _ABLATION_HASH_SCALARS.get(field_name)
                 if scalar_field is not None:
                     manifest[scalar_field] = canonical_hash(value)
             else:
-                manifest[field_name] = "drifted"
+                manifest[field_name] = "f" * 64
         _write_run_manifest(run_dir, manifest)
 
     with pytest.raises(ValueError):
@@ -1529,23 +1527,71 @@ def test_ablation_export_rejects_invalid_dataset_inputs(
 
 
 @pytest.mark.parametrize(
-    "invalid_digest",
-    [1, True, 1.0, "A" * 64, "a" * 63, "g" * 64],
+    "field_name",
+    [
+        "dataset_file_hashes",
+        "observation_cache_hashes",
+        "association_hashes",
+        "model_weights_hash",
+        "configuration_hash",
+    ],
 )
-def test_ablation_export_rejects_invalid_dataset_file_hash(
+@pytest.mark.parametrize(
+    "invalid_digest",
+    [1, True, 1.0, "arbitrary", "A" * 64, "a" * 63],
+)
+def test_ablation_export_rejects_invalid_input_hash(
     tmp_path: Path,
+    field_name: str,
     invalid_digest: object,
 ) -> None:
     run_dirs = _write_ablation_run_set(tmp_path)
     for run_dir in run_dirs:
         manifest = _read_run_manifest(run_dir)
-        dataset_hashes = manifest["dataset_file_hashes"]
-        assert isinstance(dataset_hashes, dict)
-        dataset_hashes[_ABLATION_CLIPS[0]] = invalid_digest
+        value = manifest[field_name]
+        if isinstance(value, dict):
+            value[_ABLATION_CLIPS[0]] = invalid_digest
+            scalar_field = _ABLATION_HASH_SCALARS.get(field_name)
+            if scalar_field is not None:
+                manifest[scalar_field] = canonical_hash(value)
+        else:
+            manifest[field_name] = invalid_digest
         _write_run_manifest(run_dir, manifest)
 
     with pytest.raises(ValueError):
         aggregate_ablation_runs(run_dirs, tmp_path / "aggregate")
+
+
+def test_ablation_export_reads_only_verified_snapshot(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run_dirs = _write_ablation_run_set(tmp_path)
+    source_metrics = run_dirs[0] / "metrics.json"
+    original_verify_run = evidence_core.verify_run
+    replaced = False
+
+    def verify_then_replace_source(run_dir: Path, **kwargs: object) -> list[str]:
+        nonlocal replaced
+        errors = original_verify_run(run_dir, **kwargs)
+        if not replaced:
+            payload = json.loads(source_metrics.read_text(encoding="utf-8"))
+            payload["matched_count"] = 999
+            replacement = source_metrics.with_name(".metrics.json.replacement")
+            replacement.write_text(
+                json.dumps(payload, indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
+            os.replace(replacement, source_metrics)
+            replaced = True
+        return errors
+
+    monkeypatch.setattr(evidence_core, "verify_run", verify_then_replace_source)
+
+    aggregate_ablation_runs(run_dirs, tmp_path / "aggregate")
+
+    payload = json.loads((tmp_path / "aggregate" / "ablation.json").read_text())
+    assert payload["runs"][0]["matched_count"] == 1
 
 
 def test_ablation_export_rejects_invalid_run(tmp_path: Path) -> None:

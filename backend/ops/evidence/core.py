@@ -885,6 +885,36 @@ def export_thesis_results(run_dir: Path) -> None:
     plt.close(figure)
 
 
+def _read_verified_ablation_run(
+    run_dir: Path,
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    with tempfile.TemporaryDirectory(prefix=".evidence-ablation-input.") as temporary:
+        snapshot = Path(temporary) / "run"
+        try:
+            if run_dir.is_symlink():
+                snapshot.symlink_to(run_dir, target_is_directory=True)
+            else:
+                shutil.copytree(run_dir, snapshot, symlinks=True)
+        except OSError as exc:
+            raise ValueError(f"cannot snapshot evidence run {run_dir}: {exc}") from exc
+        errors = verify_run(snapshot)
+        if errors:
+            raise ValueError(f"invalid evidence run {run_dir}: {'; '.join(errors)}")
+        return (
+            _read_json_object(snapshot / "manifest.json", "manifest.json"),
+            _read_json_object(snapshot / "metrics.json", "metrics.json"),
+            _read_json_object(snapshot / "ablation.json", "ablation.json"),
+        )
+
+
+def _is_lower_sha256(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and len(value) == 64
+        and all(character in "0123456789abcdef" for character in value)
+    )
+
+
 def aggregate_ablation_runs(run_dirs: Iterable[Path], output_dir: Path) -> None:
     order = {
         name: index
@@ -893,12 +923,7 @@ def aggregate_ablation_runs(run_dirs: Iterable[Path], output_dir: Path) -> None:
     rows: list[dict[str, Any]] = []
     shared_inputs: dict[str, object] | None = None
     for run_dir in run_dirs:
-        errors = verify_run(run_dir)
-        if errors:
-            raise ValueError(f"invalid evidence run {run_dir}: {'; '.join(errors)}")
-        manifest = _read_json_object(run_dir / "manifest.json", "manifest.json")
-        metrics = _read_json_object(run_dir / "metrics.json", "metrics.json")
-        ablation = _read_json_object(run_dir / "ablation.json", "ablation.json")
+        manifest, metrics, ablation = _read_verified_ablation_run(run_dir)
         profile = manifest.get("experiment_profile")
         if ablation.get("profile") != profile:
             raise ValueError(f"ablation.json profile differs from manifest: {run_dir}")
@@ -914,11 +939,7 @@ def aggregate_ablation_runs(run_dirs: Iterable[Path], output_dir: Path) -> None:
             raise ValueError(f"dataset_file_hashes must be a non-empty mapping: {run_dir}")
         dataset_hashes = dict(dataset_hashes)
         for clip, file_hash in dataset_hashes.items():
-            if (
-                not isinstance(file_hash, str)
-                or len(file_hash) != 64
-                or any(character not in "0123456789abcdef" for character in file_hash)
-            ):
+            if not _is_lower_sha256(file_hash):
                 raise ValueError(
                     f"dataset_file_hashes[{clip}] must be a lowercase SHA256: {run_dir}"
                 )
@@ -932,6 +953,11 @@ def aggregate_ablation_runs(run_dirs: Iterable[Path], output_dir: Path) -> None:
             if not isinstance(hashes, Mapping):
                 raise ValueError(f"{mapping_field} must be a mapping: {run_dir}")
             hashes = dict(hashes)
+            for clip, file_hash in hashes.items():
+                if not _is_lower_sha256(file_hash):
+                    raise ValueError(
+                        f"{mapping_field}[{clip}] must be a lowercase SHA256: {run_dir}"
+                    )
             if set(hashes) != clip_keys:
                 raise ValueError(f"{mapping_field} keys differ from dataset_file_hashes: {run_dir}")
             if manifest.get(scalar_field) != canonical_hash(hashes):
@@ -940,8 +966,8 @@ def aggregate_ablation_runs(run_dirs: Iterable[Path], output_dir: Path) -> None:
             inputs[scalar_field] = manifest[scalar_field]
         for field_name in ("model_weights_hash", "configuration_hash"):
             field_value = manifest.get(field_name)
-            if not isinstance(field_value, str) or not field_value:
-                raise ValueError(f"{field_name} must be a non-empty string: {run_dir}")
+            if not _is_lower_sha256(field_value):
+                raise ValueError(f"{field_name} must be a lowercase SHA256: {run_dir}")
             inputs[field_name] = field_value
         if shared_inputs is None:
             shared_inputs = inputs

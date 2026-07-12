@@ -3,6 +3,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import shutil
 from pathlib import Path
 
 import cv2
@@ -13,7 +14,7 @@ from domain.speed.evidence import (
     GroundTruthAssociation,
     SpeedGroundTruthEvent,
 )
-from infrastructure.cv.video_processor import VideoFrame
+from infrastructure.cv.video_processor import OpenCVVideoFrameSource, VideoFrame
 from ops.evidence.core import (
     association_artifact_hash,
     write_ground_truth_associations_csv,
@@ -43,6 +44,13 @@ SAMPLE_FIELDS = (
     "temporal_overlap_frames",
     "exclusion_reason",
 )
+REAL_VIDEO_FIXTURE = (
+    Path(__file__).parents[4]
+    / "fixtures"
+    / "benchmarks"
+    / "utfpr"
+    / "opencv_two_frame.avi"
+)
 
 
 def _sha256(path: Path) -> str:
@@ -70,11 +78,19 @@ def _write_bundle(
     *,
     target_frame: int = 2,
     missing_tracker_id: int | None = None,
+    video_fixture: Path | None = None,
 ) -> tuple[Path, Path]:
     bundle_dir = tmp_path / "bundle"
     bundle_dir.mkdir()
-    video_path = tmp_path / "Set01_video01.h264"
-    video_path.write_bytes(b"fixed-video-input")
+    video_path = tmp_path / (
+        f"Set01_video01{video_fixture.suffix}"
+        if video_fixture is not None
+        else "Set01_video01.h264"
+    )
+    if video_fixture is None:
+        video_path.write_bytes(b"fixed-video-input")
+    else:
+        shutil.copyfile(video_fixture, video_path)
     video_hash = _sha256(video_path)
 
     truths = [
@@ -178,6 +194,34 @@ def _write_bundle(
         encoding="utf-8",
     )
     return bundle_dir, video_path
+
+
+def test_real_opencv_source_decodes_preencoded_fixture_on_macos(tmp_path: Path) -> None:
+    assert REAL_VIDEO_FIXTURE.is_file()
+    assert association_audit._FRAME_SOURCE_FACTORY is OpenCVVideoFrameSource
+    bundle_dir, video_path = _write_bundle(
+        tmp_path,
+        video_fixture=REAL_VIDEO_FIXTURE,
+    )
+
+    manifest_hash = association_audit.render_set01_association_audit(
+        bundle_dir=bundle_dir,
+        video_path=video_path,
+        output_dir=tmp_path / "output",
+    )
+
+    output_dir = tmp_path / "output"
+    image = cv2.imread(str(output_dir / "images/01_frame_000002.png"))
+    manifest = json.loads((output_dir / "audit_manifest.json").read_text(encoding="utf-8"))
+    assert manifest_hash == _sha256(output_dir / "audit_manifest.json")
+    assert manifest["decode"] == {
+        "mode": "1-based sequential",
+        "fps_override": 30.15,
+        "max_target_frame": 2,
+    }
+    assert image is not None
+    decoded_patch = image[-8:, -8:].mean(axis=(0, 1))
+    assert decoded_patch == pytest.approx([17.0, 33.0, 65.0], abs=5.0)
 
 
 def test_target_frame_two_uses_second_sequentially_decoded_frame(

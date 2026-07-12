@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import json
+import os
 from dataclasses import replace
 from pathlib import Path
 
@@ -20,8 +21,10 @@ from domain.speed.evidence import (
 from ops.evidence.core import (
     EvidenceAcceptancePolicy,
     aggregate_ablation_runs,
+    association_artifact_hash,
     canonical_hash,
     export_thesis_results,
+    load_ground_truth_association_manifest,
     load_ground_truth_associations_csv,
     load_observation_cache,
     load_truth_events_csv,
@@ -32,7 +35,7 @@ from ops.evidence.core import (
     write_observation_cache,
     write_truth_events_csv,
 )
-from ops.evidence.replay import replay_observations
+from ops.evidence.replay import build_interval_matches, replay_observations
 
 
 def _events() -> tuple[list[SpeedGroundTruthEvent], list[PredictedCrossingEvent]]:
@@ -106,6 +109,37 @@ def _policy_match(group: str, index: int) -> SpeedGroundTruthMatch:
         predicted_speed_kmh=50.0,
         class_name="vehicle",
         eligible_group=group,
+    )
+
+
+def _interval_truth(measurement_id: str = "truth-interval") -> SpeedGroundTruthEvent:
+    return SpeedGroundTruthEvent(
+        dataset_id="utfpr",
+        clip="set01.mp4",
+        camera_id="utfpr_set01",
+        measurement_id=measurement_id,
+        measurement_line="radar_window",
+        frame_index=11,
+        frame_start=10,
+        frame_end=12,
+        class_name="vehicle",
+        lane_id="1",
+        gt_speed_kmh=50.0,
+        source="utfpr_official_radar",
+        eligible_group="Set01",
+    )
+
+
+def _associated(measurement_id: str = "truth-interval") -> GroundTruthAssociation:
+    return GroundTruthAssociation(
+        dataset_id="utfpr",
+        clip="set01.mp4",
+        camera_id="utfpr_set01",
+        measurement_id=measurement_id,
+        status=AssociationStatus.ASSOCIATED,
+        tracker_id=7,
+        spatial_compatible=True,
+        temporal_overlap_frames=3,
     )
 
 
@@ -257,6 +291,155 @@ def test_association_csv_is_sorted_and_rejects_duplicate_measurements(tmp_path: 
         write_ground_truth_associations_csv(path, [associations[2], associations[2]])
 
 
+def test_association_manifest_binds_csv_to_observation_cache(tmp_path: Path) -> None:
+    association = _associated()
+    path = tmp_path / "associations.csv"
+
+    write_ground_truth_associations_csv(
+        path,
+        [association],
+        observation_cache_hash="a" * 64,
+    )
+
+    manifest = load_ground_truth_association_manifest(path)
+    assert manifest == {
+        "schema_version": 1,
+        "dataset_id": "utfpr",
+        "clip": "set01.mp4",
+        "camera_id": "utfpr_set01",
+        "observation_cache_hash": "a" * 64,
+        "association_csv_sha256": sha256_file(path),
+    }
+    assert association_artifact_hash(path) != sha256_file(path)
+
+
+@pytest.mark.parametrize(
+    ("invalid_input", "message"),
+    [
+        ("identity", "exactly one dataset, clip and camera"),
+        ("cache_hash", "must be a SHA256 hex digest"),
+    ],
+)
+def test_association_artifact_validation_preserves_existing_pair(
+    tmp_path: Path,
+    invalid_input: str,
+    message: str,
+) -> None:
+    path = tmp_path / "associations.csv"
+    manifest_path = path.with_name(f"{path.name}.manifest.json")
+    write_ground_truth_associations_csv(
+        path,
+        [_associated()],
+        observation_cache_hash="a" * 64,
+    )
+    expected_csv = path.read_bytes()
+    expected_manifest = manifest_path.read_bytes()
+    associations = [replace(_associated(), tracker_id=8)]
+    cache_hash = "invalid"
+    if invalid_input == "identity":
+        associations = [
+            _associated(),
+            replace(_associated("truth-2"), clip="other.mp4"),
+        ]
+        cache_hash = "b" * 64
+
+    with pytest.raises(ValueError, match=message):
+        write_ground_truth_associations_csv(
+            path,
+            associations,
+            observation_cache_hash=cache_hash,
+        )
+
+    assert path.read_bytes() == expected_csv
+    assert manifest_path.read_bytes() == expected_manifest
+
+
+def test_legacy_association_write_rejects_path_with_sidecar(tmp_path: Path) -> None:
+    path = tmp_path / "associations.csv"
+    manifest_path = path.with_name(f"{path.name}.manifest.json")
+    write_ground_truth_associations_csv(
+        path,
+        [_associated()],
+        observation_cache_hash="a" * 64,
+    )
+    expected_csv = path.read_bytes()
+    expected_manifest = manifest_path.read_bytes()
+
+    with pytest.raises(ValueError, match="legacy association CSV path already has a manifest"):
+        write_ground_truth_associations_csv(
+            path,
+            [replace(_associated(), tracker_id=8)],
+        )
+
+    assert path.read_bytes() == expected_csv
+    assert manifest_path.read_bytes() == expected_manifest
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_association_artifact_publish_failure_leaves_no_partial_or_stale_pair(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    existing: bool,
+) -> None:
+    path = tmp_path / "associations.csv"
+    manifest_path = path.with_name(f"{path.name}.manifest.json")
+    expected_csv = expected_manifest = None
+    if existing:
+        write_ground_truth_associations_csv(
+            path,
+            [_associated()],
+            observation_cache_hash="a" * 64,
+        )
+        expected_csv = path.read_bytes()
+        expected_manifest = manifest_path.read_bytes()
+    original_replace = os.replace
+    failed = False
+
+    def fail_manifest_publish(source: str | Path, destination: str | Path) -> None:
+        nonlocal failed
+        if Path(destination) == manifest_path and not failed:
+            failed = True
+            raise OSError("manifest publish failed")
+        original_replace(source, destination)
+
+    monkeypatch.setattr(os, "replace", fail_manifest_publish)
+
+    with pytest.raises(OSError, match="manifest publish failed"):
+        write_ground_truth_associations_csv(
+            path,
+            [replace(_associated(), tracker_id=8)],
+            observation_cache_hash="b" * 64,
+        )
+
+    if existing:
+        assert path.read_bytes() == expected_csv
+        assert manifest_path.read_bytes() == expected_manifest
+        assert {item.name for item in tmp_path.iterdir()} == {
+            path.name,
+            manifest_path.name,
+        }
+    else:
+        assert list(tmp_path.iterdir()) == []
+
+
+def test_association_csv_load_rejects_duplicate_associated_trackers(tmp_path: Path) -> None:
+    path = tmp_path / "associations.csv"
+    write_ground_truth_associations_csv(
+        path,
+        [_associated(), replace(_associated(), measurement_id="truth-2", tracker_id=8)],
+    )
+    with path.open(newline="", encoding="utf-8") as handle:
+        rows = list(csv.DictReader(handle))
+    rows[1]["tracker_id"] = rows[0]["tracker_id"]
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+
+    with pytest.raises(ValueError, match="duplicate associated tracker_id"):
+        load_ground_truth_associations_csv(path)
+
+
 def test_evidence_run_is_auditable_and_exports_latex(tmp_path: Path) -> None:
     truths, predictions = _events()
     matches = SpeedGroundTruthMatcher().match(truths, predictions, run_id="fixture-run")
@@ -313,6 +496,30 @@ def test_verify_run_detects_modified_output(tmp_path: Path) -> None:
     (run_dir / "metrics.json").write_text("{}")
 
     assert verify_run(run_dir) == ["hash mismatch: metrics.json"]
+
+
+def test_verify_run_detects_tampered_configuration_body(tmp_path: Path) -> None:
+    truths, predictions = _events()
+    matches = SpeedGroundTruthMatcher().match(truths, predictions, run_id="fixture-run")
+    configuration = {"input_mode": "interval_association", "window": "inclusive"}
+    run_dir = tmp_path / "fixture-run"
+    write_evidence_run(
+        run_dir,
+        truth_events=truths,
+        matches=matches,
+        profile=SpeedExperimentProfile.default(),
+        provenance={
+            "run_id": "fixture-run",
+            "configuration": configuration,
+            "configuration_hash": canonical_hash(configuration),
+        },
+    )
+    manifest_path = run_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["configuration"]["window"] = "tampered"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    assert "configuration hash mismatch" in verify_run(run_dir)
 
 
 def test_verify_run_reports_invalid_manifest_json(tmp_path: Path) -> None:
@@ -638,6 +845,208 @@ def test_observation_replay_produces_profile_speed_crossing() -> None:
     assert events[0].predicted_speed_kmh == 36.0
 
 
+def test_observation_replay_can_return_reports_without_crossing_geometry() -> None:
+    observations = [
+        {
+            "frame_index": index,
+            "timestamp_s": index / 10.0,
+            "tracker_id": 3,
+            "class_id": 2,
+            "class_name": "car",
+            "bbox": [index - 0.5, -1.0, index + 0.5, 0.0],
+            "detection_confidence": 0.9,
+            "ground_contact_point": [float(index), 0.0],
+            "world_point": [float(index), 0.0],
+            "calibration_quality": 0.9,
+        }
+        for index in range(11)
+    ]
+
+    events, reports = replay_observations(
+        observations,
+        profile=SpeedExperimentProfile.named("baseline_regression"),
+        clip="clip.mp4",
+        camera_id="camera-a",
+        measurement_line=None,
+    )
+
+    assert events == []
+    assert len(reports) == 11
+
+
+def test_interval_matches_use_only_valid_speeds_inside_official_window() -> None:
+    reports = [
+        _frame_report(9, 7, 999.0),
+        _frame_report(10, 7, 40.0, uncertainty=1.0, confidence=0.8),
+        _frame_report(11, 7, 999.0, physics_valid=False),
+        _frame_report(12, 7, 60.0, uncertainty=3.0, confidence=0.6),
+        _frame_report(13, 7, 999.0),
+    ]
+
+    match = build_interval_matches(
+        [_interval_truth()],
+        [_associated()],
+        reports,
+        run_id="fixture-run",
+    )[0]
+
+    assert match.status is MatchStatus.MATCHED
+    assert match.tracker_id == 7
+    assert match.predicted_speed_kmh == 50.0
+    assert match.speed_uncertainty_kmh == 2.0
+    assert match.speed_confidence == pytest.approx(0.7)
+    assert match.predicted_frame_index is None
+    assert match.truth_crossing_time_s is None
+    assert match.predicted_crossing_time_s is None
+    assert match.time_delta_s is None
+
+
+def test_interval_stratification_is_invariant_to_iframe_anchor() -> None:
+    reports = [
+        _frame_report(10, 7, 40.0, distance_band="near", occlusion_band="clear"),
+        _frame_report(11, 7, 50.0, distance_band="near", occlusion_band="clear"),
+        _frame_report(12, 7, 60.0, distance_band="far", occlusion_band="partial"),
+    ]
+
+    first = build_interval_matches(
+        [replace(_interval_truth(), frame_index=10)],
+        [_associated()],
+        reports,
+        run_id="fixture-run",
+    )[0]
+    second = build_interval_matches(
+        [replace(_interval_truth(), frame_index=12)],
+        [_associated()],
+        reports,
+        run_id="fixture-run",
+    )[0]
+
+    assert first.predicted_speed_kmh == second.predicted_speed_kmh == 50.0
+    assert first.predicted_frame_index is second.predicted_frame_index is None
+    assert first.distance_band == second.distance_band == "near"
+    assert first.occlusion_band == second.occlusion_band == "clear"
+
+
+def test_interval_matches_follow_full_profile_tracklet_parent_component() -> None:
+    reports = [
+        _frame_report(10, 7, 40.0),
+        _frame_report(12, 19, 60.0, tracklet_parent_id=7),
+    ]
+
+    match = build_interval_matches(
+        [_interval_truth()],
+        [_associated()],
+        reports,
+        run_id="fixture-run",
+    )[0]
+
+    assert match.status is MatchStatus.MATCHED
+    assert match.tracker_id == 7
+    assert match.predicted_speed_kmh == 50.0
+
+
+def test_interval_matches_take_median_per_frame_before_window_median() -> None:
+    reports = [
+        {
+            "frame_index": 10,
+            "active_tracks": [
+                {"tracker_id": 7, "speed_kmh": 10.0, "physics_valid": True},
+                {
+                    "tracker_id": 19,
+                    "tracklet_parent_id": 7,
+                    "speed_kmh": 100.0,
+                    "physics_valid": True,
+                },
+                {
+                    "tracker_id": 20,
+                    "tracklet_parent_id": 7,
+                    "speed_kmh": float("inf"),
+                    "physics_valid": True,
+                },
+            ],
+        },
+        _frame_report(11, 7, 30.0),
+    ]
+
+    match = build_interval_matches(
+        [_interval_truth()],
+        [_associated()],
+        reports,
+        run_id="fixture-run",
+    )[0]
+
+    assert match.predicted_speed_kmh == 42.5
+
+
+def test_interval_matches_use_transitive_tracklets_and_ignore_extra_trackers() -> None:
+    reports = [
+        _frame_report(10, 7, 10.0),
+        _frame_report(11, 19, 20.0, tracklet_parent_id=7),
+        {
+            "frame_index": 12,
+            "active_tracks": [
+                {
+                    "tracker_id": 23,
+                    "tracklet_parent_id": 19,
+                    "speed_kmh": 30.0,
+                    "physics_valid": True,
+                },
+                {"tracker_id": 99, "speed_kmh": 1000.0, "physics_valid": True},
+            ],
+        },
+    ]
+
+    matches = build_interval_matches(
+        [_interval_truth()],
+        [_associated()],
+        reports,
+        run_id="fixture-run",
+    )
+
+    assert len(matches) == 1
+    assert matches[0].tracker_id == 7
+    assert matches[0].predicted_speed_kmh == 20.0
+
+
+def test_interval_matches_reject_associated_track_without_valid_window_speed() -> None:
+    match = build_interval_matches(
+        [_interval_truth()],
+        [_associated()],
+        [_frame_report(11, 7, 50.0, physics_valid=False)],
+        run_id="fixture-run",
+    )[0]
+
+    assert match.status is MatchStatus.UNMATCHED_TRUTH
+    assert match.tracker_id == 7
+    assert match.exclusion_reason == "no_valid_speed_in_window"
+
+
+@pytest.mark.parametrize("associations", [[], [_associated("extra-truth")]])
+def test_interval_matches_require_exact_frozen_association_coverage(
+    associations: list[GroundTruthAssociation],
+) -> None:
+    with pytest.raises(ValueError, match="association coverage"):
+        build_interval_matches(
+            [_interval_truth()],
+            associations,
+            [],
+            run_id="fixture-run",
+        )
+
+
+def test_interval_matches_reject_duplicate_associated_tracker_ids() -> None:
+    truths = [_interval_truth(), _interval_truth("second-truth")]
+    associations = [_associated(), _associated("second-truth")]
+
+    with pytest.raises(ValueError, match="associated tracker_id must be one-to-one"):
+        build_interval_matches(
+            truths,
+            associations,
+            [],
+            run_id="fixture-run",
+        )
+
+
 def test_ablation_export_requires_shared_observation_cache(tmp_path: Path) -> None:
     truths, predictions = _events()
     matches = SpeedGroundTruthMatcher().match(truths, predictions, run_id="fixture")
@@ -666,6 +1075,36 @@ def test_ablation_export_requires_shared_observation_cache(tmp_path: Path) -> No
         "full",
     ]
     assert (tmp_path / "aggregate" / "tables" / "ablation_results.tex").exists()
+
+
+def _frame_report(
+    frame_index: int,
+    tracker_id: int,
+    speed_kmh: float,
+    *,
+    physics_valid: bool = True,
+    uncertainty: float | None = None,
+    confidence: float | None = None,
+    tracklet_parent_id: int | None = None,
+    distance_band: str | None = None,
+    occlusion_band: str | None = None,
+) -> dict[str, object]:
+    track: dict[str, object] = {
+        "tracker_id": tracker_id,
+        "speed_kmh": speed_kmh,
+        "physics_valid": physics_valid,
+    }
+    if uncertainty is not None:
+        track["speed_uncertainty_kmh"] = uncertainty
+    if confidence is not None:
+        track["speed_confidence"] = confidence
+    if tracklet_parent_id is not None:
+        track["tracklet_parent_id"] = tracklet_parent_id
+    if distance_band is not None:
+        track["distance_band"] = distance_band
+    if occlusion_band is not None:
+        track["occlusion_band"] = occlusion_band
+    return {"frame_index": frame_index, "active_tracks": [track]}
 
 
 def test_ablation_export_rejects_missing_profiles(tmp_path: Path) -> None:

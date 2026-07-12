@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import csv
 import hashlib
 import json
 from collections import Counter
@@ -14,8 +15,11 @@ from ops.evidence import run_speed_benchmark
 from ops.evidence import verify_run as verify_run_command
 from ops.evidence.core import (
     EvidenceAcceptancePolicy,
+    association_artifact_hash,
     canonical_hash,
+    ground_truth_association_manifest_path,
     repository_provenance,
+    sha256_file,
     verify_run,
     write_truth_events_csv,
 )
@@ -33,6 +37,13 @@ _MODEL_HASH = "e" * 64
 _STATISTICS_HASH = hashlib.sha256(b"statistics").hexdigest()
 _TRUTH_HASH = "1" * 64
 _SCHEMA_VERSION = 1
+_FORMAL_CACHE_FIELDS: dict[str, object] = {
+    "pilot_only": False,
+    "metric_speed_admitted": True,
+    "calibration_trusted": True,
+    "calibration_mode": "metric_homography",
+    "calibration_source": "video_manual_preset",
+}
 
 
 def _policy() -> EvidenceAcceptancePolicy:
@@ -264,7 +275,17 @@ def test_finalize_evidence_run_hashes_nested_exports_and_detects_changes(
     run_dir = tmp_path / "run"
     (run_dir / "tables").mkdir(parents=True)
     (run_dir / "figures").mkdir()
-    (run_dir / "metrics.json").write_text('{"matched_count": 1}', encoding="utf-8")
+    (run_dir / "metrics.json").write_text('{"matched_count": 0}', encoding="utf-8")
+    (run_dir / "truth_events.csv").write_text(
+        "clip,camera_id,measurement_id,measurement_line,timestamp_s,frame_index,"
+        "lane_id,class_name,gt_speed_kmh,source,eligible_group\n",
+        encoding="utf-8",
+    )
+    (run_dir / "match_results.csv").write_text(
+        "status,clip,camera_id,measurement_id,measurement_line,truth_crossing_time_s,"
+        "truth_frame_index,lane_id,class_name,gt_speed_kmh,eligible_group\n",
+        encoding="utf-8",
+    )
     (run_dir / "tables" / "result.tex").write_text("1.000", encoding="utf-8")
     (run_dir / "figures" / "result.png").write_bytes(b"png")
     (run_dir / "manifest.json").write_text(
@@ -278,8 +299,10 @@ def test_finalize_evidence_run_hashes_nested_exports_and_detects_changes(
     assert manifest["formal_status"] == "verified"
     assert set(manifest["output_file_hashes"]) == {
         "figures/result.png",
+        "match_results.csv",
         "metrics.json",
         "tables/result.tex",
+        "truth_events.csv",
     }
     assert "manifest.json" not in manifest["output_file_hashes"]
     assert verify_run(run_dir) == []
@@ -506,6 +529,53 @@ def test_verify_cli_rehashes_external_formal_inputs(
         verify_run_command.main(_formal_verify_argv(paths, run_dir))
 
 
+def test_verify_cli_anchors_association_manifest(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paths = _formal_cli_fixture(tmp_path)
+    association_path = paths["association_path"]
+    manifest_path = ground_truth_association_manifest_path(association_path)
+    association_manifest = {
+        "schema_version": 1,
+        "dataset_id": "fixture",
+        "clip": "clip.mp4",
+        "camera_id": "camera-a",
+        "observation_cache_hash": _CACHE_HASH,
+        "association_csv_sha256": sha256_file(association_path),
+    }
+    manifest_path.write_text(json.dumps(association_manifest), encoding="utf-8")
+    association_hash = association_artifact_hash(association_path)
+    protocol_path = paths["protocol_path"]
+    protocol_path.write_text(
+        protocol_path.read_text(encoding="utf-8").replace(
+            _ASSOCIATION_HASH,
+            association_hash,
+        ),
+        encoding="utf-8",
+    )
+    run_dir = _run_formal_fixture(paths, monkeypatch)
+
+    assert verify_run_command.main(_formal_verify_argv(paths, run_dir)) is None
+
+    association_manifest["camera_id"] = "camera-b"
+    manifest_path.write_text(json.dumps(association_manifest), encoding="utf-8")
+    with pytest.raises(SystemExit, match="formal association_hash differs from frozen protocol"):
+        verify_run_command.main(_formal_verify_argv(paths, run_dir))
+
+
+def test_association_artifact_hash_rejects_dangling_manifest_symlink(
+    tmp_path: Path,
+) -> None:
+    association_path = tmp_path / "associations.csv"
+    association_path.write_text("measurement_id,status\nm1,matched\n", encoding="utf-8")
+    manifest_path = ground_truth_association_manifest_path(association_path)
+    manifest_path.symlink_to(tmp_path / "missing-manifest.json")
+
+    with pytest.raises(ValueError, match="manifest must not be a symlink"):
+        association_artifact_hash(association_path)
+
+
 @pytest.mark.parametrize(
     ("manifest_changes", "message"),
     [
@@ -528,6 +598,110 @@ def test_verify_cli_rejects_invalid_or_partial_formal_run(
     manifest_path = run_dir / "manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     manifest.update(manifest_changes)
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    with pytest.raises(SystemExit, match=message):
+        verify_run_command.main(_formal_verify_argv(paths, run_dir, require_final=False))
+
+
+@pytest.mark.parametrize(
+    ("configuration_case", "message"),
+    [
+        ("missing", "formal run requires configuration mapping"),
+        ("invalid", "formal run requires configuration mapping"),
+        ("hash_mismatch", "formal configuration_hash differs from configuration body"),
+    ],
+)
+def test_verify_cli_requires_valid_configuration_for_formal_point_run(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    configuration_case: str,
+    message: str,
+) -> None:
+    paths = _formal_cli_fixture(tmp_path)
+    run_dir = _run_formal_fixture(paths, monkeypatch)
+    manifest_path = run_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if configuration_case == "missing":
+        manifest.pop("configuration")
+    elif configuration_case == "invalid":
+        manifest["configuration"] = []
+    else:
+        manifest["configuration"]["profile"] = "tampered"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    with pytest.raises(SystemExit, match=message):
+        verify_run_command.main(_formal_verify_argv(paths, run_dir))
+
+
+def test_verify_cli_rejects_reanchored_formal_point_speed_without_metrics_update(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paths = _formal_cli_fixture(tmp_path)
+    run_dir = _run_formal_fixture(paths, monkeypatch)
+    match_path = run_dir / "match_results.csv"
+    with match_path.open(newline="", encoding="utf-8") as handle:
+        rows = list(csv.DictReader(handle))
+    rows[0]["predicted_speed_kmh"] = "999.0"
+    with match_path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+    manifest_path = run_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["output_file_hashes"]["match_results.csv"] = sha256_file(match_path)
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    with pytest.raises(SystemExit, match="formal point metrics differ from match_results.csv"):
+        verify_run_command.main(_formal_verify_argv(paths, run_dir))
+
+
+@pytest.mark.parametrize(
+    ("tamper", "message"),
+    [
+        ("duplicate", "duplicate truth reference in match_results.csv"),
+        ("missing", "match_results.csv is missing 1 truth references"),
+        ("extra", "match_results.csv references unknown truth"),
+    ],
+)
+@pytest.mark.parametrize("dataset_split", ["dev", "validation"])
+def test_nonfinal_formal_point_rejects_reanchored_match_set_tampering(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tamper: str,
+    message: str,
+    dataset_split: str,
+) -> None:
+    paths = _formal_cli_fixture(tmp_path, dataset_split=dataset_split)
+    run_dir = _run_formal_fixture(paths, monkeypatch)
+    match_path = run_dir / "match_results.csv"
+    with match_path.open(newline="", encoding="utf-8") as handle:
+        rows = list(csv.DictReader(handle))
+    fieldnames = list(rows[0])
+    if tamper == "duplicate":
+        rows.append(dict(rows[0]))
+    elif tamper == "missing":
+        rows.clear()
+    else:
+        extra = dict(rows[0])
+        extra["measurement_id"] = "unknown-truth"
+        rows.append(extra)
+    with match_path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(rows)
+    metrics_path = run_dir / "metrics.json"
+    metrics_path.write_text(
+        json.dumps(
+            core_module.build_match_metrics(core_module.load_match_results_csv(match_path))
+        ),
+        encoding="utf-8",
+    )
+    manifest_path = run_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["output_file_hashes"]["match_results.csv"] = sha256_file(match_path)
+    manifest["output_file_hashes"]["metrics.json"] = sha256_file(metrics_path)
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
 
     with pytest.raises(SystemExit, match=message):
@@ -641,6 +815,95 @@ def test_formal_gate_rejects_before_reading_inputs_or_matching(
 
     with pytest.raises(SystemExit, match=message):
         run_speed_benchmark.main(paths["argv"])
+
+    assert calls == Counter()
+    assert not paths["output_root"].exists()
+
+
+def test_formal_interval_preflight_rejects_before_reading_interval_inputs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paths = _formal_cli_fixture(tmp_path)
+    cache_dir = tmp_path / "interval-cache"
+    cache_dir.mkdir()
+    (cache_dir / "cache_manifest.json").write_text(
+        json.dumps({"observation_cache_hash": _CACHE_HASH}),
+        encoding="utf-8",
+    )
+    argv = list(paths["argv"])
+    predictions_index = argv.index("--predictions")
+    argv[predictions_index : predictions_index + 2] = [
+        "--observation-cache",
+        str(cache_dir),
+    ]
+    interval_config = {
+        "profile": "full",
+        "max_time_diff_s": None,
+        "ambiguity_margin_s": None,
+        "input_mode": "interval_association",
+        "clip": None,
+        "camera_id": None,
+        "line_id": None,
+        "measurement_line": None,
+        "random_seed": 0,
+        "interval_aggregation": {
+            "window": "inclusive_frame_start_frame_end",
+            "validity": "physics_valid",
+            "per_frame_statistic": "median_speed_kmh",
+            "window_statistic": "median_of_frame_medians",
+            "tracklet_scope": "tracklet_parent_connected_component",
+        },
+    }
+    configuration_hash = canonical_hash(interval_config)
+    protocol_path = paths["protocol_path"]
+    protocol_path.write_text(
+        protocol_path.read_text(encoding="utf-8").replace(
+            str(paths["configuration_hash"]),
+            configuration_hash,
+        ),
+        encoding="utf-8",
+    )
+    calls: Counter[str] = Counter()
+
+    def counted(name: str, result: object):
+        def call(*args: object, **kwargs: object) -> object:
+            calls[name] += 1
+            return result
+
+        return call
+
+    monkeypatch.setattr(
+        run_speed_benchmark,
+        "repository_provenance",
+        lambda *args, **kwargs: _provenance(
+            configuration_hash=configuration_hash,
+            git_dirty=True,
+        ),
+    )
+    monkeypatch.setattr(
+        run_speed_benchmark,
+        "load_truth_events_csv",
+        counted("truth", []),
+    )
+    monkeypatch.setattr(
+        run_speed_benchmark,
+        "load_ground_truth_associations_csv",
+        counted("associations", []),
+    )
+    monkeypatch.setattr(
+        run_speed_benchmark,
+        "load_observation_cache",
+        counted("observation_cache", ([], _CACHE_HASH)),
+    )
+    monkeypatch.setattr(
+        run_speed_benchmark,
+        "replay_observations",
+        counted("replay", ([], [])),
+    )
+
+    with pytest.raises(SystemExit, match="formal run requires git_dirty=false"):
+        run_speed_benchmark.main(argv)
 
     assert calls == Counter()
     assert not paths["output_root"].exists()
@@ -772,6 +1035,96 @@ def test_formal_preflight_rejects_before_manifest_or_asset_hashing(
         run_speed_benchmark.main(argv)
 
     assert calls == Counter()
+
+
+@pytest.mark.parametrize(
+    ("field_name", "value"),
+    [
+        ("pilot_only", None),
+        ("pilot_only", True),
+        ("metric_speed_admitted", None),
+        ("metric_speed_admitted", False),
+        ("calibration_trusted", None),
+        ("calibration_trusted", False),
+        ("calibration_mode", None),
+        ("calibration_mode", ""),
+        ("calibration_mode", "utfpr_pixel_proxy"),
+        ("calibration_mode", "VISUAL_PROXY"),
+        ("calibration_mode", "metric_proxy_v2"),
+        ("calibration_mode", "manual_metric"),
+        ("calibration_source", None),
+        ("calibration_source", ""),
+        ("calibration_source", "utfpr_pixel_proxy"),
+        ("calibration_source", "pixel_proxy"),
+        ("calibration_source", "video_manual_proxy"),
+        ("calibration_source", "camera_manual_preset"),
+    ],
+)
+def test_formal_benchmark_requires_explicit_trusted_metric_cache(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    field_name: str,
+    value: object,
+) -> None:
+    paths = _formal_cli_fixture(tmp_path)
+    argv = paths["argv"]
+    manifest_index = argv.index("--observation-cache-manifest") + 1
+    cache_manifest = Path(argv[manifest_index])
+    manifest = {"observation_cache_hash": _CACHE_HASH, **_FORMAL_CACHE_FIELDS}
+    if value is None:
+        manifest.pop(field_name)
+    else:
+        manifest[field_name] = value
+    cache_manifest.write_text(
+        json.dumps(manifest),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        run_speed_benchmark,
+        "repository_provenance",
+        lambda *args, **kwargs: _provenance(configuration_hash=paths["configuration_hash"]),
+    )
+
+    with pytest.raises(SystemExit, match=field_name):
+        run_speed_benchmark.main(argv)
+
+    assert not paths["output_root"].exists()
+
+
+def test_nonformal_cache_hash_allows_pilot_manifest(tmp_path: Path) -> None:
+    manifest = tmp_path / "cache_manifest.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                "observation_cache_hash": _CACHE_HASH,
+                "pilot_only": True,
+                "calibration_mode": "utfpr_pixel_proxy",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    assert run_speed_benchmark._load_observation_cache_hash(manifest) == _CACHE_HASH
+
+
+@pytest.mark.parametrize(
+    ("payload", "message"),
+    [
+        ([], "observation cache manifest must be a JSON object"),
+        ({"observation_cache_hash": "invalid"}, "must be a SHA256 hex digest"),
+        ({"observation_cache_hash": 7}, "must be a SHA256 hex digest"),
+    ],
+)
+def test_cache_hash_loader_rejects_invalid_manifest_shape_or_hash(
+    tmp_path: Path,
+    payload: object,
+    message: str,
+) -> None:
+    manifest = tmp_path / "cache_manifest.json"
+    manifest.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(ValueError, match=message):
+        run_speed_benchmark._load_observation_cache_hash(manifest)
 
 
 def test_formal_protocol_change_after_preflight_is_rejected_before_inputs(
@@ -991,7 +1344,11 @@ def test_formal_benchmark_rejects_changed_association_file(
     assert not paths["output_root"].exists()
 
 
-def _formal_cli_fixture(tmp_path: Path) -> dict[str, object]:
+def _formal_cli_fixture(
+    tmp_path: Path,
+    *,
+    dataset_split: str = "test",
+) -> dict[str, object]:
     truth_path = tmp_path / "truth.csv"
     predictions_path = tmp_path / "predictions.csv"
     cache_manifest = tmp_path / "cache_manifest.json"
@@ -1024,7 +1381,7 @@ def _formal_cli_fixture(tmp_path: Path) -> dict[str, object]:
         encoding="utf-8",
     )
     cache_manifest.write_text(
-        json.dumps({"observation_cache_hash": _CACHE_HASH}),
+        json.dumps({"observation_cache_hash": _CACHE_HASH, **_FORMAL_CACHE_FIELDS}),
         encoding="utf-8",
     )
     model_path.write_bytes(b"model")
@@ -1047,7 +1404,7 @@ def _formal_cli_fixture(tmp_path: Path) -> dict[str, object]:
         f"""
 schema_version: {_SCHEMA_VERSION}
 protocol_id: fixture_test_v1
-dataset_split: test
+dataset_split: {dataset_split}
 configuration_hash: {configuration_hash}
 association_hash: {_ASSOCIATION_HASH}
 statistical_protocol_hash: {_STATISTICS_HASH}

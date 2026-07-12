@@ -18,6 +18,8 @@ from ops.evidence.core import (
 )
 
 _ALLOWED_SPLITS = {"dev", "validation", "test", "external_test"}
+_FORMAL_CALIBRATION_MODES = frozenset({"metric_homography"})
+_FORMAL_CALIBRATION_SOURCES = frozenset({"video_manual_preset"})
 _SCHEMA_VERSION = 1
 
 
@@ -203,6 +205,28 @@ def validate_formal_preflight(
         errors.append("formal test split requires statistical_protocol_hash")
     if configuration_hash != protocol.configuration_hash:
         errors.append("formal configuration_hash differs from frozen protocol")
+    return errors
+
+
+def validate_formal_observation_cache_manifest(
+    manifest: Mapping[str, object],
+) -> list[str]:
+    errors: list[str] = []
+    if manifest.get("pilot_only") is not False:
+        errors.append("formal observation cache requires pilot_only=false")
+    for field_name in ("metric_speed_admitted", "calibration_trusted"):
+        if manifest.get(field_name) is not True:
+            errors.append(f"formal observation cache requires {field_name}=true")
+    calibration_allowlists = {
+        "calibration_mode": _FORMAL_CALIBRATION_MODES,
+        "calibration_source": _FORMAL_CALIBRATION_SOURCES,
+    }
+    for field_name, allowed_values in calibration_allowlists.items():
+        value = manifest.get(field_name)
+        if not isinstance(value, str) or not value.strip():
+            errors.append(f"formal observation cache requires non-empty {field_name}")
+        elif value.strip().casefold() not in allowed_values:
+            errors.append(f"formal observation cache rejects untrusted {field_name}")
     return errors
 
 

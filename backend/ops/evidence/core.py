@@ -4,8 +4,10 @@ import csv
 import hashlib
 import json
 import math
+import os
 import platform
 import subprocess
+import tempfile
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
@@ -304,13 +306,151 @@ def load_ground_truth_associations_csv(path: Path) -> list[GroundTruthAssociatio
     return sorted(associations, key=_association_sort_key)
 
 
+def load_match_results_csv(path: Path) -> list[SpeedGroundTruthMatch]:
+    return [
+        SpeedGroundTruthMatch(
+            run_id=row["run_id"],
+            status=MatchStatus(row["status"]),
+            clip=row["clip"],
+            camera_id=row["camera_id"],
+            measurement_line=row["measurement_line"],
+            measurement_id=_optional_text(row.get("measurement_id")),
+            tracker_id=_verification_optional_int(row.get("tracker_id"), "tracker_id"),
+            truth_crossing_time_s=_verification_optional_float(
+                row.get("truth_crossing_time_s"), "truth_crossing_time_s"
+            ),
+            predicted_crossing_time_s=_verification_optional_float(
+                row.get("predicted_crossing_time_s"), "predicted_crossing_time_s"
+            ),
+            time_delta_s=_verification_optional_float(row.get("time_delta_s"), "time_delta_s"),
+            gt_speed_kmh=_verification_optional_float(row.get("gt_speed_kmh"), "gt_speed_kmh"),
+            predicted_speed_kmh=_verification_optional_float(
+                row.get("predicted_speed_kmh"), "predicted_speed_kmh"
+            ),
+            class_name=_optional_text(row.get("class_name")),
+            lane_id=_optional_text(row.get("lane_id")),
+            truth_frame_index=_verification_optional_int(
+                row.get("truth_frame_index"), "truth_frame_index"
+            ),
+            predicted_frame_index=_verification_optional_int(
+                row.get("predicted_frame_index"), "predicted_frame_index"
+            ),
+            speed_uncertainty_kmh=_verification_optional_float(
+                row.get("speed_uncertainty_kmh"), "speed_uncertainty_kmh"
+            ),
+            speed_confidence=_verification_optional_float(
+                row.get("speed_confidence"), "speed_confidence"
+            ),
+            distance_band=_optional_text(row.get("distance_band")),
+            occlusion_band=_optional_text(row.get("occlusion_band")),
+            exclusion_reason=_optional_text(row.get("exclusion_reason")),
+            eligible_group=_optional_text(row.get("eligible_group")),
+        )
+        for row in _read_csv(path)
+    ]
+
+
 def write_ground_truth_associations_csv(
     path: Path,
     associations: Iterable[GroundTruthAssociation],
+    *,
+    observation_cache_hash: str | None = None,
 ) -> None:
     rows = list(associations)
     _reject_duplicate_associations(rows)
-    _write_csv(path, [asdict(item) for item in sorted(rows, key=_association_sort_key)])
+    manifest_path = ground_truth_association_manifest_path(path)
+    if observation_cache_hash is None:
+        if manifest_path.exists() or manifest_path.is_symlink():
+            raise ValueError("legacy association CSV path already has a manifest")
+        _write_csv(path, [asdict(item) for item in sorted(rows, key=_association_sort_key)])
+        return
+    identities = {(item.dataset_id, item.clip, item.camera_id) for item in rows}
+    if len(identities) != 1:
+        raise ValueError("association manifest requires exactly one dataset, clip and camera")
+    dataset_id, clip, camera_id = next(iter(identities))
+    cache_hash = _sha256_value(observation_cache_hash, "observation_cache_hash")
+    temporary_paths: list[Path] = []
+    try:
+        csv_temporary = _temporary_sibling(path)
+        temporary_paths.append(csv_temporary)
+        manifest_temporary = _temporary_sibling(manifest_path)
+        temporary_paths.append(manifest_temporary)
+        _write_csv(
+            csv_temporary,
+            [asdict(item) for item in sorted(rows, key=_association_sort_key)],
+        )
+        _write_json(
+            manifest_temporary,
+            {
+                "schema_version": 1,
+                "dataset_id": dataset_id,
+                "clip": clip,
+                "camera_id": camera_id,
+                "observation_cache_hash": cache_hash,
+                "association_csv_sha256": sha256_file(csv_temporary),
+            },
+        )
+        _publish_files(
+            (
+                (csv_temporary, path),
+                (manifest_temporary, manifest_path),
+            )
+        )
+    finally:
+        for temporary_path in temporary_paths:
+            temporary_path.unlink(missing_ok=True)
+
+
+def ground_truth_association_manifest_path(path: Path) -> Path:
+    return path.with_name(f"{path.name}.manifest.json")
+
+
+def load_ground_truth_association_manifest(path: Path) -> dict[str, Any]:
+    manifest_path = ground_truth_association_manifest_path(path)
+    manifest = _read_json_object(manifest_path, manifest_path.name)
+    expected_fields = {
+        "schema_version",
+        "dataset_id",
+        "clip",
+        "camera_id",
+        "observation_cache_hash",
+        "association_csv_sha256",
+    }
+    if set(manifest) != expected_fields:
+        raise ValueError("association manifest fields differ from schema version 1")
+    if manifest.get("schema_version") != 1:
+        raise ValueError("unsupported association manifest schema_version")
+    for field_name in ("dataset_id", "clip", "camera_id"):
+        value = manifest.get(field_name)
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"association manifest {field_name} must not be empty")
+    manifest["observation_cache_hash"] = _sha256_value(
+        manifest.get("observation_cache_hash"),
+        "association manifest observation_cache_hash",
+    )
+    expected_csv_hash = _sha256_value(
+        manifest.get("association_csv_sha256"),
+        "association manifest association_csv_sha256",
+    )
+    if expected_csv_hash != sha256_file(path):
+        raise ValueError("association manifest CSV hash mismatch")
+    manifest["association_csv_sha256"] = expected_csv_hash
+    return manifest
+
+
+def association_artifact_hash(path: Path) -> str:
+    manifest_path = ground_truth_association_manifest_path(path)
+    if manifest_path.is_symlink():
+        raise ValueError("ground truth association manifest must not be a symlink")
+    if not manifest_path.exists():
+        return sha256_file(path)
+    manifest = load_ground_truth_association_manifest(path)
+    return canonical_hash(
+        {
+            "association_csv_sha256": manifest["association_csv_sha256"],
+            "association_manifest_sha256": sha256_file(manifest_path),
+        }
+    )
 
 
 def write_observation_cache(
@@ -338,7 +478,7 @@ def write_observation_cache(
 
 
 def load_observation_cache(cache_dir: Path) -> tuple[list[dict[str, Any]], str]:
-    manifest = json.loads((cache_dir / "cache_manifest.json").read_text(encoding="utf-8"))
+    manifest = load_observation_cache_manifest(cache_dir)
     rows = [
         json.loads(line)
         for line in (cache_dir / "observations.jsonl").read_text(encoding="utf-8").splitlines()
@@ -359,6 +499,10 @@ def load_observation_cache(cache_dir: Path) -> tuple[list[dict[str, Any]], str]:
     if actual != expected or len(rows) != int(manifest.get("count", -1)):
         raise ValueError("observation cache integrity check failed")
     return rows, actual
+
+
+def load_observation_cache_manifest(cache_dir: Path) -> dict[str, Any]:
+    return _read_json_object(cache_dir / "cache_manifest.json", "cache_manifest.json")
 
 
 def write_evidence_run(
@@ -432,6 +576,34 @@ def verify_run(
     except ValueError as exc:
         return [str(exc)]
     errors: list[str] = []
+    truth_match_validation: tuple[
+        list[dict[str, str]],
+        list[Mapping[str, str]],
+        list[str],
+    ] | None = None
+    truth_match_load_failed = False
+    if manifest.get("formal") is True:
+        try:
+            truth_match_validation = _load_validated_truth_match_rows(run_dir)
+        except ValueError as exc:
+            errors.append(str(exc))
+            truth_match_load_failed = True
+    configuration = manifest.get("configuration")
+    if configuration is not None:
+        if not isinstance(configuration, dict):
+            errors.append("invalid configuration: expected an object")
+        elif manifest.get("configuration_hash") != canonical_hash(configuration):
+            errors.append("configuration hash mismatch")
+        else:
+            interval_run = configuration.get("input_mode") == "interval_association"
+            errors.extend(
+                _verify_match_metrics(
+                    run_dir,
+                    "formal interval" if interval_run else "formal point",
+                )
+            )
+            if interval_run:
+                errors.extend(_verify_interval_run_semantics(run_dir))
     policy: EvidenceAcceptancePolicy | None = None
     policy_payload = manifest.get("acceptance_policy")
     if policy_payload is not None:
@@ -493,7 +665,76 @@ def verify_run(
             elif sha256_file(path) != expected:
                 errors.append(f"hash mismatch: {name}")
     if require_final and policy is not None:
-        errors.extend(_verify_acceptance_policy(run_dir, policy))
+        if not truth_match_load_failed:
+            errors.extend(
+                _verify_acceptance_policy(
+                    run_dir,
+                    policy,
+                    truth_match_validation=truth_match_validation,
+                )
+            )
+    elif truth_match_validation is not None:
+        errors.extend(truth_match_validation[2])
+    return errors
+
+
+def _verify_interval_run_semantics(run_dir: Path) -> list[str]:
+    try:
+        truths = load_truth_events_csv(run_dir / "truth_events.csv")
+        match_rows = _read_csv(run_dir / "match_results.csv")
+        exclusion_rows = _read_csv(run_dir / "exclusions.csv")
+    except (csv.Error, KeyError, OSError, UnicodeError, ValueError) as exc:
+        return [f"formal interval run validation failed: {exc}"]
+
+    errors: list[str] = []
+    invalid_truths = [
+        truth.measurement_id
+        for truth in truths
+        if truth.frame_start is None
+        or truth.frame_end is None
+        or truth.frame_end <= truth.frame_start
+        or truth.anchor_bbox_xyxy is None
+    ]
+    if invalid_truths:
+        errors.append(
+            "formal interval truth requires a valid window anchor: " + ", ".join(invalid_truths)
+        )
+    errors.extend(_verify_interval_match_rows(match_rows, "matches"))
+    errors.extend(_verify_interval_match_rows(exclusion_rows, "exclusions"))
+    if (run_dir / "matching_sensitivity.json").exists():
+        errors.append("formal interval run cannot contain matching_sensitivity.json")
+    return errors
+
+
+def _verify_match_metrics(run_dir: Path, label: str) -> list[str]:
+    try:
+        matches = load_match_results_csv(run_dir / "match_results.csv")
+        metrics = _read_json_object(run_dir / "metrics.json", "metrics.json")
+    except (csv.Error, KeyError, OSError, UnicodeError, ValueError) as exc:
+        return [f"{label} run validation failed: {exc}"]
+    if metrics != build_match_metrics(matches):
+        return [f"{label} metrics differ from match_results.csv"]
+    return []
+
+
+def _verify_interval_match_rows(
+    rows: Sequence[Mapping[str, str]],
+    artifact: str,
+) -> list[str]:
+    errors: list[str] = []
+    crossing_fields = (
+        "truth_crossing_time_s",
+        "predicted_crossing_time_s",
+        "time_delta_s",
+    )
+    if any(
+        str(row.get(field_name) or "").strip() for row in rows for field_name in crossing_fields
+    ):
+        errors.append(f"formal interval {artifact} cannot contain crossing times")
+    if any(str(row.get("predicted_frame_index") or "").strip() for row in rows):
+        errors.append(f"formal interval {artifact} cannot contain predicted frames")
+    if any(row.get("status") == "unmatched_prediction" for row in rows):
+        errors.append(f"formal interval {artifact} cannot contain unmatched predictions")
     return errors
 
 
@@ -612,6 +853,13 @@ def aggregate_ablation_runs(run_dirs: Iterable[Path], output_dir: Path) -> None:
 def _verify_acceptance_policy(
     run_dir: Path,
     policy: EvidenceAcceptancePolicy,
+    *,
+    truth_match_validation: tuple[
+        list[dict[str, str]],
+        list[Mapping[str, str]],
+        list[str],
+    ]
+    | None = None,
 ) -> list[str]:
     errors: list[str] = []
     truth_path = run_dir / "truth_events.csv"
@@ -621,44 +869,9 @@ def _verify_acceptance_policy(
         return ["final run requires truth_events.csv, match_results.csv and metrics.json"]
 
     try:
-        truth_rows = _read_verification_csv(
-            truth_path,
-            "truth_events.csv",
-            {
-                "clip",
-                "camera_id",
-                "measurement_id",
-                "measurement_line",
-                "timestamp_s",
-                "frame_index",
-                "lane_id",
-                "class_name",
-                "gt_speed_kmh",
-                "source",
-                "eligible_group",
-            },
-        )
-        match_rows = _read_verification_csv(
-            matches_path,
-            "match_results.csv",
-            {
-                "status",
-                "clip",
-                "camera_id",
-                "measurement_id",
-                "measurement_line",
-                "truth_crossing_time_s",
-                "truth_frame_index",
-                "lane_id",
-                "class_name",
-                "gt_speed_kmh",
-                "eligible_group",
-            },
-        )
-        validated_match_rows, reference_errors = _validated_truth_match_rows(
-            truth_rows,
-            match_rows,
-        )
+        if truth_match_validation is None:
+            truth_match_validation = _load_validated_truth_match_rows(run_dir)
+        truth_rows, validated_match_rows, reference_errors = truth_match_validation
         metrics = _read_json_object(metrics_path, "metrics.json")
         matched_metric = _metric_count(metrics, "matched_count")
     except ValueError as exc:
@@ -734,6 +947,47 @@ def _verify_acceptance_policy(
             if eligible_truth_metric != expected_eligible_total:
                 errors.append("metrics eligible_truth_count does not match frozen denominator")
     return errors
+
+
+def _load_validated_truth_match_rows(
+    run_dir: Path,
+) -> tuple[list[dict[str, str]], list[Mapping[str, str]], list[str]]:
+    truth_rows = _read_verification_csv(
+        run_dir / "truth_events.csv",
+        "truth_events.csv",
+        {
+            "clip",
+            "camera_id",
+            "measurement_id",
+            "measurement_line",
+            "timestamp_s",
+            "frame_index",
+            "lane_id",
+            "class_name",
+            "gt_speed_kmh",
+            "source",
+            "eligible_group",
+        },
+    )
+    match_rows = _read_verification_csv(
+        run_dir / "match_results.csv",
+        "match_results.csv",
+        {
+            "status",
+            "clip",
+            "camera_id",
+            "measurement_id",
+            "measurement_line",
+            "truth_crossing_time_s",
+            "truth_frame_index",
+            "lane_id",
+            "class_name",
+            "gt_speed_kmh",
+            "eligible_group",
+        },
+    )
+    validated_match_rows, errors = _validated_truth_match_rows(truth_rows, match_rows)
+    return truth_rows, validated_match_rows, errors
 
 
 def _validated_truth_match_rows(
@@ -895,6 +1149,37 @@ def _write_json(path: Path, value: Any) -> None:
     )
 
 
+def _temporary_sibling(path: Path) -> Path:
+    descriptor, temporary = tempfile.mkstemp(
+        dir=path.parent,
+        prefix=f".{path.name}.",
+        suffix=".tmp",
+    )
+    os.close(descriptor)
+    return Path(temporary)
+
+
+def _publish_files(files: Sequence[tuple[Path, Path]]) -> None:
+    published: list[tuple[Path, bytes | None]] = []
+    try:
+        for source, destination in files:
+            previous = destination.read_bytes() if destination.exists() else None
+            published.append((destination, previous))
+            os.replace(source, destination)
+    except BaseException:
+        for destination, previous in reversed(published):
+            if previous is None:
+                destination.unlink(missing_ok=True)
+                continue
+            restore = _temporary_sibling(destination)
+            try:
+                restore.write_bytes(previous)
+                os.replace(restore, destination)
+            finally:
+                restore.unlink(missing_ok=True)
+        raise
+
+
 def _truth_event_row(event: SpeedGroundTruthEvent) -> dict[str, Any]:
     row = asdict(event)
     row["anchor_bbox_xyxy"] = (
@@ -911,11 +1196,24 @@ def _association_sort_key(item: GroundTruthAssociation) -> tuple[str, str, str, 
 
 def _reject_duplicate_associations(associations: Iterable[GroundTruthAssociation]) -> None:
     seen: set[tuple[str, str, str, str]] = set()
+    associated_trackers: set[tuple[str, str, str, int]] = set()
     for association in associations:
         key = _association_sort_key(association)
         if key in seen:
             raise ValueError("duplicate association key: " + "/".join(key))
         seen.add(key)
+        tracker_id = association.tracker_id
+        if association.status is not AssociationStatus.ASSOCIATED or tracker_id is None:
+            continue
+        tracker_key = (
+            association.dataset_id,
+            association.clip,
+            association.camera_id,
+            tracker_id,
+        )
+        if tracker_key in associated_trackers:
+            raise ValueError(f"duplicate associated tracker_id: {tracker_id}")
+        associated_trackers.add(tracker_key)
 
 
 def _validate_observation_fields(row: Mapping[str, Any], index: int) -> None:
@@ -932,9 +1230,7 @@ def _validate_observation_fields(row: Mapping[str, Any], index: int) -> None:
     for field_name in ("frame_index", "tracker_id", "class_id"):
         value = row[field_name]
         if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-            raise ValueError(
-                f"observation {index} {field_name} must be a non-negative integer"
-            )
+            raise ValueError(f"observation {index} {field_name} must be a non-negative integer")
     timestamp = row["timestamp_s"]
     if (
         isinstance(timestamp, bool)
@@ -968,9 +1264,7 @@ def _validate_observation_fields(row: Mapping[str, Any], index: int) -> None:
             or not math.isfinite(float(value))
             or not 0.0 <= float(value) <= 1.0
         ):
-            raise ValueError(
-                f"observation {index} {field_name} must be within [0, 1]"
-            )
+            raise ValueError(f"observation {index} {field_name} must be within [0, 1]")
 
 
 def _finite_list(value: object, *, length: int, label: str) -> list[float]:
@@ -1078,6 +1372,13 @@ def _verification_optional_int(value: str | None, field_name: str) -> int | None
 
 def _optional_text(value: str | None) -> str | None:
     return value if value not in {None, "", "None"} else None
+
+
+def _sha256_value(value: Any, field: str) -> str:
+    text = str(value or "").lower()
+    if len(text) != 64 or any(character not in "0123456789abcdef" for character in text):
+        raise ValueError(f"{field} must be a SHA256 hex digest")
+    return text
 
 
 def _optional_float(value: str | None) -> float | None:

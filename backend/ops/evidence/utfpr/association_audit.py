@@ -136,6 +136,7 @@ def render_set01_association_audit(
         expected=bundle_manifest.get("audit_sample_sha256"),
     )
 
+    association_manifest = _core.load_ground_truth_association_manifest(association_path)
     association_hash = _core.association_artifact_hash(association_path)
     truths = _core.load_truth_events_csv(truth_path)
     associations = _core.load_ground_truth_associations_csv(association_path)
@@ -150,10 +151,23 @@ def render_set01_association_audit(
         actual=cache_hash,
         expected=bundle_manifest.get("observation_cache_hash"),
     )
+    if association_manifest["observation_cache_hash"] != cache_hash:
+        raise ValueError(
+            "association manifest observation_cache_hash does not match observation cache"
+        )
     cache_manifest = _load_json_object(cache_dir / "cache_manifest.json", "cache manifest")
     _validate_cache_manifest(cache_manifest, bundle_manifest=bundle_manifest)
     association_by_key = _replay.validate_interval_association_coverage(truths, associations)
     _validate_truth_context(truths, bundle_manifest=bundle_manifest)
+    for field in ("dataset_id", "clip", "camera_id"):
+        association_value = association_manifest[field]
+        if (
+            association_value != bundle_manifest.get(field)
+            or association_value != getattr(truths[0], field)
+        ):
+            raise ValueError(
+                f"association manifest {field} does not match bundle/truth context"
+            )
     truth_by_key = {
         (truth.dataset_id, truth.clip, truth.camera_id, truth.measurement_id): truth
         for truth in truths

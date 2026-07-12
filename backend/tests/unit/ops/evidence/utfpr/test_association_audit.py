@@ -17,6 +17,8 @@ from domain.speed.evidence import (
 from infrastructure.cv.video_processor import OpenCVVideoFrameSource, VideoFrame
 from ops.evidence.core import (
     association_artifact_hash,
+    ground_truth_association_completion_path,
+    ground_truth_association_manifest_path,
     write_ground_truth_associations_csv,
     write_observation_cache,
     write_truth_events_csv,
@@ -55,6 +57,77 @@ REAL_VIDEO_FIXTURE = (
 
 def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _reseal_association_manifest(
+    bundle_dir: Path,
+    *,
+    field: str,
+    value: str,
+) -> None:
+    association_path = bundle_dir / "associations.csv"
+    manifest_path = ground_truth_association_manifest_path(association_path)
+    completion_path = ground_truth_association_completion_path(association_path)
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest[field] = value
+    manifest_path.write_text(
+        json.dumps(manifest, sort_keys=True, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    completion = json.loads(completion_path.read_text(encoding="utf-8"))
+    completion["association_manifest_sha256"] = _sha256(manifest_path)
+    completion_path.write_text(
+        json.dumps(completion, sort_keys=True, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    bundle_manifest_path = bundle_dir / "bundle_manifest.json"
+    bundle_manifest = json.loads(bundle_manifest_path.read_text(encoding="utf-8"))
+    bundle_manifest["association_artifact_hash"] = association_artifact_hash(
+        association_path
+    )
+    bundle_manifest_path.write_text(
+        json.dumps(bundle_manifest, sort_keys=True, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+
+def _assert_manifest_rejected_before_decode(
+    *,
+    bundle_dir: Path,
+    video_path: Path,
+    output_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    message: str,
+) -> None:
+    decode_attempted = False
+
+    def tracking_frame_source(
+        path: str,
+        *,
+        max_frames: int,
+        fps_override: float,
+    ) -> OpenCVVideoFrameSource:
+        nonlocal decode_attempted
+        decode_attempted = True
+        return OpenCVVideoFrameSource(
+            path,
+            max_frames=max_frames,
+            fps_override=fps_override,
+        )
+
+    monkeypatch.setattr(
+        association_audit,
+        "_FRAME_SOURCE_FACTORY",
+        tracking_frame_source,
+    )
+    with pytest.raises(ValueError, match=message):
+        association_audit.render_set01_association_audit(
+            bundle_dir=bundle_dir,
+            video_path=video_path,
+            output_dir=output_dir,
+        )
+    assert decode_attempted is False
+    assert not output_dir.exists()
 
 
 def _observation(*, frame_index: int, tracker_id: int) -> dict[str, object]:
@@ -445,6 +518,50 @@ def test_manifest_and_hash_drift_fail_before_video_decode(
 
     assert decode_attempted is False
     assert not list(tmp_path.glob(".*.part"))
+
+
+def test_association_cache_binding_mismatch_fails_before_video_decode(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bundle_dir, video_path = _write_bundle(tmp_path, video_fixture=REAL_VIDEO_FIXTURE)
+    _reseal_association_manifest(
+        bundle_dir,
+        field="observation_cache_hash",
+        value=hashlib.sha256(b"different-valid-cache").hexdigest(),
+    )
+    _assert_manifest_rejected_before_decode(
+        bundle_dir=bundle_dir,
+        video_path=video_path,
+        output_dir=tmp_path / "output",
+        monkeypatch=monkeypatch,
+        message="association manifest observation_cache_hash does not match observation cache",
+    )
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("dataset_id", "other-dataset"),
+        ("clip", "other-clip.avi"),
+        ("camera_id", "other-camera"),
+    ],
+)
+def test_association_context_mismatch_fails_before_video_decode(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    field: str,
+    value: str,
+) -> None:
+    bundle_dir, video_path = _write_bundle(tmp_path, video_fixture=REAL_VIDEO_FIXTURE)
+    _reseal_association_manifest(bundle_dir, field=field, value=value)
+    _assert_manifest_rejected_before_decode(
+        bundle_dir=bundle_dir,
+        video_path=video_path,
+        output_dir=tmp_path / "output",
+        monkeypatch=monkeypatch,
+        message=rf"association manifest {field} does not match bundle/truth context",
+    )
 
 
 @pytest.mark.parametrize(

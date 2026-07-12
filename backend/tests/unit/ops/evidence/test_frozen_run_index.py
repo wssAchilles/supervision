@@ -103,6 +103,71 @@ def test_frozen_run_index_rejects_fifo_without_blocking(tmp_path: Path) -> None:
         assert not close_writer.is_alive()
 
 
+def test_frozen_run_index_read_error_does_not_close_reused_descriptor(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import ops.evidence.frozen_run_index as frozen_run_index
+
+    path = _write_index(tmp_path)
+    replacement_path = tmp_path / "replacement.txt"
+    replacement_path.write_bytes(b"replacement")
+    real_fdopen = frozen_run_index.os.fdopen
+    state: dict[str, int | bool] = {}
+
+    class ReusingHandle:
+        def __init__(self, descriptor: int) -> None:
+            self.descriptor = descriptor
+            self.handle = real_fdopen(descriptor, "rb")
+
+        def __enter__(self) -> ReusingHandle:
+            return self
+
+        def __exit__(
+            self,
+            _exc_type: object,
+            _exc: object,
+            _traceback: object,
+        ) -> None:
+            self.handle.close()
+            replacement = os.open(replacement_path, os.O_RDONLY)
+            if replacement != self.descriptor:
+                os.dup2(replacement, self.descriptor)
+                os.close(replacement)
+                replacement = self.descriptor
+            state["replacement_fd"] = replacement
+            state["fd_reused"] = replacement == self.descriptor
+
+        def fileno(self) -> int:
+            return self.handle.fileno()
+
+        def read(self) -> bytes:
+            raise RuntimeError("injected read failure")
+
+    def fdopen_with_reuse(descriptor: int, mode: str) -> ReusingHandle:
+        assert mode == "rb"
+        return ReusingHandle(descriptor)
+
+    monkeypatch.setattr(frozen_run_index.os, "fdopen", fdopen_with_reuse)
+
+    with pytest.raises(RuntimeError, match="injected read failure"):
+        frozen_run_index.FrozenRunIndex.from_yaml(path)
+
+    replacement_fd = state["replacement_fd"]
+    assert isinstance(replacement_fd, int)
+    assert state["fd_reused"] is True
+    try:
+        replacement = os.read(replacement_fd, len(b"replacement"))
+    except OSError:
+        replacement = None
+    finally:
+        try:
+            os.close(replacement_fd)
+        except OSError:
+            pass
+    assert replacement == b"replacement"
+
+
 @pytest.mark.parametrize(
     "container_path",
     [

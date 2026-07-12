@@ -254,16 +254,14 @@ def _read_regular_file_without_symlinks(path: Path) -> tuple[Path, bytes]:
             directory_fd = next_fd
         file_fd = _open_verified_component(directory_fd, source_path.name, directory=False)
         try:
-            with os.fdopen(file_fd, "rb") as handle:
-                before = os.fstat(handle.fileno())
-                source = handle.read()
-                after = os.fstat(handle.fileno())
+            handle = os.fdopen(file_fd, "rb")
         except BaseException:
-            try:
-                os.close(file_fd)
-            except OSError:
-                pass
+            os.close(file_fd)
             raise
+        with handle:
+            before = os.fstat(handle.fileno())
+            source = handle.read()
+            after = os.fstat(handle.fileno())
     finally:
         os.close(directory_fd)
     if _stat_snapshot(before) != _stat_snapshot(after):

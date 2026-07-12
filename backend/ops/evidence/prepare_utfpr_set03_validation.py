@@ -88,6 +88,7 @@ def prepare_set03_validation_bundle(
     _require_cache_directory(cache_dir)
     config_hash = sha256_file(config_path)
     truth_hash = sha256_file(truth_path)
+    cache_manifest_hash = sha256_file(cache_dir / "cache_manifest.json")
     runtime = load_utfpr_pilot_config(config_path, set_id="Set01")
     if runtime.source_hash != config_hash:
         raise ValueError("UTFPR config changed while loading validation settings")
@@ -113,13 +114,34 @@ def prepare_set03_validation_bundle(
         frame_start=frame_start,
         frame_end=frame_end,
     )
-    associations = build_utfpr_associations(
-        truths,
+    covered_truths = [
+        truth for truth in truths if truth.measurement_id not in uncovered_ids
+    ]
+    uncovered_truths = [
+        truth for truth in truths if truth.measurement_id in uncovered_ids
+    ]
+    covered_associations = build_utfpr_associations(
+        covered_truths,
         observations,
         min_anchor_coverage=runtime.min_anchor_coverage,
         ambiguity_coverage_margin=runtime.ambiguity_coverage_margin,
     )
-    associations = _exclude_uncovered_windows(associations, uncovered_ids)
+    uncovered_associations = _exclude_uncovered_windows(
+        build_utfpr_associations(
+            uncovered_truths,
+            observations,
+            min_anchor_coverage=runtime.min_anchor_coverage,
+            ambiguity_coverage_margin=runtime.ambiguity_coverage_margin,
+        ),
+        uncovered_ids,
+    )
+    associations_by_measurement_id = {
+        item.measurement_id: item
+        for item in covered_associations + uncovered_associations
+    }
+    associations = [
+        associations_by_measurement_id[truth.measurement_id] for truth in truths
+    ]
     validate_interval_association_coverage(truths, associations)
 
     output_dir.parent.mkdir(parents=True, exist_ok=True)
@@ -134,6 +156,11 @@ def prepare_set03_validation_bundle(
     try:
         copied_cache = temporary / "observation_cache"
         shutil.copytree(cache_dir, copied_cache)
+        if (
+            sha256_file(copied_cache / "cache_manifest.json")
+            != cache_manifest_hash
+        ):
+            raise ValueError("copied cache manifest SHA256 mismatch")
         _, copied_cache_hash = load_observation_cache(copied_cache)
         if copied_cache_hash != cache_hash:
             raise ValueError("copied observation cache hash mismatch")
@@ -166,9 +193,7 @@ def prepare_set03_validation_bundle(
             "model_hash": cache_manifest["model_hash"],
             "video_hash": cache_manifest["video_hash"],
             "truth_hash": truth_hash,
-            "source_cache_manifest_sha256": sha256_file(
-                cache_dir / "cache_manifest.json"
-            ),
+            "source_cache_manifest_sha256": cache_manifest_hash,
             "observation_cache_path": "observation_cache",
             "observation_cache_hash": cache_hash,
             "truth_events_path": truth_output.name,
@@ -214,6 +239,7 @@ def prepare_set03_validation_bundle(
             truth_hash=truth_hash,
             cache_dir=cache_dir,
             cache_hash=cache_hash,
+            cache_manifest_hash=cache_manifest_hash,
         )
         try:
             rename_directory_noreplace(temporary, output_dir)
@@ -360,11 +386,14 @@ def _recheck_sources(
     truth_hash: str,
     cache_dir: Path,
     cache_hash: str,
+    cache_manifest_hash: str,
 ) -> None:
     if sha256_file(config_path) != config_hash:
         raise ValueError("UTFPR config changed during validation bundle preparation")
     if sha256_file(truth_path) != truth_hash:
         raise ValueError("UTFPR Set03 truth changed during validation bundle preparation")
+    if sha256_file(cache_dir / "cache_manifest.json") != cache_manifest_hash:
+        raise ValueError("candidate cache manifest changed during bundle preparation")
     _, actual_cache_hash = load_observation_cache(cache_dir)
     if actual_cache_hash != cache_hash:
         raise ValueError("candidate cache changed during validation bundle preparation")

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -23,7 +24,7 @@ def test_prepare_set03_validation_bundle_preserves_denominator_and_excludes_tail
 ) -> None:
     from ops.evidence import prepare_utfpr_set03_validation as command
 
-    fixture = _write_fixture(tmp_path)
+    fixture = _write_fixture(tmp_path, uncovered_tracker_id=1)
     monkeypatch.setattr(
         command,
         "load_utfpr_pilot_config",
@@ -61,7 +62,10 @@ def test_prepare_set03_validation_bundle_preserves_denominator_and_excludes_tail
         AssociationStatus.ASSOCIATED,
         AssociationStatus.UNMATCHED,
     ]
+    assert associations[0].tracker_id == 1
     assert associations[1].exclusion_reason == "truth_window_outside_decoded_range"
+    assert associations[1].spatial_compatible is True
+    assert associations[1].temporal_overlap_frames == 1
     assert manifest["association_artifact_hash"] == association_artifact_hash(
         fixture.output_dir / "associations.csv"
     )
@@ -75,6 +79,96 @@ def test_prepare_set03_validation_bundle_preserves_denominator_and_excludes_tail
     assert manifest["calibration_trusted"] is False
     assert manifest["metric_speed_admitted"] is False
     assert manifest["formal_runner_admitted"] is False
+    source_manifest_hash = sha256_file(fixture.cache_dir / "cache_manifest.json")
+    assert manifest["source_cache_manifest_sha256"] == source_manifest_hash
+    assert (
+        sha256_file(
+            fixture.output_dir / "observation_cache" / "cache_manifest.json"
+        )
+        == source_manifest_hash
+    )
+
+
+def test_prepare_set03_validation_bundle_rejects_source_manifest_whitespace_drift(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ops.evidence import prepare_utfpr_set03_validation as command
+
+    fixture = _write_fixture(tmp_path)
+    _, original_cache_hash = load_observation_cache(fixture.cache_dir)
+    original_write_audit_csv = command._write_audit_csv
+
+    def write_audit_csv_and_drift_source(
+        path: Path,
+        rows: Sequence[Mapping[str, object]],
+    ) -> None:
+        original_write_audit_csv(path, rows)
+        _append_manifest_whitespace(fixture.cache_dir)
+
+    monkeypatch.setattr(command, "_write_audit_csv", write_audit_csv_and_drift_source)
+    monkeypatch.setattr(
+        command,
+        "load_utfpr_pilot_config",
+        lambda path, *, set_id: SimpleNamespace(
+            source_hash=sha256_file(path),
+            min_anchor_coverage=0.90,
+            ambiguity_coverage_margin=0.05,
+        ),
+    )
+
+    with pytest.raises(ValueError, match="cache manifest changed"):
+        command.prepare_set03_validation_bundle(
+            fixture.config_path,
+            cache_dir=fixture.cache_dir,
+            truth_path=fixture.truth_path,
+            output_dir=fixture.output_dir,
+        )
+
+    _, drifted_cache_hash = load_observation_cache(fixture.cache_dir)
+    assert drifted_cache_hash == original_cache_hash
+    assert not fixture.output_dir.exists()
+    assert not list(tmp_path.glob(".*.part"))
+
+
+def test_prepare_set03_validation_bundle_rejects_copied_manifest_whitespace_drift(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ops.evidence import prepare_utfpr_set03_validation as command
+
+    fixture = _write_fixture(tmp_path)
+    _, source_cache_hash = load_observation_cache(fixture.cache_dir)
+    original_copytree = command.shutil.copytree
+
+    def copytree_and_drift_manifest(source: Path, destination: Path) -> Path:
+        original_copytree(source, destination)
+        _append_manifest_whitespace(destination)
+        _, copied_cache_hash = load_observation_cache(destination)
+        assert copied_cache_hash == source_cache_hash
+        return destination
+
+    monkeypatch.setattr(command.shutil, "copytree", copytree_and_drift_manifest)
+    monkeypatch.setattr(
+        command,
+        "load_utfpr_pilot_config",
+        lambda path, *, set_id: SimpleNamespace(
+            source_hash=sha256_file(path),
+            min_anchor_coverage=0.90,
+            ambiguity_coverage_margin=0.05,
+        ),
+    )
+
+    with pytest.raises(ValueError, match="copied cache manifest"):
+        command.prepare_set03_validation_bundle(
+            fixture.config_path,
+            cache_dir=fixture.cache_dir,
+            truth_path=fixture.truth_path,
+            output_dir=fixture.output_dir,
+        )
+
+    assert not fixture.output_dir.exists()
+    assert not list(tmp_path.glob(".*.part"))
 
 
 def test_prepare_set03_validation_bundle_rejects_uncovered_truth_hash_drift(
@@ -221,7 +315,7 @@ class _Fixture:
         self.output_dir = output_dir
 
 
-def _write_fixture(tmp_path: Path) -> _Fixture:
+def _write_fixture(tmp_path: Path, *, uncovered_tracker_id: int = 2) -> _Fixture:
     config_path = tmp_path / "utfpr_evidence.yaml"
     config_path.write_text("frozen-config\n", encoding="utf-8")
     truth_path = tmp_path / "Set03_video01.xml"
@@ -246,7 +340,11 @@ def _write_fixture(tmp_path: Path) -> _Fixture:
         cache_dir,
         [
             _observation(2, 1, [0.0, 0.0, 30.0, 30.0]),
-            _observation(24294, 2, [40.0, 40.0, 70.0, 70.0]),
+            _observation(
+                24294,
+                uncovered_tracker_id,
+                [40.0, 40.0, 70.0, 70.0],
+            ),
         ],
         {
             "dataset_id": "utfpr",
@@ -309,6 +407,14 @@ def _rewrite_cache_manifest(cache_dir: Path, updates: dict[str, object]) -> None
     )
     manifest_path.write_text(
         json.dumps(manifest, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+
+
+def _append_manifest_whitespace(cache_dir: Path) -> None:
+    manifest_path = cache_dir / "cache_manifest.json"
+    manifest_path.write_text(
+        manifest_path.read_text(encoding="utf-8") + " \n",
         encoding="utf-8",
     )
 

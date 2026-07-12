@@ -4,6 +4,7 @@ import argparse
 import csv
 import hashlib
 import json
+import math
 import shutil
 import tempfile
 from collections import Counter
@@ -143,6 +144,16 @@ class EvidenceObservationProcessor(Protocol):
         ...
 
 
+def _validate_utfpr_config_schema(payload: Mapping[str, Any]) -> None:
+    schema_version = payload.get("schema_version")
+    if (
+        type(schema_version) is not int
+        or schema_version != 1
+        or payload.get("dataset_id") != "utfpr"
+    ):
+        raise ValueError("UTFPR config requires schema_version 1 and dataset_id utfpr")
+
+
 def _validate_utfpr_protocol(payload: Mapping[str, Any]) -> float:
     protocol = _mapping(payload.get("protocol"), "UTFPR protocol")
     if (
@@ -161,10 +172,15 @@ def _validate_utfpr_protocol(payload: Mapping[str, Any]) -> float:
         or protocol.get("annotation_window_endpoint_policy") != "local_inclusive"
     ):
         raise ValueError("UTFPR protocol semantics differ from the frozen contract")
-    fps_override = float(protocol["fps_override"])
-    if fps_override != _UTFPR_FPS:
+    fps_override = protocol["fps_override"]
+    if (
+        isinstance(fps_override, bool)
+        or not isinstance(fps_override, (int, float))
+        or not math.isfinite(fps_override)
+        or fps_override != _UTFPR_FPS
+    ):
         raise ValueError("UTFPR fps_override must be 30.15")
-    return fps_override
+    return _UTFPR_FPS
 
 
 def load_utfpr_dataset_sets(config_path: Path) -> tuple[UTFPRDatasetSetConfig, ...]:
@@ -172,14 +188,7 @@ def load_utfpr_dataset_sets(config_path: Path) -> tuple[UTFPRDatasetSetConfig, .
         yaml.load(config_path.read_bytes().decode("utf-8"), Loader=_UniqueKeyLoader),
         "UTFPR config",
     )
-    schema_version = payload.get("schema_version")
-    if (
-        isinstance(schema_version, bool)
-        or not isinstance(schema_version, int)
-        or schema_version != 1
-        or payload.get("dataset_id") != "utfpr"
-    ):
-        raise ValueError("UTFPR config requires schema_version 1 and dataset_id utfpr")
+    _validate_utfpr_config_schema(payload)
     _validate_utfpr_protocol(payload)
     if payload.get("asset_manifest") != _UTFPR_ASSET_MANIFEST:
         raise ValueError("UTFPR config requires adjacent thesis_datasets.yaml")
@@ -233,8 +242,7 @@ def load_utfpr_pilot_config(config_path: Path, *, set_id: str) -> UTFPRPilotConf
         yaml.load(source.decode("utf-8"), Loader=_UniqueKeyLoader),
         "UTFPR config",
     )
-    if payload.get("schema_version") != 1 or payload.get("dataset_id") != "utfpr":
-        raise ValueError("UTFPR config requires schema_version 1 and dataset_id utfpr")
+    _validate_utfpr_config_schema(payload)
     fps_override = _validate_utfpr_protocol(payload)
 
     observation = _mapping(payload.get("observation"), "UTFPR observation config")

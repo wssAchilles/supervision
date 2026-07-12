@@ -354,6 +354,57 @@ def test_load_utfpr_pilot_config_resolves_versioned_drive_assets() -> None:
     assert config.pilot_only is True
 
 
+@pytest.mark.parametrize("schema_version", [True, 1.0])
+def test_load_utfpr_pilot_config_requires_integer_schema_version(
+    tmp_path: Path,
+    schema_version: object,
+) -> None:
+    source_dir = Path("data/tests")
+    payload = yaml.safe_load(
+        (source_dir / "utfpr_evidence.yaml").read_text(encoding="utf-8")
+    )
+    payload["schema_version"] = schema_version
+    config_path = tmp_path / "utfpr_evidence.yaml"
+    config_path.write_text(yaml.safe_dump(payload, sort_keys=False), encoding="utf-8")
+    (tmp_path / "thesis_datasets.yaml").write_bytes(
+        (source_dir / "thesis_datasets.yaml").read_bytes()
+    )
+
+    with pytest.raises(ValueError, match="schema_version 1"):
+        prepare_utfpr.load_utfpr_pilot_config(config_path, set_id="Set01")
+
+
+@pytest.mark.parametrize(
+    "fps_override",
+    [
+        "30.15",
+        True,
+        [30.15],
+        {"value": 30.15},
+        None,
+        float("nan"),
+        float("inf"),
+    ],
+)
+def test_load_utfpr_pilot_config_rejects_non_numeric_or_non_finite_fps(
+    tmp_path: Path,
+    fps_override: object,
+) -> None:
+    source_dir = Path("data/tests")
+    payload = yaml.safe_load(
+        (source_dir / "utfpr_evidence.yaml").read_text(encoding="utf-8")
+    )
+    payload["protocol"]["fps_override"] = fps_override
+    config_path = tmp_path / "utfpr_evidence.yaml"
+    config_path.write_text(yaml.safe_dump(payload, sort_keys=False), encoding="utf-8")
+    (tmp_path / "thesis_datasets.yaml").write_bytes(
+        (source_dir / "thesis_datasets.yaml").read_bytes()
+    )
+
+    with pytest.raises(ValueError, match="fps_override must be 30.15"):
+        prepare_utfpr.load_utfpr_pilot_config(config_path, set_id="Set01")
+
+
 def test_load_utfpr_pilot_config_rejects_duplicate_yaml_keys(tmp_path: Path) -> None:
     source_dir = Path("data/tests")
     config_text = (source_dir / "utfpr_evidence.yaml").read_text(encoding="utf-8")

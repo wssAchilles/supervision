@@ -118,6 +118,31 @@ def test_load_utfpr_dataset_sets_rejects_protocol_drift(
         prepare_utfpr.load_utfpr_dataset_sets(config_path)
 
 
+@pytest.mark.parametrize(
+    "fps_override",
+    [
+        "30.15",
+        True,
+        [30.15],
+        {"value": 30.15},
+        None,
+        float("nan"),
+        float("inf"),
+    ],
+)
+def test_load_utfpr_dataset_sets_rejects_non_numeric_or_non_finite_fps(
+    tmp_path: Path,
+    fps_override: object,
+) -> None:
+    config_path = _copy_versioned_config(tmp_path)
+    payload = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    payload["protocol"]["fps_override"] = fps_override
+    config_path.write_text(yaml.safe_dump(payload, sort_keys=False), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="fps_override must be 30.15"):
+        prepare_utfpr.load_utfpr_dataset_sets(config_path)
+
+
 @pytest.mark.parametrize("schema_version", [True, 1.0])
 def test_load_utfpr_dataset_sets_requires_integer_schema_version(
     tmp_path: Path,

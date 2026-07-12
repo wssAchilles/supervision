@@ -18,8 +18,8 @@ _ALLOWED_VEHICLE_CLASSES = frozenset({"CAR", "TRUCK", "BUS", "MOTORCYCLE"})
 _MAX_GAP_NS = 200_000_000
 _MIN_DURATION_NS = 1_000_000_000
 _MIN_POINTS = 10
-_MIN_DISPLACEMENT_M = 2.0
-_SPEED_METHOD = "savgol_w5_p2_median_step_speed_v1"
+_MIN_PATH_LENGTH_M = 2.0
+_SPEED_METHOD = "time_resampled_savgol_w5_p2_median_step_speed_v2"
 
 
 @dataclass(frozen=True)
@@ -83,7 +83,7 @@ class R2Frame:
 
 @dataclass(frozen=True)
 class LidarAnnotationSpeed:
-    """Annotation-trajectory speed; sigma is within-track dispersion, not hardware accuracy."""
+    """LiDAR annotation trajectory-derived reference with within-track MAD dispersion."""
 
     identity: TrackIdentity
     segment_index: int
@@ -93,7 +93,7 @@ class LidarAnnotationSpeed:
     reference_timestamp_ns: int
     point_count: int
     duration_s: float
-    displacement_m: float
+    path_length_m: float
     speed_mps: float
     speed_kmh: float
     within_track_speed_sigma_mps: float
@@ -113,7 +113,10 @@ def load_r2_frame(path: Path, *, subset: str) -> R2Frame:
     subset = _nonempty_text(subset, "subset")
     timestamp_ns = _timestamp_ns_from_filename(path)
     try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
+        payload = json.loads(
+            path.read_text(encoding="utf-8"),
+            object_pairs_hook=_reject_duplicate_json_keys,
+        )
     except json.JSONDecodeError as exc:
         raise ValueError(f"invalid OpenLABEL JSON: {path}") from exc
 
@@ -123,6 +126,7 @@ def load_r2_frame(path: Path, *, subset: str) -> R2Frame:
         raise ValueError("TUMTraf R2 JSON must contain exactly one dynamic frame")
     frame_id, raw_frame = next(iter(frames.items()))
     frame = _mapping(raw_frame, f"openlabel.frames.{frame_id}")
+    calibration = _parse_calibration(openlabel, frame)
     objects = _mapping(frame.get("objects", {}), f"openlabel.frames.{frame_id}.objects")
     samples = tuple(
         _parse_object_sample(
@@ -134,19 +138,30 @@ def load_r2_frame(path: Path, *, subset: str) -> R2Frame:
         )
         for uuid, raw_object in sorted(objects.items())
     )
+    for sample in samples:
+        _require_declared_coordinate_system(
+            sample.coordinate_system,
+            calibration.coordinate_systems,
+            f"object {sample.uuid} cuboid",
+        )
+        _require_declared_coordinate_system(
+            sample.sensor_id,
+            calibration.coordinate_systems,
+            f"object {sample.uuid} sensor_id",
+        )
     return R2Frame(
         subset=subset,
         frame_id=str(frame_id),
         timestamp_ns=timestamp_ns,
         samples=samples,
-        calibration=_parse_calibration(openlabel, frame),
+        calibration=calibration,
     )
 
 
 def derive_lidar_annotation_speeds(
     samples: Iterable[R2ObjectSample],
 ) -> tuple[list[LidarAnnotationSpeed], list[TrackExclusion]]:
-    """Derive reference speeds from annotation-center trajectories in a fixed frame."""
+    """Derive references from LiDAR annotation trajectories in a fixed coordinate system."""
     grouped: dict[TrackIdentity, list[R2ObjectSample]] = defaultdict(list)
     for sample in samples:
         grouped[sample.identity].append(sample)
@@ -228,7 +243,10 @@ def _parse_object_sample(
         center_m=(values[0], values[1], values[2]),
         quaternion_xyzw=(values[3], values[4], values[5], values[6]),
         size_lwh_m=(values[7], values[8], values[9]),
-        coordinate_system=_optional_text(cuboid.get("coordinate_system"), "coordinate_system"),
+        coordinate_system=_nonempty_text(
+            cuboid.get("coordinate_system"),
+            f"object {uuid} cuboid coordinate system",
+        ),
         body_color=_optional_text(text.get("body_color"), "body_color"),
         occlusion_level=_optional_text(text.get("occlusion_level"), "occlusion_level"),
         num_points=_optional_nonnegative_int(numbers.get("num_points"), "num_points"),
@@ -292,10 +310,17 @@ def _parse_calibration(
             ),
         )
 
+    _validate_coordinate_system_graph(coordinate_systems, frame_transforms)
+
     camera_intrinsics: dict[str, CameraIntrinsics] = {}
     streams = _mapping(openlabel.get("streams", {}), "openlabel.streams")
     for name, raw_stream in sorted(streams.items()):
         stream = _mapping(raw_stream, f"stream {name}")
+        _require_declared_coordinate_system(
+            stream.get("coordinate_system"),
+            coordinate_systems,
+            f"stream {name}",
+        )
         properties = _mapping(stream.get("stream_properties", {}), f"stream {name} properties")
         raw_intrinsics = properties.get("intrinsics_pinhole")
         if raw_intrinsics is None:
@@ -330,8 +355,8 @@ def _quality_gate_reason(samples: list[R2ObjectSample]) -> str | None:
         return "too_few_points"
     if samples[-1].timestamp_ns - samples[0].timestamp_ns < _MIN_DURATION_NS:
         return "duration_below_1s"
-    if _path_length(samples) < _MIN_DISPLACEMENT_M:
-        return "displacement_below_2m"
+    if _path_length(samples) < _MIN_PATH_LENGTH_M:
+        return "path_length_below_2m"
     return None
 
 
@@ -342,12 +367,26 @@ def _derive_speed(
     samples: list[R2ObjectSample],
 ) -> LidarAnnotationSpeed:
     coordinates = np.asarray([sample.center_m for sample in samples], dtype=float)
+    timestamps = np.asarray([sample.timestamp_ns for sample in samples], dtype=np.int64)
+    timestamps_s = (timestamps - timestamps[0]).astype(float) / 1e9
+    resampled_timestamps_s = np.linspace(0.0, timestamps_s[-1], len(samples))
+    resampled_coordinates = np.column_stack(
+        [
+            np.interp(resampled_timestamps_s, timestamps_s, coordinates[:, axis])
+            for axis in range(coordinates.shape[1])
+        ]
+    )
     smoothed = np.asarray(
-        savgol_filter(coordinates, window_length=5, polyorder=2, axis=0, mode="interp"),
+        savgol_filter(
+            resampled_coordinates,
+            window_length=5,
+            polyorder=2,
+            axis=0,
+            mode="interp",
+        ),
         dtype=float,
     )
-    timestamps = np.asarray([sample.timestamp_ns for sample in samples], dtype=np.int64)
-    elapsed_s = np.diff(timestamps).astype(float) / 1e9
+    elapsed_s = np.diff(resampled_timestamps_s)
     speeds = np.linalg.norm(np.diff(smoothed, axis=0), axis=1) / elapsed_s
     speed_mps = float(np.median(speeds))
     within_track_speed_sigma_mps = 1.4826 * float(np.median(np.abs(speeds - speed_mps)))
@@ -362,7 +401,7 @@ def _derive_speed(
         reference_timestamp_ns=(start_ns + end_ns) // 2,
         point_count=len(samples),
         duration_s=(end_ns - start_ns) / 1e9,
-        displacement_m=_path_length(samples),
+        path_length_m=_path_length(samples),
         speed_mps=speed_mps,
         speed_kmh=speed_mps * 3.6,
         within_track_speed_sigma_mps=within_track_speed_sigma_mps,
@@ -374,6 +413,46 @@ def _path_length(samples: list[R2ObjectSample]) -> float:
         math.dist(previous.center_m, current.center_m)
         for previous, current in zip(samples, samples[1:], strict=False)
     )
+
+
+def _validate_coordinate_system_graph(
+    coordinate_systems: Mapping[str, CoordinateSystemPose],
+    frame_transforms: Mapping[str, FrameTransform],
+) -> None:
+    direct_transforms = {
+        frozenset((transform.source, transform.destination))
+        for transform in frame_transforms.values()
+    }
+    for name, coordinate in coordinate_systems.items():
+        parent = coordinate.parent
+        if parent is None:
+            continue
+        if parent not in coordinate_systems:
+            raise ValueError(f"coordinate system {name} parent is undeclared: {parent}")
+        if coordinate.matrix4x4 is None and frozenset((name, parent)) not in direct_transforms:
+            raise ValueError(
+                f"coordinate system {name} requires pose_wrt_parent or a direct frame transform"
+            )
+
+    for origin in coordinate_systems:
+        visited: set[str] = set()
+        current: str | None = origin
+        while current is not None:
+            if current in visited:
+                raise ValueError(f"coordinate system parent cycle includes: {current}")
+            visited.add(current)
+            current = coordinate_systems[current].parent
+
+
+def _require_declared_coordinate_system(
+    value: Any,
+    coordinate_systems: Mapping[str, CoordinateSystemPose],
+    field: str,
+) -> str:
+    name = _nonempty_text(value, f"{field} coordinate system")
+    if name not in coordinate_systems:
+        raise ValueError(f"{field} references undeclared coordinate system: {name}")
+    return name
 
 
 def _timestamp_ns_from_filename(path: Path) -> int:
@@ -443,6 +522,15 @@ def _matrix(
     ):
         raise ValueError(f"{field} must be a {rows}x{columns} matrix")
     return tuple(_finite_float(item, field) for row in raw_rows for item in row)
+
+
+def _reject_duplicate_json_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON key: {key}")
+        result[key] = value
+    return result
 
 
 def _mapping(value: Any, field: str) -> Mapping[str, Any]:

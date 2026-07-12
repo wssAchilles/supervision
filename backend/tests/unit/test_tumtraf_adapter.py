@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 from infrastructure.benchmarks.tumtraf import (
@@ -110,6 +111,99 @@ def test_load_r2_frame_rejects_4x3_camera_matrix(tmp_path: Path) -> None:
         load_r2_frame(path, subset="R2_S1")
 
 
+def test_load_r2_frame_accepts_static_pose_without_frame_transform(tmp_path: Path) -> None:
+    payload = _r2_payload()
+    payload["openlabel"]["frames"]["321"]["frame_properties"]["transforms"] = {}
+    path = tmp_path / "1688626890_123456789_s110_lidar_ouster_south.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    frame = load_r2_frame(path, subset="R2_S1")
+
+    assert frame.calibration.coordinate_systems["s110_lidar_ouster_south"].matrix4x4 == _identity4()
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_load_r2_frame_accepts_current_frame_transform_without_static_pose(
+    tmp_path: Path,
+    reverse: bool,
+) -> None:
+    payload = _r2_payload()
+    del payload["openlabel"]["coordinate_systems"]["s110_lidar_ouster_south"][
+        "pose_wrt_parent"
+    ]
+    if reverse:
+        transform = payload["openlabel"]["frames"]["321"]["frame_properties"]["transforms"][
+            "south_to_base"
+        ]
+        transform["src"], transform["dst"] = transform["dst"], transform["src"]
+    path = tmp_path / "1688626890_123456789_s110_lidar_ouster_south.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    frame = load_r2_frame(path, subset="R2_S1")
+
+    assert frame.calibration.coordinate_systems["s110_lidar_ouster_south"].matrix4x4 is None
+
+
+def test_load_r2_frame_rejects_non_root_without_pose_or_current_frame_transform(
+    tmp_path: Path,
+) -> None:
+    payload = _r2_payload()
+    del payload["openlabel"]["coordinate_systems"]["s110_lidar_ouster_south"][
+        "pose_wrt_parent"
+    ]
+    payload["openlabel"]["frames"]["321"]["frame_properties"]["transforms"] = {}
+    path = tmp_path / "1688626890_123456789_s110_lidar_ouster_south.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="requires pose_wrt_parent or a direct frame transform"):
+        load_r2_frame(path, subset="R2_S1")
+
+
+def test_load_r2_frame_rejects_indirect_transform_for_missing_static_pose(
+    tmp_path: Path,
+) -> None:
+    payload = _r2_payload()
+    payload["openlabel"]["coordinate_systems"]["relay"] = {
+        "parent": "s110_base",
+        "pose_wrt_parent": {"matrix4x4": _matrix4()},
+    }
+    del payload["openlabel"]["coordinate_systems"]["s110_lidar_ouster_south"][
+        "pose_wrt_parent"
+    ]
+    payload["openlabel"]["frames"]["321"]["frame_properties"]["transforms"]["south_to_base"][
+        "dst"
+    ] = "relay"
+    path = tmp_path / "1688626890_123456789_s110_lidar_ouster_south.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="requires pose_wrt_parent or a direct frame transform"):
+        load_r2_frame(path, subset="R2_S1")
+
+
+def test_load_r2_frame_rejects_undeclared_parent(tmp_path: Path) -> None:
+    path = tmp_path / "1688626890_123456789_s110_lidar_ouster_south.json"
+    payload = _r2_payload()
+    payload["openlabel"]["coordinate_systems"]["s110_lidar_ouster_south"]["parent"] = (
+        "unknown_parent"
+    )
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="parent is undeclared"):
+        load_r2_frame(path, subset="R2_S1")
+
+
+def test_load_r2_frame_rejects_coordinate_system_parent_cycle(tmp_path: Path) -> None:
+    payload = _r2_payload()
+    payload["openlabel"]["coordinate_systems"]["s110_base"]["parent"] = (
+        "s110_lidar_ouster_south"
+    )
+    path = tmp_path / "1688626890_123456789_s110_lidar_ouster_south.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="coordinate system parent cycle"):
+        load_r2_frame(path, subset="R2_S1")
+
+
 @pytest.mark.parametrize("field", ["src", "dst"])
 def test_load_r2_frame_rejects_transform_coordinate_system_not_declared(
     tmp_path: Path,
@@ -126,6 +220,61 @@ def test_load_r2_frame_rejects_transform_coordinate_system_not_declared(
         load_r2_frame(path, subset="R2_S1")
 
 
+@pytest.mark.parametrize("target", ["stream", "cuboid", "sample"])
+@pytest.mark.parametrize("failure", ["missing", "undeclared"])
+def test_load_r2_frame_rejects_unclosed_coordinate_system_references(
+    tmp_path: Path,
+    target: str,
+    failure: str,
+) -> None:
+    payload = _r2_payload()
+    if target == "stream":
+        owner = payload["openlabel"]["streams"]["s110_camera_basler_south1_8mm"]
+        field = "coordinate_system"
+    elif target == "cuboid":
+        owner = payload["openlabel"]["frames"]["321"]["objects"]["vehicle-1"]["object_data"][
+            "cuboid"
+        ]
+        field = "coordinate_system"
+    else:
+        attributes = payload["openlabel"]["frames"]["321"]["objects"]["vehicle-1"][
+            "object_data"
+        ]["cuboid"]["attributes"]["text"]
+        owner = next(attribute for attribute in attributes if attribute["name"] == "sensor_id")
+        field = "val"
+    if failure == "missing":
+        del owner[field]
+    else:
+        owner[field] = "unknown_coordinate_system"
+    path = tmp_path / "1688626890_123456789_s110_lidar_ouster_south.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    expected = "sensor_id" if target == "sample" and failure == "missing" else "coordinate system"
+    with pytest.raises(ValueError, match=expected):
+        load_r2_frame(path, subset="R2_S1")
+
+
+@pytest.mark.parametrize(
+    ("needle", "replacement"),
+    [
+        ('"frames": {"321":', '"frames": {"321": {}, "321":'),
+        ('"objects": {"vehicle-1":', '"objects": {"vehicle-1": {}, "vehicle-1":'),
+    ],
+)
+def test_load_r2_frame_rejects_duplicate_frame_and_object_keys(
+    tmp_path: Path,
+    needle: str,
+    replacement: str,
+) -> None:
+    raw_payload = json.dumps(_r2_payload())
+    assert needle in raw_payload
+    path = tmp_path / "1688626890_123456789_s110_lidar_ouster_south.json"
+    path.write_text(raw_payload.replace(needle, replacement, 1), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="duplicate JSON key"):
+        load_r2_frame(path, subset="R2_S1")
+
+
 def test_reference_speed_is_four_mps_and_segments_gaps_over_point_two_seconds() -> None:
     identity = ("R2_S1", "s110_lidar_ouster_south", "vehicle-1")
     first = _linear_track(identity, start_ns=0, start_x=0.0)
@@ -138,8 +287,12 @@ def test_reference_speed_is_four_mps_and_segments_gaps_over_point_two_seconds() 
     assert all(reference.identity == identity for reference in references)
     assert all(reference.speed_mps == pytest.approx(4.0, abs=1e-9) for reference in references)
     assert all(reference.speed_kmh == pytest.approx(14.4, abs=1e-9) for reference in references)
+    assert all(reference.path_length_m == pytest.approx(4.0, abs=1e-9) for reference in references)
     assert all(reference.source == "tumtraf_lidar_annotation_track" for reference in references)
-    assert all(reference.method == "savgol_w5_p2_median_step_speed_v1" for reference in references)
+    assert all(
+        reference.method == "time_resampled_savgol_w5_p2_median_step_speed_v2"
+        for reference in references
+    )
     assert all(
         reference.within_track_speed_sigma_mps == pytest.approx(0.0, abs=1e-9)
         for reference in references
@@ -158,7 +311,36 @@ def test_reference_speed_reports_annotation_track_step_dispersion() -> None:
 
     assert exclusions == []
     assert len(references) == 1
-    assert references[0].within_track_speed_sigma_mps > 0.0
+    assert references[0].within_track_speed_sigma_mps == pytest.approx(1.10136, abs=1e-9)
+
+
+def test_reference_speed_uses_true_time_for_uneven_sampling() -> None:
+    identity = ("R2_S1", "s110_lidar_ouster_south", "uneven-sampling")
+    timestamps_ns = (
+        0,
+        100_000_000,
+        300_000_000,
+        400_000_000,
+        600_000_000,
+        700_000_000,
+        900_000_000,
+        1_000_000_000,
+        1_200_000_000,
+        1_300_000_000,
+        1_500_000_000,
+    )
+    samples = [
+        _sample(identity, timestamp_ns=timestamp_ns, x=4.0 * timestamp_ns / 1e9)
+        for timestamp_ns in timestamps_ns
+    ]
+
+    references, exclusions = derive_lidar_annotation_speeds(samples)
+
+    assert exclusions == []
+    assert len(references) == 1
+    assert references[0].speed_mps == pytest.approx(4.0, abs=1e-9)
+    assert references[0].within_track_speed_sigma_mps == pytest.approx(0.0, abs=1e-9)
+    assert references[0].path_length_m == pytest.approx(6.0, abs=1e-9)
 
 
 def test_identity_keeps_north_and_south_separate_and_excludes_non_allowed_classes() -> None:
@@ -244,7 +426,7 @@ def test_reference_speed_reports_each_quality_gate() -> None:
     assert {exclusion.identity[2]: exclusion.reason for exclusion in exclusions} == {
         "few": "too_few_points",
         "short": "duration_below_1s",
-        "still": "displacement_below_2m",
+        "still": "path_length_below_2m",
     }
 
 
@@ -299,7 +481,7 @@ def _sample(
     )
 
 
-def _r2_payload() -> dict[str, object]:
+def _r2_payload() -> dict[str, Any]:
     return {
         "openlabel": {
             "objects": {"wrong-level-object": {}},
@@ -312,9 +494,14 @@ def _r2_payload() -> dict[str, object]:
                     "parent": "s110_base",
                     "pose_wrt_parent": {"matrix4x4": _matrix4()},
                 },
+                "s110_camera_basler_south1_8mm": {
+                    "parent": "s110_base",
+                    "pose_wrt_parent": {"matrix4x4": _matrix4()},
+                },
             },
             "streams": {
                 "s110_camera_basler_south1_8mm": {
+                    "coordinate_system": "s110_camera_basler_south1_8mm",
                     "stream_properties": {
                         "intrinsics_pinhole": {
                             "camera_matrix_3x4": [

@@ -134,6 +134,11 @@ class IntervalCalibrationFit:
             "p90_radius_ci95",
             _validated_ci95(self.p90_radius_ci95, "p90_radius_ci95"),
         )
+        if (
+            self.p50_radius_ci95[0] > self.p90_radius_ci95[0]
+            or self.p50_radius_ci95[1] > self.p90_radius_ci95[1]
+        ):
+            raise ValueError("P50/P90 confidence interval endpoints must be ordered")
         object.__setattr__(
             self,
             "validation_block_ids",
@@ -141,6 +146,8 @@ class IntervalCalibrationFit:
         )
         if type(self.sample_count) is not int or self.sample_count <= 0:
             raise ValueError("sample_count must be a positive integer")
+        if self.sample_count < len(self.validation_block_ids):
+            raise ValueError("sample_count must cover every validation block")
         if (
             type(self.cluster_bootstrap_iterations) is not int
             or self.cluster_bootstrap_iterations != _BOOTSTRAP_ITERATIONS

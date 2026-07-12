@@ -155,6 +155,8 @@ def prepare_set03_metric_candidate_cache(
     coverage_metadata = _coverage_metadata(
         max_frames=max_frames,
         last_frame_index=last_frame_index,
+        decoded_frame_count=decoded_frame_count,
+        expected_decoded_frames=parameters.expected_decoded_frames,
         truth_events=truth_events,
     )
     if not source_observations:
@@ -290,6 +292,8 @@ def _coverage_metadata(
     *,
     max_frames: int | None,
     last_frame_index: int,
+    decoded_frame_count: int,
+    expected_decoded_frames: int,
     truth_events: Sequence[Any],
 ) -> dict[str, object]:
     anchors: list[int] = []
@@ -317,9 +321,17 @@ def _coverage_metadata(
     max_truth_anchor_frame = max(anchors)
     if max_frames is None and last_frame_index < max_truth_anchor_frame:
         raise ValueError("video ended before the final eligible truth anchor")
+    if decoded_frame_count != last_frame_index:
+        raise ValueError("decoded frame count must equal the final sequential frame index")
+    if max_frames is None and (
+        last_frame_index != expected_decoded_frames
+        or decoded_frame_count != expected_decoded_frames
+    ):
+        raise ValueError(f"video did not reach expected EOF frame {expected_decoded_frames}")
     uncovered_measurements.sort()
     return {
         "full_video_coverage": max_frames is None,
+        "expected_decoded_frame_count": expected_decoded_frames,
         "max_truth_anchor_frame": max_truth_anchor_frame,
         "max_truth_frame_end": max(frame_ends),
         "truth_window_coverage_complete": not uncovered_measurements,

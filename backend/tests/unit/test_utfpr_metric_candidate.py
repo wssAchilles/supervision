@@ -27,6 +27,7 @@ def test_versioned_metric_candidate_parameters_keep_lane_corrections_outside_par
     assert parameters.calibration_trusted is False
     assert parameters.metric_speed_admitted is False
     assert parameters.calibration_quality == 0.0
+    assert parameters.expected_decoded_frames == 24301
 
 
 def test_metric_candidate_projects_unique_lane_points_and_counts_rejections(
@@ -152,6 +153,7 @@ def _write_candidate_config(tmp_path: Path) -> Path:
 dataset_id: utfpr
 set_id: Set03
 pixels_per_meter: 60
+expected_decoded_frames: 24301
 longitudinal_axis: y
 lane_longitudinal_corrections:
   1: 0.972

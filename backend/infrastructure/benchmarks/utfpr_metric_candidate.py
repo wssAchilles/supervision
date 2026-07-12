@@ -19,6 +19,7 @@ _FIELDS = frozenset(
         "dataset_id",
         "set_id",
         "pixels_per_meter",
+        "expected_decoded_frames",
         "longitudinal_axis",
         "lane_longitudinal_corrections",
         "calibration_source",
@@ -62,6 +63,7 @@ _UniqueKeyLoader.add_constructor(
 @dataclass(frozen=True)
 class UTFPRMetricCandidateParameters:
     source_sha256: str
+    expected_decoded_frames: int
     lane_longitudinal_corrections: Mapping[int, float]
     calibration_source: str
     calibration_trusted: bool
@@ -70,6 +72,11 @@ class UTFPRMetricCandidateParameters:
 
     def __post_init__(self) -> None:
         _require_sha256(self.source_sha256, "source_sha256")
+        if (
+            type(self.expected_decoded_frames) is not int
+            or self.expected_decoded_frames != 24301
+        ):
+            raise ValueError("expected_decoded_frames must be integer 24301")
         corrections = _lane_corrections(self.lane_longitudinal_corrections)
         _require_frozen_lane_corrections(corrections)
         object.__setattr__(self, "lane_longitudinal_corrections", corrections)
@@ -111,6 +118,9 @@ def load_utfpr_metric_candidate_parameters(
         raise ValueError("metric candidate config must target UTFPR Set03")
     if type(payload["pixels_per_meter"]) is not int or payload["pixels_per_meter"] != 60:
         raise ValueError("metric candidate pixels_per_meter must be integer 60")
+    expected_decoded_frames = payload["expected_decoded_frames"]
+    if type(expected_decoded_frames) is not int or expected_decoded_frames != 24301:
+        raise ValueError("expected_decoded_frames must be integer 24301")
     if payload["longitudinal_axis"] != "y":
         raise ValueError("metric candidate longitudinal_axis must be y")
     corrections = _lane_corrections(payload["lane_longitudinal_corrections"])
@@ -127,6 +137,7 @@ def load_utfpr_metric_candidate_parameters(
         raise ValueError("metric candidate calibration_quality must be 0.0")
     return UTFPRMetricCandidateParameters(
         source_sha256=hashlib.sha256(source).hexdigest(),
+        expected_decoded_frames=expected_decoded_frames,
         lane_longitudinal_corrections=corrections,
         calibration_source=calibration_source,
         calibration_trusted=False,

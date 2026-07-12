@@ -2,6 +2,7 @@ schema_version: 1
 dataset_id: utfpr
 set_id: Set03
 pixels_per_meter: 60
+expected_decoded_frames: 24301
 longitudinal_axis: y
 lane_longitudinal_corrections:
   1: 0.972

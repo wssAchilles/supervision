@@ -156,6 +156,7 @@ def test_prepare_set03_metric_candidate_cache_writes_untrusted_metric_observatio
     }
     assert manifest["frame_range"] == [1, 2]
     assert manifest["decoded_frame_count"] == 2
+    assert manifest["expected_decoded_frame_count"] == 24301
     assert manifest["observation_frame_range"] == [1, 1]
     assert manifest["max_truth_frame_end"] == 2
     assert manifest["max_truth_anchor_frame"] == 2
@@ -261,6 +262,8 @@ def test_full_video_coverage_records_official_tail_window_without_partial_admiss
     coverage = command._coverage_metadata(
         max_frames=None,
         last_frame_index=24301,
+        decoded_frame_count=24301,
+        expected_decoded_frames=24301,
         truth_events=[
             SimpleNamespace(
                 frame_index=24294,
@@ -285,6 +288,27 @@ def test_full_video_coverage_rejects_decode_before_last_truth_anchor() -> None:
         command._coverage_metadata(
             max_frames=None,
             last_frame_index=24293,
+            decoded_frame_count=24293,
+            expected_decoded_frames=24301,
+            truth_events=[
+                SimpleNamespace(
+                    frame_index=24294,
+                    frame_end=24334,
+                    measurement_id="Set03:Set03_video01.h264:000409",
+                )
+            ],
+        )
+
+
+def test_full_video_coverage_rejects_anchor_covered_but_eof_short() -> None:
+    from ops.evidence import prepare_utfpr_metric_candidate as command
+
+    with pytest.raises(ValueError, match="expected EOF frame 24301"):
+        command._coverage_metadata(
+            max_frames=None,
+            last_frame_index=24294,
+            decoded_frame_count=24294,
+            expected_decoded_frames=24301,
             truth_events=[
                 SimpleNamespace(
                     frame_index=24294,
@@ -326,6 +350,7 @@ def _write_candidate_config(tmp_path: Path) -> Path:
 dataset_id: utfpr
 set_id: Set03
 pixels_per_meter: 60
+expected_decoded_frames: 24301
 longitudinal_axis: y
 lane_longitudinal_corrections:
   1: 0.972

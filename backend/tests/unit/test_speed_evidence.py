@@ -18,6 +18,7 @@ from domain.speed.evidence import (
     export_legacy_ground_truth_rows,
     predicted_crossing_events_from_frame_reports,
 )
+from domain.speed.interval_calibration import IntervalCalibration
 from domain.speed.trajectory_reconstruction import TrajectoryReconstructor
 from domain.speed.view_transformer import ViewTransformer
 
@@ -235,6 +236,28 @@ def test_match_metrics_and_legacy_rows_share_matched_events() -> None:
     assert len(rows) == 2
     assert rows[0]["frame_start"] == 500
     assert rows[0]["frame_end"] == 510
+
+
+def test_match_metrics_apply_profile_interval_calibration() -> None:
+    matches = SpeedGroundTruthMatcher().match(
+        [truth(gt_speed_kmh=50.0)],
+        [prediction(predicted_speed_kmh=52.0, speed_uncertainty_kmh=1.0)],
+        run_id="run-1",
+    )
+
+    uncalibrated = build_match_metrics(matches)
+    calibrated = build_match_metrics(
+        matches,
+        interval_calibration=IntervalCalibration(
+            p50_radius=1.0,
+            p90_radius=2.5,
+        ),
+    )
+
+    assert uncalibrated["p90_interval_coverage"] == 0.0
+    assert calibrated["p50_interval_coverage"] == 0.0
+    assert calibrated["p90_interval_coverage"] == 1.0
+    assert calibrated["mean_interval_width_kmh"] == 5.0
 
 
 def test_matching_sensitivity_reports_fixed_thresholds() -> None:

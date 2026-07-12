@@ -18,6 +18,7 @@ from domain.speed.evidence import (
     SpeedGroundTruthMatcher,
     build_matching_sensitivity,
 )
+from domain.speed.interval_calibration import IntervalCalibration
 from matplotlib.figure import Figure
 from ops.evidence import core as evidence_core
 from ops.evidence.core import (
@@ -736,6 +737,128 @@ def test_evidence_run_is_auditable_and_exports_latex(tmp_path: Path) -> None:
     assert (run_dir / "figures" / "speed_error_summary.png").exists()
     stratified = (run_dir / "stratified_metrics.csv").read_text()
     assert "eligible_group" in stratified
+
+
+def test_evidence_run_persists_and_verifies_interval_calibration(tmp_path: Path) -> None:
+    truths, predictions = _events()
+    predictions = [replace(predictions[0], speed_uncertainty_kmh=1.0)]
+    matches = SpeedGroundTruthMatcher().match(truths, predictions, run_id="fixture-run")
+    calibration = IntervalCalibration(p50_radius=1.0, p90_radius=2.5)
+    configuration = {"input_mode": "predictions", "dataset_split": "dev"}
+    run_dir = tmp_path / "fixture-run"
+
+    write_evidence_run(
+        run_dir,
+        truth_events=truths,
+        matches=matches,
+        profile=SpeedExperimentProfile.default(),
+        provenance={
+            "run_id": "fixture-run",
+            "configuration": configuration,
+            "configuration_hash": canonical_hash(configuration),
+        },
+        interval_calibration=calibration,
+    )
+
+    manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+    metrics = json.loads((run_dir / "metrics.json").read_text(encoding="utf-8"))
+    with (run_dir / "stratified_metrics.csv").open(newline="", encoding="utf-8") as handle:
+        stratified = list(csv.DictReader(handle))
+    calibration_payload = {"p50_radius": 1.0, "p90_radius": 2.5}
+    assert manifest["interval_calibration"] == calibration_payload
+    assert manifest["interval_calibration_hash"] == canonical_hash(calibration_payload)
+    assert metrics["p90_interval_coverage"] == 1.0
+    assert metrics["mean_interval_width_kmh"] == 5.0
+    assert {row["p90_interval_coverage"] for row in stratified} == {"1.0"}
+    assert {row["mean_interval_width_kmh"] for row in stratified} == {"5.0"}
+    assert verify_run(run_dir) == []
+
+
+def test_verify_run_rejects_tampered_interval_calibration(tmp_path: Path) -> None:
+    truths, predictions = _events()
+    matches = SpeedGroundTruthMatcher().match(truths, predictions, run_id="fixture-run")
+    configuration = {"input_mode": "predictions", "dataset_split": "dev"}
+    run_dir = tmp_path / "fixture-run"
+    write_evidence_run(
+        run_dir,
+        truth_events=truths,
+        matches=matches,
+        profile=SpeedExperimentProfile.default(),
+        provenance={
+            "run_id": "fixture-run",
+            "configuration": configuration,
+            "configuration_hash": canonical_hash(configuration),
+        },
+        interval_calibration=IntervalCalibration(1.0, 2.5),
+    )
+    manifest_path = run_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["interval_calibration"]["p90_radius"] = 3.0
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    assert any("interval_calibration_hash mismatch" in error for error in verify_run(run_dir))
+
+
+def test_formal_utfpr_test_interval_run_requires_calibration(tmp_path: Path) -> None:
+    truth = replace(
+        _interval_truth(),
+        clip="set02.mp4",
+        camera_id="utfpr_set02",
+        anchor_bbox_xyxy=(10.0, 20.0, 30.0, 40.0),
+        eligible_group="Set02",
+    )
+    match = SpeedGroundTruthMatch(
+        run_id="fixture-run",
+        status=MatchStatus.MATCHED,
+        clip=truth.clip,
+        camera_id=truth.camera_id,
+        measurement_line=truth.measurement_line,
+        measurement_id=truth.measurement_id,
+        tracker_id=7,
+        gt_speed_kmh=truth.gt_speed_kmh,
+        predicted_speed_kmh=truth.gt_speed_kmh,
+        class_name=truth.class_name,
+        lane_id=truth.lane_id,
+        truth_frame_index=truth.frame_index,
+        speed_uncertainty_kmh=1.0,
+        eligible_group=truth.eligible_group,
+    )
+    configuration = {
+        "dataset_id": "utfpr",
+        "dataset_split": "test",
+        "input_mode": "interval_association",
+    }
+    run_dir = tmp_path / "fixture-run"
+    write_evidence_run(
+        run_dir,
+        truth_events=[truth],
+        matches=[match],
+        profile=SpeedExperimentProfile.default(),
+        provenance={
+            "run_id": "fixture-run",
+            "formal": True,
+            "configuration": configuration,
+            "configuration_hash": canonical_hash(configuration),
+        },
+    )
+
+    assert "formal UTFPR test interval run requires interval_calibration" in verify_run(
+        run_dir,
+        require_formal=True,
+    )
+    manifest_path = run_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    calibration_payload = {
+        "p50_radius": 0.67448975,
+        "p90_radius": 1.64485363,
+    }
+    manifest["interval_calibration"] = calibration_payload
+    manifest["interval_calibration_hash"] = canonical_hash(calibration_payload)
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    assert "formal UTFPR test interval run requires interval_calibration_source" in verify_run(
+        run_dir, require_formal=True
+    )
 
 
 def test_verify_run_detects_modified_output(tmp_path: Path) -> None:

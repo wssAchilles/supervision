@@ -281,6 +281,9 @@ def run_dataset_benchmark(
         run_root = staging / "runs"
         for profile_name in _PROFILES:
             profile = SpeedExperimentProfile.named(profile_name)
+            frozen_profile = (
+                frozen_index.profiles[profile_name] if frozen_index is not None else None
+            )
             truths: list[SpeedGroundTruthEvent] = []
             matches = []
             run_id = f"{attempt_id}-{profile_name}"
@@ -303,6 +306,25 @@ def run_dataset_benchmark(
                 )
             run_dir = run_root / profile_name
             provenance = {**base_provenance, "run_id": run_id}
+            if frozen_profile is not None:
+                assert frozen_index is not None
+                calibration_source = {
+                    "frozen_contract_sha256": frozen_index.contract_sha256,
+                    "frozen_source_hash": frozen_index.source_hash,
+                    "input_sha256": frozen_profile.input_sha256,
+                    "validation_block_ids": list(
+                        frozen_profile.validation_block_ids,
+                    ),
+                    "sample_count": frozen_profile.sample_count,
+                    "cluster_bootstrap": {
+                        "iterations": frozen_profile.cluster_bootstrap_iterations,
+                        "seed": frozen_profile.cluster_bootstrap_seed,
+                    },
+                }
+                provenance["interval_calibration_source"] = calibration_source
+                provenance["interval_calibration_source_hash"] = canonical_hash(
+                    calibration_source,
+                )
             write_evidence_run(
                 run_dir,
                 truth_events=truths,
@@ -310,6 +332,9 @@ def run_dataset_benchmark(
                 profile=profile,
                 provenance=provenance,
                 acceptance_policy=(protocol.acceptance_policy if protocol is not None else None),
+                interval_calibration=(
+                    frozen_profile.calibration if frozen_profile is not None else None
+                ),
             )
             run_dirs.append(run_dir)
 

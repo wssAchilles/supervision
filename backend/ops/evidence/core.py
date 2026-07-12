@@ -28,6 +28,7 @@ from domain.speed.evidence import (
     SpeedGroundTruthMatch,
     build_match_metrics,
 )
+from domain.speed.interval_calibration import IntervalCalibration
 
 from ops.evidence.publish import rename_directory_noreplace
 
@@ -611,21 +612,32 @@ def write_evidence_run(
     provenance: Mapping[str, Any],
     matching_sensitivity: list[dict[str, Any]] | None = None,
     acceptance_policy: EvidenceAcceptancePolicy | None = None,
+    interval_calibration: IntervalCalibration | None = None,
 ) -> dict[str, Any]:
     truths = list(truth_events)
     match_rows = list(matches)
+    metrics = build_match_metrics(
+        match_rows,
+        interval_calibration=interval_calibration,
+    )
     run_dir.mkdir(parents=True, exist_ok=False)
     write_truth_events_csv(run_dir / "truth_events.csv", truths)
     _write_csv(run_dir / "match_results.csv", [asdict(item) for item in match_rows])
-    _write_json(run_dir / "metrics.json", build_match_metrics(match_rows))
-    _write_csv(run_dir / "stratified_metrics.csv", _stratified_metrics(match_rows))
+    _write_json(run_dir / "metrics.json", metrics)
+    _write_csv(
+        run_dir / "stratified_metrics.csv",
+        _stratified_metrics(
+            match_rows,
+            interval_calibration=interval_calibration,
+        ),
+    )
     _write_csv(
         run_dir / "exclusions.csv",
         [asdict(item) for item in match_rows if item.status is not MatchStatus.MATCHED],
     )
     _write_json(
         run_dir / "ablation.json",
-        {"profile": profile.name, "metrics": build_match_metrics(match_rows)},
+        {"profile": profile.name, "metrics": metrics},
     )
     output_names = [
         "truth_events.csv",
@@ -646,6 +658,13 @@ def write_evidence_run(
         "output_file_hashes": {name: sha256_file(run_dir / name) for name in output_names},
         **dict(provenance),
     }
+    if interval_calibration is not None:
+        calibration_payload = {
+            "p50_radius": interval_calibration.p50_radius,
+            "p90_radius": interval_calibration.p90_radius,
+        }
+        manifest["interval_calibration"] = calibration_payload
+        manifest["interval_calibration_hash"] = canonical_hash(calibration_payload)
     if acceptance_policy is not None:
         policy_payload = acceptance_policy.to_manifest()
         manifest["acceptance_policy"] = policy_payload
@@ -700,10 +719,36 @@ def verify_run(
             errors.append("configuration hash mismatch")
         else:
             interval_run = configuration.get("input_mode") == "interval_association"
+            if (
+                formal_state
+                and interval_run
+                and configuration.get("dataset_id") == "utfpr"
+                and configuration.get("dataset_split") == "test"
+            ):
+                if (
+                    "interval_calibration" not in manifest
+                    or "interval_calibration_hash" not in manifest
+                ):
+                    errors.append(
+                        "formal UTFPR test interval run requires interval_calibration",
+                    )
+                if (
+                    "interval_calibration_source" not in manifest
+                    or "interval_calibration_source_hash" not in manifest
+                ):
+                    errors.append(
+                        "formal UTFPR test interval run requires interval_calibration_source",
+                    )
+                else:
+                    try:
+                        _validate_interval_calibration_source(manifest)
+                    except ValueError as exc:
+                        errors.append(f"invalid interval_calibration_source: {exc}")
             errors.extend(
                 _verify_match_metrics(
                     run_dir,
                     "formal interval" if interval_run else "formal point",
+                    manifest,
                 )
             )
             if interval_run:
@@ -810,15 +855,82 @@ def _verify_interval_run_semantics(run_dir: Path) -> list[str]:
     return errors
 
 
-def _verify_match_metrics(run_dir: Path, label: str) -> list[str]:
+def _verify_match_metrics(
+    run_dir: Path,
+    label: str,
+    manifest: Mapping[str, Any],
+) -> list[str]:
     try:
         matches = load_match_results_csv(run_dir / "match_results.csv")
         metrics = _read_json_object(run_dir / "metrics.json", "metrics.json")
+        interval_calibration = _interval_calibration_from_manifest(manifest)
     except (csv.Error, KeyError, OSError, UnicodeError, ValueError) as exc:
         return [f"{label} run validation failed: {exc}"]
-    if metrics != build_match_metrics(matches):
+    if metrics != build_match_metrics(
+        matches,
+        interval_calibration=interval_calibration,
+    ):
         return [f"{label} metrics differ from match_results.csv"]
     return []
+
+
+def _interval_calibration_from_manifest(
+    manifest: Mapping[str, Any],
+) -> IntervalCalibration | None:
+    payload = manifest.get("interval_calibration")
+    calibration_hash = manifest.get("interval_calibration_hash")
+    if payload is None and calibration_hash is None:
+        return None
+    if not isinstance(payload, Mapping) or set(payload) != {"p50_radius", "p90_radius"}:
+        raise ValueError("interval_calibration must contain p50_radius and p90_radius")
+    if calibration_hash != canonical_hash(payload):
+        raise ValueError("interval_calibration_hash mismatch")
+    return IntervalCalibration(
+        p50_radius=payload["p50_radius"],
+        p90_radius=payload["p90_radius"],
+    )
+
+
+def _validate_interval_calibration_source(manifest: Mapping[str, Any]) -> None:
+    source = manifest.get("interval_calibration_source")
+    expected_fields = {
+        "frozen_contract_sha256",
+        "frozen_source_hash",
+        "input_sha256",
+        "validation_block_ids",
+        "sample_count",
+        "cluster_bootstrap",
+    }
+    if not isinstance(source, Mapping) or set(source) != expected_fields:
+        raise ValueError("fields differ from schema version 1")
+    if manifest.get("interval_calibration_source_hash") != canonical_hash(source):
+        raise ValueError("hash mismatch")
+    for field_name in (
+        "frozen_contract_sha256",
+        "frozen_source_hash",
+        "input_sha256",
+    ):
+        if not _is_lower_sha256(source[field_name]):
+            raise ValueError(f"{field_name} must be a lowercase SHA256")
+    if source["frozen_contract_sha256"] != manifest.get("statistical_protocol_hash"):
+        raise ValueError("frozen contract differs from statistical protocol")
+    block_ids = source["validation_block_ids"]
+    if (
+        not isinstance(block_ids, list)
+        or len(block_ids) < 2
+        or not all(isinstance(block_id, str) for block_id in block_ids)
+        or block_ids != sorted(set(block_ids))
+    ):
+        raise ValueError("validation_block_ids must be unique, sorted, and contain two blocks")
+    sample_count = source["sample_count"]
+    if type(sample_count) is not int or sample_count < len(block_ids):
+        raise ValueError("sample_count must cover every validation block")
+    bootstrap = source["cluster_bootstrap"]
+    if not isinstance(bootstrap, Mapping) or dict(bootstrap) != {
+        "iterations": 10_000,
+        "seed": 0,
+    }:
+        raise ValueError("cluster_bootstrap must use 10000 iterations and seed 0")
 
 
 def _verify_interval_match_rows(
@@ -1322,7 +1434,11 @@ def _truth_source_is_proxy(source: str) -> bool:
     return normalized in _PROXY_GROUND_TRUTH_SOURCES
 
 
-def _stratified_metrics(matches: list[SpeedGroundTruthMatch]) -> list[dict[str, Any]]:
+def _stratified_metrics(
+    matches: list[SpeedGroundTruthMatch],
+    *,
+    interval_calibration: IntervalCalibration | None = None,
+) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     dimensions = {
         "location_id": lambda item: item.camera_id.rsplit("_", 1)[0],
@@ -1338,7 +1454,16 @@ def _stratified_metrics(matches: list[SpeedGroundTruthMatch]) -> list[dict[str, 
         for item in matches:
             groups.setdefault(getter(item), []).append(item)
         for value, group in sorted(groups.items()):
-            rows.append({"dimension": dimension, "value": value, **build_match_metrics(group)})
+            rows.append(
+                {
+                    "dimension": dimension,
+                    "value": value,
+                    **build_match_metrics(
+                        group,
+                        interval_calibration=interval_calibration,
+                    ),
+                }
+            )
     return rows
 
 

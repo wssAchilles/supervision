@@ -784,6 +784,7 @@ def test_formal_runner_loads_each_bundle_once_and_writes_four_cross_bundle_runs(
     _patch_fixture_config_and_clean_repo(monkeypatch, fixture)
     load_calls: list[str] = []
     replay_calls: list[tuple[str, str]] = []
+    calibration_calls: list[tuple[str, object]] = []
     lifecycle: list[str] = []
     real_load = run_dataset_benchmark.load_observation_cache
     real_replay = run_dataset_benchmark.replay_observations
@@ -841,6 +842,9 @@ def test_formal_runner_loads_each_bundle_once_and_writes_four_cross_bundle_runs(
 
     def tracked_write(run_dir: Path, **kwargs: Any) -> dict[str, Any]:
         lifecycle.append(f"write:{run_dir.name}")
+        calibration_calls.append(
+            (kwargs["profile"].name, kwargs.get("interval_calibration")),
+        )
         return real_write(run_dir, **kwargs)
 
     def tracked_verify(run_dir: Path, **kwargs: Any) -> list[str]:
@@ -879,6 +883,10 @@ def test_formal_runner_loads_each_bundle_once_and_writes_four_cross_bundle_runs(
         *(f"write:{profile}" for profile in _PROFILES),
         *(f"verify:{profile}" for profile in _PROFILES),
     ]
+    frozen_index = FrozenRunIndex.from_yaml(fixture.frozen_index_path)
+    assert calibration_calls == [
+        (profile, frozen_index.profiles[profile].calibration) for profile in _PROFILES
+    ]
     run_dirs = [attempt / "runs" / profile for profile in _PROFILES]
     assert all(path.is_dir() for path in run_dirs)
     assert (attempt / "aggregate" / "ablation.json").is_file()
@@ -888,12 +896,25 @@ def test_formal_runner_loads_each_bundle_once_and_writes_four_cross_bundle_runs(
     expected_cache_scalar = canonical_hash(fixture.cache_hashes)
     expected_association_scalar = canonical_hash(fixture.association_hashes)
     expected_keys = sorted(fixture.cache_hashes)
-    for manifest in manifests:
+    for profile, manifest in zip(_PROFILES, manifests, strict=True):
+        frozen_profile = frozen_index.profiles[profile]
         assert list(manifest["observation_cache_hashes"]) == expected_keys
         assert list(manifest["association_hashes"]) == expected_keys
         assert list(manifest["dataset_file_hashes"]) == expected_keys
         assert manifest["observation_cache_hash"] == expected_cache_scalar
         assert manifest["association_hash"] == expected_association_scalar
+        calibration_source = {
+            "frozen_contract_sha256": frozen_index.contract_sha256,
+            "frozen_source_hash": frozen_index.source_hash,
+            "input_sha256": frozen_profile.input_sha256,
+            "validation_block_ids": list(frozen_profile.validation_block_ids),
+            "sample_count": frozen_profile.sample_count,
+            "cluster_bootstrap": {"iterations": 10_000, "seed": 0},
+        }
+        assert manifest["interval_calibration_source"] == calibration_source
+        assert manifest["interval_calibration_source_hash"] == canonical_hash(
+            calibration_source,
+        )
         assert manifest["formal_finalized"] is True
         assert manifest["formal_status"] == "verified"
 

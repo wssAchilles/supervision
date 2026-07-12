@@ -9,6 +9,8 @@ from typing import Any
 
 from scipy.optimize import linear_sum_assignment
 
+from domain.speed.interval_calibration import IntervalCalibration
+
 
 class MatchStatus(StrEnum):
     MATCHED = "matched"
@@ -418,7 +420,16 @@ class SpeedExperimentProfile:
             raise ValueError(f"unknown speed experiment profile: {name}") from exc
 
 
-def build_match_metrics(matches: Iterable[SpeedGroundTruthMatch]) -> dict[str, Any]:
+def build_match_metrics(
+    matches: Iterable[SpeedGroundTruthMatch],
+    *,
+    interval_calibration: IntervalCalibration | None = None,
+) -> dict[str, Any]:
+    if interval_calibration is not None and not isinstance(
+        interval_calibration,
+        IntervalCalibration,
+    ):
+        raise ValueError("interval_calibration must be IntervalCalibration")
     rows = list(matches)
     matched = [row for row in rows if row.status is MatchStatus.MATCHED]
     truth_count = sum(
@@ -462,8 +473,10 @@ def build_match_metrics(matches: Iterable[SpeedGroundTruthMatch]) -> dict[str, A
     uncertainties = [
         float(row.speed_uncertainty_kmh) for row in matched if row.speed_uncertainty_kmh is not None
     ]
-    p50_hits = sum(_interval_hit(row, 0.67448975) for row in matched)
-    p90_hits = sum(_interval_hit(row, 1.64485363) for row in matched)
+    p50_radius = interval_calibration.p50_radius if interval_calibration is not None else 0.67448975
+    p90_radius = interval_calibration.p90_radius if interval_calibration is not None else 1.64485363
+    p50_hits = sum(_interval_hit(row, p50_radius) for row in matched)
+    p90_hits = sum(_interval_hit(row, p90_radius) for row in matched)
     rmse = math.sqrt(mean(value * value for value in signed))
     mean_uncertainty = mean(uncertainties) if uncertainties else None
     return {
@@ -489,7 +502,7 @@ def build_match_metrics(matches: Iterable[SpeedGroundTruthMatch]) -> dict[str, A
         "within_10_kmh_ratio": _within_ratio(absolute, 10.0),
         "p50_interval_coverage": p50_hits / len(uncertainties) if uncertainties else None,
         "p90_interval_coverage": p90_hits / len(uncertainties) if uncertainties else None,
-        "mean_interval_width_kmh": 2 * 1.64485363 * mean(uncertainties) if uncertainties else None,
+        "mean_interval_width_kmh": 2 * p90_radius * mean(uncertainties) if uncertainties else None,
         "mean_predicted_uncertainty_kmh": mean_uncertainty,
         "uncertainty_calibration_ratio": (
             rmse / max(mean_uncertainty, 1e-9) if mean_uncertainty is not None else None

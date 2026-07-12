@@ -1,0 +1,272 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from domain.speed.evidence import AssociationStatus
+from ops.evidence.core import (
+    association_artifact_hash,
+    canonical_hash,
+    load_ground_truth_associations_csv,
+    load_observation_cache,
+    load_truth_events_csv,
+    sha256_file,
+    write_observation_cache,
+)
+
+
+def test_prepare_set03_validation_bundle_preserves_denominator_and_excludes_tail_window(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ops.evidence import prepare_utfpr_set03_validation as command
+
+    fixture = _write_fixture(tmp_path)
+    monkeypatch.setattr(
+        command,
+        "load_utfpr_pilot_config",
+        lambda path, *, set_id: SimpleNamespace(
+            source_hash=sha256_file(path),
+            min_anchor_coverage=0.90,
+            ambiguity_coverage_margin=0.05,
+        )
+        if set_id == "Set01"
+        else None,
+    )
+
+    bundle_hash = command.prepare_set03_validation_bundle(
+        fixture.config_path,
+        cache_dir=fixture.cache_dir,
+        truth_path=fixture.truth_path,
+        output_dir=fixture.output_dir,
+    )
+
+    manifest_path = fixture.output_dir / "validation_bundle_manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    truths = load_truth_events_csv(fixture.output_dir / "truth_events.csv")
+    associations = load_ground_truth_associations_csv(
+        fixture.output_dir / "associations.csv"
+    )
+    copied_observations, copied_cache_hash = load_observation_cache(
+        fixture.output_dir / "observation_cache"
+    )
+
+    assert bundle_hash == sha256_file(manifest_path)
+    assert len(truths) == manifest["eligible_truth_count"] == 2
+    assert len(copied_observations) == 2
+    assert copied_cache_hash == manifest["observation_cache_hash"]
+    assert [item.status for item in associations] == [
+        AssociationStatus.ASSOCIATED,
+        AssociationStatus.UNMATCHED,
+    ]
+    assert associations[1].exclusion_reason == "truth_window_outside_decoded_range"
+    assert manifest["association_artifact_hash"] == association_artifact_hash(
+        fixture.output_dir / "associations.csv"
+    )
+    assert manifest["association_status_counts"] == {"associated": 1, "unmatched": 1}
+    assert manifest["association_policy"] == {
+        "ambiguity_coverage_margin": 0.05,
+        "min_anchor_coverage": 0.9,
+    }
+    assert manifest["forced_window_exclusion_count"] == 1
+    assert manifest["candidate_only"] is True
+    assert manifest["calibration_trusted"] is False
+    assert manifest["metric_speed_admitted"] is False
+    assert manifest["formal_runner_admitted"] is False
+
+
+def test_prepare_set03_validation_bundle_rejects_uncovered_truth_hash_drift(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ops.evidence import prepare_utfpr_set03_validation as command
+
+    fixture = _write_fixture(tmp_path)
+    _rewrite_cache_manifest(
+        fixture.cache_dir,
+        {"uncovered_truth_window_ids_hash": "0" * 64},
+    )
+    monkeypatch.setattr(
+        command,
+        "load_utfpr_pilot_config",
+        lambda path, *, set_id: SimpleNamespace(
+            source_hash=sha256_file(path),
+            min_anchor_coverage=0.90,
+            ambiguity_coverage_margin=0.05,
+        ),
+    )
+
+    with pytest.raises(ValueError, match="uncovered truth window hash"):
+        command.prepare_set03_validation_bundle(
+            fixture.config_path,
+            cache_dir=fixture.cache_dir,
+            truth_path=fixture.truth_path,
+            output_dir=fixture.output_dir,
+        )
+
+    assert not fixture.output_dir.exists()
+    assert not list(tmp_path.glob(".*.part"))
+
+
+def test_prepare_set03_validation_bundle_rejects_clip_drift(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ops.evidence import prepare_utfpr_set03_validation as command
+
+    fixture = _write_fixture(tmp_path)
+    drifted_clip = "other.h264"
+    _rewrite_cache_manifest(
+        fixture.cache_dir,
+        {
+            "clip": drifted_clip,
+            "uncovered_truth_window_ids_hash": canonical_hash(
+                {"measurement_ids": [f"Set03:{drifted_clip}:000002"]}
+            ),
+        },
+    )
+    monkeypatch.setattr(
+        command,
+        "load_utfpr_pilot_config",
+        lambda path, *, set_id: SimpleNamespace(
+            source_hash=sha256_file(path),
+            min_anchor_coverage=0.90,
+            ambiguity_coverage_margin=0.05,
+        ),
+    )
+
+    with pytest.raises(ValueError, match="candidate cache clip"):
+        command.prepare_set03_validation_bundle(
+            fixture.config_path,
+            cache_dir=fixture.cache_dir,
+            truth_path=fixture.truth_path,
+            output_dir=fixture.output_dir,
+        )
+
+
+class _Fixture:
+    def __init__(
+        self,
+        *,
+        config_path: Path,
+        cache_dir: Path,
+        truth_path: Path,
+        output_dir: Path,
+    ) -> None:
+        self.config_path = config_path
+        self.cache_dir = cache_dir
+        self.truth_path = truth_path
+        self.output_dir = output_dir
+
+
+def _write_fixture(tmp_path: Path) -> _Fixture:
+    config_path = tmp_path / "utfpr_evidence.yaml"
+    config_path.write_text("frozen-config\n", encoding="utf-8")
+    truth_path = tmp_path / "Set03_video01.xml"
+    truth_path.write_text(
+        """<GroundTruthRoot><gtruth>
+  <vehicle iframe="2" lane="1" moto="False" plate="True" radar="True">
+    <region x="10" y="10" w="5" h="5" />
+    <radar frame_start="2" frame_end="3" speed="40.0" />
+  </vehicle>
+  <vehicle iframe="24294" lane="2" moto="False" plate="True" radar="True">
+    <region x="50" y="50" w="5" h="5" />
+    <radar frame_start="24294" frame_end="24334" speed="49.81" />
+  </vehicle>
+</gtruth></GroundTruthRoot>
+""",
+        encoding="utf-8",
+    )
+    clip = "Set03_video01.h264"
+    uncovered_id = f"Set03:{clip}:000002"
+    cache_dir = tmp_path / "candidate-cache"
+    write_observation_cache(
+        cache_dir,
+        [
+            _observation(2, 1, [0.0, 0.0, 30.0, 30.0]),
+            _observation(24294, 2, [40.0, 40.0, 70.0, 70.0]),
+        ],
+        {
+            "dataset_id": "utfpr",
+            "set_id": "Set03",
+            "split": "validation",
+            "clip": clip,
+            "camera_id": "utfpr_set03",
+            "candidate_only": True,
+            "pilot_only": False,
+            "calibration_trusted": False,
+            "metric_speed_admitted": False,
+            "calibration_source": "utfpr_official_ipm_60px_per_m_candidate",
+            "calibration_mode": "utfpr_official_ipm_60px_per_m_candidate",
+            "metric_units": "meters_candidate_untrusted",
+            "frame_range": [1, 24301],
+            "decoded_frame_count": 24301,
+            "expected_decoded_frame_count": 24301,
+            "max_truth_anchor_frame": 24294,
+            "max_truth_frame_end": 24334,
+            "full_video_coverage": True,
+            "truth_window_coverage_complete": False,
+            "uncovered_truth_window_count": 1,
+            "uncovered_truth_window_ids_hash": canonical_hash(
+                {"measurement_ids": [uncovered_id]}
+            ),
+            "truth_hash": sha256_file(truth_path),
+            "utfpr_config_sha256": sha256_file(config_path),
+            "model_hash": "1" * 64,
+            "video_hash": "2" * 64,
+            "asset_manifest_sha256": "3" * 64,
+            "lanes_sha256": "4" * 64,
+            "matrix_sha256": "5" * 64,
+            "candidate_parameters_sha256": "6" * 64,
+            "calibration_config_hash": "7" * 64,
+            "detector_config": {"model_name": "yolo11n.pt"},
+            "tracker_config": {"type": "ByteTrack", "frame_rate": 30.15},
+            "command": "fixture",
+        },
+    )
+    return _Fixture(
+        config_path=config_path,
+        cache_dir=cache_dir,
+        truth_path=truth_path,
+        output_dir=tmp_path / "validation-bundle",
+    )
+
+
+def _rewrite_cache_manifest(cache_dir: Path, updates: dict[str, object]) -> None:
+    observations, _ = load_observation_cache(cache_dir)
+    manifest_path = cache_dir / "cache_manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest.update(updates)
+    metadata = {
+        key: value
+        for key, value in manifest.items()
+        if key not in {"count", "observation_cache_hash"}
+    }
+    manifest["observation_cache_hash"] = canonical_hash(
+        {"metadata": metadata, "observations": observations}
+    )
+    manifest_path.write_text(
+        json.dumps(manifest, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+
+
+def _observation(
+    frame_index: int,
+    tracker_id: int,
+    bbox: list[float],
+) -> dict[str, object]:
+    return {
+        "frame_index": frame_index,
+        "timestamp_s": frame_index / 30.15,
+        "tracker_id": tracker_id,
+        "class_id": 2,
+        "class_name": "car",
+        "bbox": bbox,
+        "detection_confidence": 0.9,
+        "ground_contact_point": [(bbox[0] + bbox[2]) / 2.0, bbox[3]],
+        "world_point": [(bbox[0] + bbox[2]) / 2.0, bbox[3]],
+        "calibration_quality": 0.0,
+    }

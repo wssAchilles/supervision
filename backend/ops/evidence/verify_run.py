@@ -44,6 +44,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--run-dir", type=Path, required=True)
     parser.add_argument("--require-clean", action="store_true")
     parser.add_argument("--require-final", action="store_true")
+    parser.add_argument("--require-formal", action="store_true")
     parser.add_argument("--formal-protocol", type=Path)
     parser.add_argument("--association-file", type=Path)
     parser.add_argument("--statistical-protocol", type=Path)
@@ -60,9 +61,10 @@ def main(argv: Sequence[str] | None = None) -> None:
         args.association_file,
         args.statistical_protocol,
     )
-    if (formal_state or any(path is not None for path in anchor_paths)) and any(
-        path is None for path in anchor_paths
-    ):
+    requires_formal_anchors = args.require_formal or formal_state or any(
+        path is not None for path in anchor_paths
+    )
+    if requires_formal_anchors and any(path is None for path in anchor_paths):
         raise SystemExit(_FORMAL_ANCHOR_ERROR)
     protocol = (
         FormalRunProtocol.from_yaml(args.formal_protocol)
@@ -74,6 +76,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         require_clean=args.require_clean,
         require_final=args.require_final
         or (protocol is not None and requires_final_acceptance(protocol)),
+        require_formal=requires_formal_anchors,
         expected_policy=protocol.acceptance_policy if protocol is not None else None,
     )
     interval_association = False

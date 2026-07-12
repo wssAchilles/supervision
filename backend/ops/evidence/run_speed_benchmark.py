@@ -306,6 +306,7 @@ def _run(argv: Sequence[str] | None = None) -> Path:
             run_dir,
             require_clean=True,
             require_final=requires_final_acceptance(formal_protocol),
+            require_formal=True,
             expected_policy=formal_protocol.acceptance_policy,
         )
         finalize_evidence_run(run_dir, verification_errors=verification_errors)

@@ -658,6 +658,7 @@ def verify_run(
     *,
     require_clean: bool = False,
     require_final: bool = False,
+    require_formal: bool = False,
     expected_policy: EvidenceAcceptancePolicy | None = None,
 ) -> list[str]:
     manifest_path = run_dir / "manifest.json"
@@ -672,8 +673,11 @@ def verify_run(
     except ValueError as exc:
         return [str(exc)]
     errors: list[str] = []
-    formal_state = manifest_has_formal_state(manifest)
-    if formal_state and manifest.get("formal") is not True:
+    manifest_formal_state = manifest_has_formal_state(manifest)
+    formal_state = manifest_formal_state or require_formal
+    if require_formal and manifest.get("formal") is not True:
+        errors.append("formal verification requires formal=true")
+    elif manifest_formal_state and manifest.get("formal") is not True:
         errors.append("formal run manifest cannot be downgraded")
     truth_match_validation: tuple[
         list[dict[str, str]],

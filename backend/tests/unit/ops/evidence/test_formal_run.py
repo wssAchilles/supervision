@@ -560,6 +560,68 @@ def test_verify_rejects_formal_provenance_after_state_fields_removed(
         verify_run_command.main(["--run-dir", str(run_dir)])
 
 
+def test_require_final_rejects_formal_manifest_after_all_markers_removed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paths = _formal_cli_fixture(tmp_path)
+    run_dir = _run_formal_fixture(paths, monkeypatch)
+    manifest_path = run_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    for field_name in (
+        *core_module._FORMAL_STATE_FIELDS,
+        "dataset_split",
+        "association_hash",
+        "acceptance_policy",
+        "acceptance_policy_hash",
+    ):
+        manifest.pop(field_name, None)
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    errors = verify_run(run_dir, require_final=True, require_formal=True)
+    assert "formal verification requires formal=true" in errors
+    with pytest.raises(
+        SystemExit,
+        match=(
+            "formal run verification requires --formal-protocol, "
+            "--association-file and --statistical-protocol"
+        ),
+    ):
+        verify_run_command.main(["--run-dir", str(run_dir), "--require-formal"])
+
+
+def test_verify_cli_require_final_preserves_nonformal_mode(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run_dir = tmp_path / "nonformal-run"
+    run_dir.mkdir()
+    (run_dir / "manifest.json").write_text(
+        json.dumps({"output_file_hashes": {}}),
+        encoding="utf-8",
+    )
+    captured: dict[str, bool] = {}
+
+    def capture_verify_run(
+        _run_dir: Path,
+        *,
+        require_final: bool = False,
+        require_formal: bool = False,
+        **_kwargs: object,
+    ) -> list[str]:
+        captured["require_final"] = require_final
+        captured["require_formal"] = require_formal
+        return []
+
+    monkeypatch.setattr(verify_run_command, "verify_run", capture_verify_run)
+
+    assert (
+        verify_run_command.main(["--run-dir", str(run_dir), "--require-final"])
+        is None
+    )
+    assert captured == {"require_final": True, "require_formal": False}
+
+
 @pytest.mark.parametrize(
     ("path_key", "message"),
     [

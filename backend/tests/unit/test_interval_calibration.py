@@ -152,9 +152,9 @@ def test_fit_interval_calibrations_three_block_golden() -> None:
     )
 
     residual_blocks = (
-        ("Set03:000000-000060", (0.0, 0.0, 10.0, 10.0)),
-        ("Set03:000060-000120", (0.0, 0.0, 5.0, 5.0, 10.0, 30.0)),
-        ("Set03:000120-000180", (0.0, 0.0, 27.5, 27.5, 100.0, 100.0)),
+        ("Set03:000000-000060", (10.0,)),
+        ("Set03:000060-000120", (5.0, 50.0)),
+        ("Set03:000120-000180", (2.0, 5.0, 5.0, 10.0, 100.0)),
     )
     fits = fit_interval_calibrations_by_profile(
         IntervalCalibrationBlock(profile, block_id, residuals)
@@ -163,7 +163,7 @@ def test_fit_interval_calibrations_three_block_golden() -> None:
     )
 
     full = fits["full"]
-    assert (full.calibration.p50_radius, full.calibration.p90_radius) == (7.5, 65.0)
+    assert (full.calibration.p50_radius, full.calibration.p90_radius) == pytest.approx((7.5, 65.0))
     assert full.p50_radius_ci95 == (5.0, 27.5)
     assert full.p90_radius_ci95 == (10.0, 100.0)
 

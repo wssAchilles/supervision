@@ -28,6 +28,7 @@ _FIELDS = frozenset(
     }
 )
 _LANE_IDS = (1, 2, 3)
+_FROZEN_LANE_CORRECTIONS = {1: 0.972, 2: 0.933, 3: 0.901}
 
 
 class _UniqueKeyLoader(yaml.SafeLoader):
@@ -69,11 +70,9 @@ class UTFPRMetricCandidateParameters:
 
     def __post_init__(self) -> None:
         _require_sha256(self.source_sha256, "source_sha256")
-        object.__setattr__(
-            self,
-            "lane_longitudinal_corrections",
-            _lane_corrections(self.lane_longitudinal_corrections),
-        )
+        corrections = _lane_corrections(self.lane_longitudinal_corrections)
+        _require_frozen_lane_corrections(corrections)
+        object.__setattr__(self, "lane_longitudinal_corrections", corrections)
         if self.calibration_source != "utfpr_official_ipm_60px_per_m_candidate":
             raise ValueError("unexpected metric candidate calibration_source")
         if self.calibration_trusted is not False:
@@ -115,6 +114,7 @@ def load_utfpr_metric_candidate_parameters(
     if payload["longitudinal_axis"] != "y":
         raise ValueError("metric candidate longitudinal_axis must be y")
     corrections = _lane_corrections(payload["lane_longitudinal_corrections"])
+    _require_frozen_lane_corrections(corrections)
     calibration_source = payload["calibration_source"]
     if calibration_source != "utfpr_official_ipm_60px_per_m_candidate":
         raise ValueError("unexpected metric candidate calibration_source")
@@ -192,6 +192,11 @@ def _lane_corrections(value: object) -> Mapping[int, float]:
             raise ValueError(f"lane {lane_id} correction must be at most 1.0")
         corrections[lane_id] = float(correction)
     return MappingProxyType(corrections)
+
+
+def _require_frozen_lane_corrections(corrections: Mapping[int, float]) -> None:
+    if dict(corrections) != _FROZEN_LANE_CORRECTIONS:
+        raise ValueError("lane corrections must match the frozen schema v1 values")
 
 
 def _require_sha256(value: object, field_name: str) -> None:

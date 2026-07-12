@@ -4,18 +4,20 @@ import argparse
 import hashlib
 import shutil
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any, cast
 
+from infrastructure.benchmarks.utfpr import UTFPRSpeedAdapter
 from infrastructure.benchmarks.utfpr_geometry import load_utfpr_geometry
 from infrastructure.benchmarks.utfpr_metric_candidate import (
     load_utfpr_metric_candidate_parameters,
     project_metric_candidate_observations,
 )
-from infrastructure.cv.video_processor import OpenCVVideoFrameSource
+from infrastructure.cv.video_processor import OpenCVVideoFrameSource, VideoFrame
 
 from ops.evidence.core import canonical_hash, sha256_file, write_observation_cache
+from ops.evidence.fetch_drive_asset import DriveAsset, load_manifest
 from ops.evidence.prepare_utfpr import (
     build_utfpr_pilot_processor,
     collect_evidence_observations,
@@ -23,6 +25,18 @@ from ops.evidence.prepare_utfpr import (
     load_utfpr_pilot_config,
 )
 from ops.evidence.publish import rename_directory_noreplace
+
+_GEOMETRY_DATASET_ID = "utfpr_official_set03_geometry"
+_GEOMETRY_ASSETS = {
+    "Set03_lanes.xml": (
+        "utfpr/Set03/lanes.xml",
+        "official_lane_geometry",
+    ),
+    "Set03_matrix.txt": (
+        "utfpr/Set03/matrix.txt",
+        "official_ipm_matrix",
+    ),
+}
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -69,7 +83,16 @@ def prepare_set03_metric_candidate_cache(
     runtime = load_utfpr_pilot_config(config_path, set_id="Set01")
     if runtime.source_hash != config_hash:
         raise ValueError("UTFPR config changed while loading")
+    asset_manifest_hash = _regular_file_hash(
+        runtime.asset_manifest_path,
+        "thesis dataset manifest",
+    )
     set03 = _set03_config(load_utfpr_dataset_sets(config_path))
+    if (
+        _regular_file_hash(runtime.asset_manifest_path, "thesis dataset manifest")
+        != asset_manifest_hash
+    ):
+        raise ValueError("thesis dataset manifest changed while loading")
     if model_path.name != runtime.model_name:
         raise ValueError(f"model file name must be {runtime.model_name}")
     video_path = data_root / set03.video_asset.local_path
@@ -77,13 +100,26 @@ def prepare_set03_metric_candidate_cache(
     video_hash = _verify_asset(video_path, set03.video_asset, "Set03 video")
     truth_hash = _verify_asset(truth_path, set03.truth_asset, "Set03 truth")
     model_hash = _regular_file_hash(model_path, "model")
-    lanes_hash = _regular_file_hash(lanes_path, "lanes")
-    matrix_hash = _regular_file_hash(matrix_path, "matrix")
+    lanes_hash, matrix_hash = _load_set03_geometry_assets(
+        runtime.asset_manifest_path,
+        data_root=data_root,
+        lanes_path=lanes_path,
+        matrix_path=matrix_path,
+    )
     parameters_hash = _regular_file_hash(parameters_path, "candidate parameters")
     parameters = load_utfpr_metric_candidate_parameters(parameters_path)
     if parameters.source_sha256 != parameters_hash:
         raise ValueError("candidate parameters changed while loading")
     geometry = load_utfpr_geometry(lanes_path, matrix_path)
+    truth_events = UTFPRSpeedAdapter().load_ground_truth(
+        truth_path,
+        set_id=set03.set_id,
+        clip=video_path.name,
+    )
+    truth_frame_ends = [event.frame_end for event in truth_events if event.frame_end is not None]
+    if not truth_frame_ends:
+        raise ValueError("UTFPR Set03 has no eligible truth windows")
+    max_truth_frame_end = max(truth_frame_ends)
     processor = build_utfpr_pilot_processor(
         video_path,
         model_path=model_path,
@@ -96,10 +132,32 @@ def prepare_set03_metric_candidate_cache(
         max_frames=max_frames,
         fps_override=runtime.fps_override,
     )
+    first_frame_index: int | None = None
+    last_frame_index: int | None = None
+    decoded_frame_count = 0
+
+    def frames_with_range() -> Iterable[VideoFrame]:
+        nonlocal first_frame_index, last_frame_index, decoded_frame_count
+        for frame in frame_source.frames():
+            if first_frame_index is None:
+                first_frame_index = frame.frame_index
+            last_frame_index = frame.frame_index
+            decoded_frame_count += 1
+            yield frame
+
     source_observations = collect_evidence_observations(
         processor,
-        frame_source.frames(),
+        frames_with_range(),
         chunk_size=runtime.chunk_size,
+    )
+    if first_frame_index is None or last_frame_index is None or decoded_frame_count == 0:
+        raise ValueError("UTFPR Set03 video produced no decoded frames")
+    if first_frame_index != 1:
+        raise ValueError("UTFPR Set03 sequential decode must start at frame 1")
+    full_video_coverage = _full_video_coverage(
+        max_frames=max_frames,
+        last_frame_index=last_frame_index,
+        max_truth_frame_end=max_truth_frame_end,
     )
     if not source_observations:
         raise ValueError("UTFPR Set03 video produced no observations")
@@ -114,17 +172,28 @@ def prepare_set03_metric_candidate_cache(
         raise ValueError("UTFPR Set03 video changed during preparation")
     if _verify_asset(truth_path, set03.truth_asset, "Set03 truth") != truth_hash:
         raise ValueError("UTFPR Set03 truth changed during preparation")
+    if (
+        _load_set03_geometry_assets(
+            runtime.asset_manifest_path,
+            data_root=data_root,
+            lanes_path=lanes_path,
+            matrix_path=matrix_path,
+        )
+        != (lanes_hash, matrix_hash)
+    ):
+        raise ValueError("UTFPR Set03 geometry changed during preparation")
     for path, expected, label in (
         (model_path, model_hash, "model"),
         (config_path, config_hash, "UTFPR config"),
-        (lanes_path, lanes_hash, "lanes"),
-        (matrix_path, matrix_hash, "matrix"),
         (parameters_path, parameters_hash, "candidate parameters"),
+        (runtime.asset_manifest_path, asset_manifest_hash, "thesis dataset manifest"),
     ):
         if _regular_file_hash(path, label) != expected:
             raise ValueError(f"{label} changed during preparation")
 
-    frame_indices = [cast(int, row["frame_index"]) for row in source_observations]
+    observation_frame_indices = [
+        cast(int, row["frame_index"]) for row in source_observations
+    ]
     metadata = {
         "dataset_id": "utfpr",
         "clip": video_path.name,
@@ -138,9 +207,11 @@ def prepare_set03_metric_candidate_cache(
         "matrix_sha256": matrix_hash,
         "candidate_parameters_sha256": parameters_hash,
         "utfpr_config_sha256": config_hash,
+        "asset_manifest_sha256": asset_manifest_hash,
         "calibration_config_hash": canonical_hash(
             {
                 "utfpr_config_sha256": config_hash,
+                "asset_manifest_sha256": asset_manifest_hash,
                 "candidate_parameters_sha256": parameters_hash,
                 "lanes_sha256": lanes_hash,
                 "matrix_sha256": matrix_hash,
@@ -153,7 +224,14 @@ def prepare_set03_metric_candidate_cache(
             "allowed_class_ids": list(runtime.allowed_class_ids),
         },
         "tracker_config": {"type": "ByteTrack", "frame_rate": runtime.fps_override},
-        "frame_range": [min(frame_indices), max(frame_indices)],
+        "frame_range": [first_frame_index, last_frame_index],
+        "decoded_frame_count": decoded_frame_count,
+        "observation_frame_range": [
+            min(observation_frame_indices),
+            max(observation_frame_indices),
+        ],
+        "max_truth_frame_end": max_truth_frame_end,
+        "full_video_coverage": full_video_coverage,
         "command": "python -m ops.evidence.prepare_utfpr_metric_candidate",
         "calibration_source": parameters.calibration_source,
         "calibration_mode": parameters.calibration_source,
@@ -183,7 +261,48 @@ def _set03_config(configs: Sequence[Any]) -> Any:
     return config
 
 
-def _verify_asset(path: Path, asset: Any, label: str) -> str:
+def _load_set03_geometry_assets(
+    manifest_path: Path,
+    *,
+    data_root: Path,
+    lanes_path: Path,
+    matrix_path: Path,
+) -> tuple[str, str]:
+    manifest = load_manifest(manifest_path)
+    hashes: list[str] = []
+    for asset_id, path in (
+        ("Set03_lanes.xml", lanes_path),
+        ("Set03_matrix.txt", matrix_path),
+    ):
+        asset = manifest.asset(_GEOMETRY_DATASET_ID, asset_id)
+        expected_local_path, expected_role = _GEOMETRY_ASSETS[asset_id]
+        if asset.local_path != expected_local_path:
+            raise ValueError(f"{asset_id} local path must be {expected_local_path}")
+        if asset.role != expected_role:
+            raise ValueError(f"{asset_id} role must be {expected_role}")
+        if asset.split != "validation":
+            raise ValueError(f"{asset_id} split must be validation")
+        expected_path = data_root / expected_local_path
+        if path.resolve(strict=False) != expected_path.resolve(strict=False):
+            raise ValueError(f"{asset_id} path differs from the frozen manifest")
+        hashes.append(_verify_asset(path, asset, asset_id))
+    return hashes[0], hashes[1]
+
+
+def _full_video_coverage(
+    *,
+    max_frames: int | None,
+    last_frame_index: int,
+    max_truth_frame_end: int,
+) -> bool:
+    if max_frames is not None:
+        return False
+    if last_frame_index < max_truth_frame_end:
+        raise ValueError("video ended before the final eligible truth window")
+    return True
+
+
+def _verify_asset(path: Path, asset: DriveAsset | Any, label: str) -> str:
     if path.is_symlink() or not path.is_file():
         raise ValueError(f"{label} must be a regular file: {path}")
     if path.stat().st_size != asset.size_bytes:

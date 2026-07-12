@@ -98,6 +98,23 @@ def test_metric_candidate_config_rejects_lane_expansion_factor(tmp_path: Path) -
         load_utfpr_metric_candidate_parameters(config_path)
 
 
+def test_metric_candidate_config_rejects_frozen_lane_correction_drift(
+    tmp_path: Path,
+) -> None:
+    from infrastructure.benchmarks.utfpr_metric_candidate import (
+        load_utfpr_metric_candidate_parameters,
+    )
+
+    config_path = _write_candidate_config(tmp_path)
+    config_path.write_text(
+        config_path.read_text(encoding="utf-8").replace("2: 0.933", "2: 0.934"),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="frozen schema v1 values"):
+        load_utfpr_metric_candidate_parameters(config_path)
+
+
 def test_metric_candidate_parameters_cannot_be_promoted_in_memory(tmp_path: Path) -> None:
     from infrastructure.benchmarks.utfpr_metric_candidate import (
         load_utfpr_metric_candidate_parameters,

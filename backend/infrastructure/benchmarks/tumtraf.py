@@ -19,6 +19,7 @@ _MAX_GAP_NS = 200_000_000
 _MIN_DURATION_NS = 1_000_000_000
 _MIN_POINTS = 10
 _MIN_DISPLACEMENT_M = 2.0
+_SPEED_METHOD = "savgol_w5_p2_median_step_speed_v1"
 
 
 @dataclass(frozen=True)
@@ -82,6 +83,8 @@ class R2Frame:
 
 @dataclass(frozen=True)
 class LidarAnnotationSpeed:
+    """Annotation-trajectory speed; sigma is within-track dispersion, not hardware accuracy."""
+
     identity: TrackIdentity
     segment_index: int
     class_name: str
@@ -93,6 +96,8 @@ class LidarAnnotationSpeed:
     displacement_m: float
     speed_mps: float
     speed_kmh: float
+    within_track_speed_sigma_mps: float
+    method: str = _SPEED_METHOD
     source: str = "tumtraf_lidar_annotation_track"
 
 
@@ -157,6 +162,15 @@ def derive_lidar_annotation_speeds(
         class_name = next(iter(classes))
         if class_name not in _ALLOWED_VEHICLE_CLASSES:
             exclusions.append(TrackExclusion(identity, None, f"class_not_allowed:{class_name}"))
+            continue
+        if any(
+            sample.coordinate_system is None or not sample.coordinate_system.strip()
+            for sample in track
+        ):
+            exclusions.append(TrackExclusion(identity, None, "coordinate_system_missing"))
+            continue
+        if len({sample.coordinate_system for sample in track}) != 1:
+            exclusions.append(TrackExclusion(identity, None, "inconsistent_coordinate_system"))
             continue
 
         ordered = sorted(track, key=lambda sample: sample.timestamp_ns)
@@ -243,10 +257,11 @@ def _parse_calibration(
         pose_matrix = None
         if raw_pose is not None:
             pose = _mapping(raw_pose, f"coordinate_systems.{name}.pose_wrt_parent")
-            pose_matrix = _numbers(
+            pose_matrix = _matrix(
                 pose.get("matrix4x4"),
                 f"coordinate_systems.{name}.pose_wrt_parent.matrix4x4",
-                expected=16,
+                rows=4,
+                columns=4,
             )
         coordinate_systems[str(name)] = CoordinateSystemPose(parent, pose_matrix)
 
@@ -255,17 +270,25 @@ def _parse_calibration(
     frame_transforms: dict[str, FrameTransform] = {}
     for name, raw_transform in sorted(raw_transforms.items()):
         transform = _mapping(raw_transform, f"frame transform {name}")
+        source = _nonempty_text(transform.get("src"), f"frame transform {name}.src")
+        destination = _nonempty_text(transform.get("dst"), f"frame transform {name}.dst")
+        for endpoint in (source, destination):
+            if endpoint not in coordinate_systems:
+                raise ValueError(
+                    f"frame transform {name} references undeclared coordinate system: {endpoint}"
+                )
         transform_value = _mapping(
             transform.get("transform_src_to_dst"),
             f"frame transform {name}.transform_src_to_dst",
         )
         frame_transforms[str(name)] = FrameTransform(
-            source=_nonempty_text(transform.get("src"), f"frame transform {name}.src"),
-            destination=_nonempty_text(transform.get("dst"), f"frame transform {name}.dst"),
-            matrix4x4=_numbers(
+            source=source,
+            destination=destination,
+            matrix4x4=_matrix(
                 transform_value.get("matrix4x4"),
                 f"frame transform {name}.transform_src_to_dst.matrix4x4",
-                expected=16,
+                rows=4,
+                columns=4,
             ),
         )
 
@@ -279,10 +302,11 @@ def _parse_calibration(
             continue
         intrinsics = _mapping(raw_intrinsics, f"stream {name} intrinsics_pinhole")
         camera_intrinsics[str(name)] = CameraIntrinsics(
-            camera_matrix_3x4=_numbers(
+            camera_matrix_3x4=_matrix(
                 intrinsics.get("camera_matrix_3x4"),
                 f"stream {name} camera_matrix_3x4",
-                expected=12,
+                rows=3,
+                columns=4,
             ),
             width_px=_positive_int(intrinsics.get("width_px"), f"stream {name} width_px"),
             height_px=_positive_int(intrinsics.get("height_px"), f"stream {name} height_px"),
@@ -326,6 +350,7 @@ def _derive_speed(
     elapsed_s = np.diff(timestamps).astype(float) / 1e9
     speeds = np.linalg.norm(np.diff(smoothed, axis=0), axis=1) / elapsed_s
     speed_mps = float(np.median(speeds))
+    within_track_speed_sigma_mps = 1.4826 * float(np.median(np.abs(speeds - speed_mps)))
     start_ns = samples[0].timestamp_ns
     end_ns = samples[-1].timestamp_ns
     return LidarAnnotationSpeed(
@@ -340,6 +365,7 @@ def _derive_speed(
         displacement_m=_path_length(samples),
         speed_mps=speed_mps,
         speed_kmh=speed_mps * 3.6,
+        within_track_speed_sigma_mps=within_track_speed_sigma_mps,
     )
 
 
@@ -399,6 +425,24 @@ def _numbers(value: Any, field: str, *, expected: int | None = None) -> tuple[fl
     if expected is not None and len(flattened) != expected:
         raise ValueError(f"{field} must contain {expected} numbers")
     return tuple(_finite_float(item, field) for item in flattened)
+
+
+def _matrix(
+    value: Any,
+    field: str,
+    *,
+    rows: int,
+    columns: int,
+) -> tuple[float, ...]:
+    raw_rows = _sequence(value, field)
+    if len(raw_rows) != rows or any(
+        not isinstance(row, Sequence)
+        or isinstance(row, (str, bytes, bytearray))
+        or len(row) != columns
+        for row in raw_rows
+    ):
+        raise ValueError(f"{field} must be a {rows}x{columns} matrix")
+    return tuple(_finite_float(item, field) for row in raw_rows for item in row)
 
 
 def _mapping(value: Any, field: str) -> Mapping[str, Any]:

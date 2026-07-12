@@ -7,6 +7,7 @@ from pathlib import Path
 
 from ops.evidence.core import (
     association_artifact_hash,
+    canonical_hash,
     ground_truth_association_manifest_path,
     load_ground_truth_association_manifest,
     load_ground_truth_associations_csv,
@@ -43,7 +44,6 @@ def main(argv: Sequence[str] | None = None) -> None:
     if not isinstance(manifest, dict):
         manifest = {}
     formal = manifest.get("formal") is True
-    interval_association = _is_interval_association(manifest)
     anchor_paths = (
         args.formal_protocol,
         args.association_file,
@@ -65,6 +65,17 @@ def main(argv: Sequence[str] | None = None) -> None:
         or (protocol is not None and requires_final_acceptance(protocol)),
         expected_policy=protocol.acceptance_policy if protocol is not None else None,
     )
+    interval_association = False
+    valid_formal_configuration = False
+    if protocol is not None:
+        configuration = manifest.get("configuration")
+        if not isinstance(configuration, Mapping):
+            errors.append("formal run requires configuration mapping")
+        elif manifest.get("configuration_hash") != canonical_hash(configuration):
+            errors.append("formal configuration_hash differs from configuration body")
+        else:
+            valid_formal_configuration = True
+            interval_association = configuration.get("input_mode") == "interval_association"
     if formal:
         if manifest.get("formal_finalized") is not True:
             errors.append("formal run is not finalized")
@@ -76,7 +87,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         errors.extend(validate_formal_provenance(manifest, protocol))
         if not args.association_file.is_file():
             errors.append("formal run requires an existing association file")
-        elif interval_association:
+        elif valid_formal_configuration and interval_association:
             errors.extend(
                 _verify_interval_association(
                     args.run_dir,
@@ -85,7 +96,10 @@ def main(argv: Sequence[str] | None = None) -> None:
                     protocol.association_hash,
                 )
             )
-        elif association_artifact_hash(args.association_file) != protocol.association_hash:
+        elif (
+            valid_formal_configuration
+            and association_artifact_hash(args.association_file) != protocol.association_hash
+        ):
             errors.append("formal association_hash differs from frozen protocol")
         if not args.statistical_protocol.is_file():
             errors.append("formal run requires an existing statistical protocol file")
@@ -94,13 +108,6 @@ def main(argv: Sequence[str] | None = None) -> None:
     if errors:
         raise SystemExit("\n".join(errors))
     print("evidence run verified")
-
-
-def _is_interval_association(manifest: Mapping[str, object]) -> bool:
-    configuration = manifest.get("configuration")
-    return isinstance(configuration, Mapping) and (
-        configuration.get("input_mode") == "interval_association"
-    )
 
 
 def _verify_interval_association(

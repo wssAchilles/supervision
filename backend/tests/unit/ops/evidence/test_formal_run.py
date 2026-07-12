@@ -572,6 +572,36 @@ def test_verify_cli_rejects_invalid_or_partial_formal_run(
         verify_run_command.main(_formal_verify_argv(paths, run_dir, require_final=False))
 
 
+@pytest.mark.parametrize(
+    ("configuration_case", "message"),
+    [
+        ("missing", "formal run requires configuration mapping"),
+        ("invalid", "formal run requires configuration mapping"),
+        ("hash_mismatch", "formal configuration_hash differs from configuration body"),
+    ],
+)
+def test_verify_cli_requires_valid_configuration_for_formal_point_run(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    configuration_case: str,
+    message: str,
+) -> None:
+    paths = _formal_cli_fixture(tmp_path)
+    run_dir = _run_formal_fixture(paths, monkeypatch)
+    manifest_path = run_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if configuration_case == "missing":
+        manifest.pop("configuration")
+    elif configuration_case == "invalid":
+        manifest["configuration"] = []
+    else:
+        manifest["configuration"]["profile"] = "tampered"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    with pytest.raises(SystemExit, match=message):
+        verify_run_command.main(_formal_verify_argv(paths, run_dir))
+
+
 def test_failed_test_run_is_finalized_as_invalid_and_retained(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

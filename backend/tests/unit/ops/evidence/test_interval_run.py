@@ -195,6 +195,31 @@ def test_formal_interval_runner_rejects_source_mismatch_before_replay(
     assert not output_root.exists()
 
 
+def test_verify_cli_rejects_finalized_interval_without_configuration(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    argv, _, association_path, protocol_path, statistics_path = _formal_interval_inputs(
+        tmp_path,
+        monkeypatch,
+    )
+    run_dir = run_speed_benchmark._run(argv)
+    manifest_path = run_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest.pop("configuration")
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    with pytest.raises(SystemExit, match="formal run requires configuration mapping"):
+        verify_run_command.main(
+            _formal_verify_argv(
+                run_dir,
+                protocol_path,
+                association_path,
+                statistics_path,
+            )
+        )
+
+
 @pytest.mark.parametrize(
     ("tamper", "message"),
     [

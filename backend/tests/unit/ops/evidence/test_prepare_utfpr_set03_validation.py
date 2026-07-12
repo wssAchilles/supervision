@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from types import SimpleNamespace
@@ -81,6 +82,79 @@ def test_prepare_set03_validation_bundle_preserves_denominator_and_excludes_tail
     assert manifest["formal_runner_admitted"] is False
     source_manifest_hash = sha256_file(fixture.cache_dir / "cache_manifest.json")
     assert manifest["source_cache_manifest_sha256"] == source_manifest_hash
+    assert (
+        sha256_file(
+            fixture.output_dir / "observation_cache" / "cache_manifest.json"
+        )
+        == source_manifest_hash
+    )
+
+
+def test_prepare_set03_validation_bundle_pins_provenance_to_copied_cache(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ops.evidence import prepare_utfpr_set03_validation as command
+
+    fixture = _write_fixture(tmp_path)
+    alternate_cache = tmp_path / "candidate-cache-b"
+    shutil.copytree(fixture.cache_dir, alternate_cache)
+    _rewrite_cache_manifest(alternate_cache, {"model_hash": "8" * 64})
+    source_manifest = json.loads(
+        (fixture.cache_dir / "cache_manifest.json").read_text(encoding="utf-8")
+    )
+    source_manifest_hash = sha256_file(fixture.cache_dir / "cache_manifest.json")
+    alternate_manifest = json.loads(
+        (alternate_cache / "cache_manifest.json").read_text(encoding="utf-8")
+    )
+    _, source_hash = load_observation_cache(fixture.cache_dir)
+    _, alternate_hash = load_observation_cache(alternate_cache)
+    assert source_hash == source_manifest["observation_cache_hash"]
+    assert alternate_hash == alternate_manifest["observation_cache_hash"]
+
+    original_load_manifest = command.load_observation_cache_manifest
+    source_manifest_reads = 0
+
+    def load_manifest_with_source_swap(path: Path) -> dict[str, object]:
+        nonlocal source_manifest_reads
+        if path == fixture.cache_dir:
+            source_manifest_reads += 1
+            return alternate_manifest
+        return original_load_manifest(path)
+
+    monkeypatch.setattr(
+        command,
+        "load_observation_cache_manifest",
+        load_manifest_with_source_swap,
+    )
+    monkeypatch.setattr(
+        command,
+        "load_utfpr_pilot_config",
+        lambda path, *, set_id: SimpleNamespace(
+            source_hash=sha256_file(path),
+            min_anchor_coverage=0.90,
+            ambiguity_coverage_margin=0.05,
+        ),
+    )
+
+    command.prepare_set03_validation_bundle(
+        fixture.config_path,
+        cache_dir=fixture.cache_dir,
+        truth_path=fixture.truth_path,
+        output_dir=fixture.output_dir,
+    )
+
+    bundle_manifest = json.loads(
+        (fixture.output_dir / "validation_bundle_manifest.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    _, copied_hash = load_observation_cache(fixture.output_dir / "observation_cache")
+    assert source_manifest_reads == 0
+    assert bundle_manifest["model_hash"] == source_manifest["model_hash"]
+    assert bundle_manifest["model_hash"] != alternate_manifest["model_hash"]
+    assert bundle_manifest["source_cache_manifest_sha256"] == source_manifest_hash
+    assert copied_hash == bundle_manifest["observation_cache_hash"] == source_hash
     assert (
         sha256_file(
             fixture.output_dir / "observation_cache" / "cache_manifest.json"

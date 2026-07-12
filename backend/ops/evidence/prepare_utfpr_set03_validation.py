@@ -89,61 +89,6 @@ def prepare_set03_validation_bundle(
     config_hash = sha256_file(config_path)
     truth_hash = sha256_file(truth_path)
     cache_manifest_hash = sha256_file(cache_dir / "cache_manifest.json")
-    runtime = load_utfpr_pilot_config(config_path, set_id="Set01")
-    if runtime.source_hash != config_hash:
-        raise ValueError("UTFPR config changed while loading validation settings")
-    if runtime.ambiguity_coverage_margin != 0.05:
-        raise ValueError("UTFPR Set03 ambiguity_coverage_margin must be 0.05")
-    observations, cache_hash = load_observation_cache(cache_dir)
-    cache_manifest = load_observation_cache_manifest(cache_dir)
-    frame_start, frame_end = _validate_candidate_cache_manifest(
-        cache_manifest,
-        config_hash=config_hash,
-        truth_hash=truth_hash,
-    )
-    truths = UTFPRSpeedAdapter().load_ground_truth(
-        truth_path,
-        set_id="Set03",
-        clip=str(cache_manifest["clip"]),
-    )
-    if not truths:
-        raise ValueError("UTFPR Set03 validation has no eligible truth events")
-    uncovered_ids = _validate_truth_window_coverage(
-        truths,
-        cache_manifest=cache_manifest,
-        frame_start=frame_start,
-        frame_end=frame_end,
-    )
-    covered_truths = [
-        truth for truth in truths if truth.measurement_id not in uncovered_ids
-    ]
-    uncovered_truths = [
-        truth for truth in truths if truth.measurement_id in uncovered_ids
-    ]
-    covered_associations = build_utfpr_associations(
-        covered_truths,
-        observations,
-        min_anchor_coverage=runtime.min_anchor_coverage,
-        ambiguity_coverage_margin=runtime.ambiguity_coverage_margin,
-    )
-    uncovered_associations = _exclude_uncovered_windows(
-        build_utfpr_associations(
-            uncovered_truths,
-            observations,
-            min_anchor_coverage=runtime.min_anchor_coverage,
-            ambiguity_coverage_margin=runtime.ambiguity_coverage_margin,
-        ),
-        uncovered_ids,
-    )
-    associations_by_measurement_id = {
-        item.measurement_id: item
-        for item in covered_associations + uncovered_associations
-    }
-    associations = [
-        associations_by_measurement_id[truth.measurement_id] for truth in truths
-    ]
-    validate_interval_association_coverage(truths, associations)
-
     output_dir.parent.mkdir(parents=True, exist_ok=True)
     temporary = Path(
         tempfile.mkdtemp(
@@ -162,9 +107,61 @@ def prepare_set03_validation_bundle(
             != cache_manifest_hash
         ):
             raise ValueError("copied cache manifest SHA256 mismatch")
-        _, copied_cache_hash = load_observation_cache(copied_cache)
-        if copied_cache_hash != cache_hash:
-            raise ValueError("copied observation cache hash mismatch")
+        observations, cache_hash = load_observation_cache(copied_cache)
+        cache_manifest = load_observation_cache_manifest(copied_cache)
+
+        runtime = load_utfpr_pilot_config(config_path, set_id="Set01")
+        if runtime.source_hash != config_hash:
+            raise ValueError("UTFPR config changed while loading validation settings")
+        if runtime.ambiguity_coverage_margin != 0.05:
+            raise ValueError("UTFPR Set03 ambiguity_coverage_margin must be 0.05")
+        frame_start, frame_end = _validate_candidate_cache_manifest(
+            cache_manifest,
+            config_hash=config_hash,
+            truth_hash=truth_hash,
+        )
+        truths = UTFPRSpeedAdapter().load_ground_truth(
+            truth_path,
+            set_id="Set03",
+            clip=str(cache_manifest["clip"]),
+        )
+        if not truths:
+            raise ValueError("UTFPR Set03 validation has no eligible truth events")
+        uncovered_ids = _validate_truth_window_coverage(
+            truths,
+            cache_manifest=cache_manifest,
+            frame_start=frame_start,
+            frame_end=frame_end,
+        )
+        covered_truths = [
+            truth for truth in truths if truth.measurement_id not in uncovered_ids
+        ]
+        uncovered_truths = [
+            truth for truth in truths if truth.measurement_id in uncovered_ids
+        ]
+        covered_associations = build_utfpr_associations(
+            covered_truths,
+            observations,
+            min_anchor_coverage=runtime.min_anchor_coverage,
+            ambiguity_coverage_margin=runtime.ambiguity_coverage_margin,
+        )
+        uncovered_associations = _exclude_uncovered_windows(
+            build_utfpr_associations(
+                uncovered_truths,
+                observations,
+                min_anchor_coverage=runtime.min_anchor_coverage,
+                ambiguity_coverage_margin=runtime.ambiguity_coverage_margin,
+            ),
+            uncovered_ids,
+        )
+        associations_by_measurement_id = {
+            item.measurement_id: item
+            for item in covered_associations + uncovered_associations
+        }
+        associations = [
+            associations_by_measurement_id[truth.measurement_id] for truth in truths
+        ]
+        validate_interval_association_coverage(truths, associations)
 
         truth_output = temporary / "truth_events.csv"
         association_output = temporary / "associations.csv"

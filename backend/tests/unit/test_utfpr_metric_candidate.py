@@ -98,6 +98,25 @@ def test_metric_candidate_config_rejects_lane_expansion_factor(tmp_path: Path) -
         load_utfpr_metric_candidate_parameters(config_path)
 
 
+@pytest.mark.parametrize("invalid_key", ["true", "1.0"])
+def test_metric_candidate_config_requires_integer_lane_keys(
+    tmp_path: Path,
+    invalid_key: str,
+) -> None:
+    from infrastructure.benchmarks.utfpr_metric_candidate import (
+        load_utfpr_metric_candidate_parameters,
+    )
+
+    config_path = _write_candidate_config(tmp_path)
+    config_path.write_text(
+        config_path.read_text(encoding="utf-8").replace("  1: 0.972", f"  {invalid_key}: 0.972"),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="integer lanes"):
+        load_utfpr_metric_candidate_parameters(config_path)
+
+
 def test_metric_candidate_config_rejects_frozen_lane_correction_drift(
     tmp_path: Path,
 ) -> None:

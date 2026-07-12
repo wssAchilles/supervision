@@ -176,7 +176,11 @@ def project_metric_candidate_observations(
 
 
 def _lane_corrections(value: object) -> Mapping[int, float]:
-    if not isinstance(value, Mapping) or set(value) != set(_LANE_IDS):
+    if (
+        not isinstance(value, Mapping)
+        or any(type(key) is not int for key in value)
+        or set(value) != set(_LANE_IDS)
+    ):
         raise ValueError("lane corrections must contain integer lanes 1, 2, and 3")
     corrections: dict[int, float] = {}
     for lane_id in _LANE_IDS:

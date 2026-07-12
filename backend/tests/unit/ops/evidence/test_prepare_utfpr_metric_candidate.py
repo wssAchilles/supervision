@@ -84,7 +84,13 @@ def test_prepare_set03_metric_candidate_cache_writes_untrusted_metric_observatio
         command,
         "UTFPRSpeedAdapter",
         lambda: SimpleNamespace(
-            load_ground_truth=lambda *_args, **_kwargs: [SimpleNamespace(frame_end=2)]
+            load_ground_truth=lambda *_args, **_kwargs: [
+                SimpleNamespace(
+                    frame_index=2,
+                    frame_end=2,
+                    measurement_id="Set03:fixture:000001",
+                )
+            ]
         ),
     )
     processor = object()
@@ -152,7 +158,11 @@ def test_prepare_set03_metric_candidate_cache_writes_untrusted_metric_observatio
     assert manifest["decoded_frame_count"] == 2
     assert manifest["observation_frame_range"] == [1, 1]
     assert manifest["max_truth_frame_end"] == 2
+    assert manifest["max_truth_anchor_frame"] == 2
     assert manifest["full_video_coverage"] is False
+    assert manifest["truth_window_coverage_complete"] is True
+    assert manifest["uncovered_truth_window_count"] == 0
+    assert manifest["uncovered_truth_window_ids_hash"]
     assert manifest["video_hash"] == sha256_file(video_path)
     assert manifest["truth_hash"] == sha256_file(truth_path)
     assert manifest["model_hash"] == sha256_file(model_path)
@@ -245,14 +255,43 @@ def test_load_set03_geometry_assets_rejects_manifest_role_drift(
         )
 
 
-def test_full_video_coverage_rejects_decode_before_last_truth_frame() -> None:
+def test_full_video_coverage_records_official_tail_window_without_partial_admission() -> None:
     from ops.evidence import prepare_utfpr_metric_candidate as command
 
-    with pytest.raises(ValueError, match="ended before the final eligible truth window"):
-        command._full_video_coverage(
+    coverage = command._coverage_metadata(
+        max_frames=None,
+        last_frame_index=24301,
+        truth_events=[
+            SimpleNamespace(
+                frame_index=24294,
+                frame_end=24334,
+                measurement_id="Set03:Set03_video01.h264:000409",
+            )
+        ],
+    )
+
+    assert coverage["full_video_coverage"] is True
+    assert coverage["max_truth_anchor_frame"] == 24294
+    assert coverage["max_truth_frame_end"] == 24334
+    assert coverage["truth_window_coverage_complete"] is False
+    assert coverage["uncovered_truth_window_count"] == 1
+    assert coverage["uncovered_truth_window_ids_hash"]
+
+
+def test_full_video_coverage_rejects_decode_before_last_truth_anchor() -> None:
+    from ops.evidence import prepare_utfpr_metric_candidate as command
+
+    with pytest.raises(ValueError, match="ended before the final eligible truth anchor"):
+        command._coverage_metadata(
             max_frames=None,
-            last_frame_index=24301,
-            max_truth_frame_end=24334,
+            last_frame_index=24293,
+            truth_events=[
+                SimpleNamespace(
+                    frame_index=24294,
+                    frame_end=24334,
+                    measurement_id="Set03:Set03_video01.h264:000409",
+                )
+            ],
         )
 
 

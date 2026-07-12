@@ -116,10 +116,8 @@ def prepare_set03_metric_candidate_cache(
         set_id=set03.set_id,
         clip=video_path.name,
     )
-    truth_frame_ends = [event.frame_end for event in truth_events if event.frame_end is not None]
-    if not truth_frame_ends:
+    if not truth_events:
         raise ValueError("UTFPR Set03 has no eligible truth windows")
-    max_truth_frame_end = max(truth_frame_ends)
     processor = build_utfpr_pilot_processor(
         video_path,
         model_path=model_path,
@@ -154,10 +152,10 @@ def prepare_set03_metric_candidate_cache(
         raise ValueError("UTFPR Set03 video produced no decoded frames")
     if first_frame_index != 1:
         raise ValueError("UTFPR Set03 sequential decode must start at frame 1")
-    full_video_coverage = _full_video_coverage(
+    coverage_metadata = _coverage_metadata(
         max_frames=max_frames,
         last_frame_index=last_frame_index,
-        max_truth_frame_end=max_truth_frame_end,
+        truth_events=truth_events,
     )
     if not source_observations:
         raise ValueError("UTFPR Set03 video produced no observations")
@@ -230,8 +228,7 @@ def prepare_set03_metric_candidate_cache(
             min(observation_frame_indices),
             max(observation_frame_indices),
         ],
-        "max_truth_frame_end": max_truth_frame_end,
-        "full_video_coverage": full_video_coverage,
+        **coverage_metadata,
         "command": "python -m ops.evidence.prepare_utfpr_metric_candidate",
         "calibration_source": parameters.calibration_source,
         "calibration_mode": parameters.calibration_source,
@@ -289,17 +286,48 @@ def _load_set03_geometry_assets(
     return hashes[0], hashes[1]
 
 
-def _full_video_coverage(
+def _coverage_metadata(
     *,
     max_frames: int | None,
     last_frame_index: int,
-    max_truth_frame_end: int,
-) -> bool:
-    if max_frames is not None:
-        return False
-    if last_frame_index < max_truth_frame_end:
-        raise ValueError("video ended before the final eligible truth window")
-    return True
+    truth_events: Sequence[Any],
+) -> dict[str, object]:
+    anchors: list[int] = []
+    frame_ends: list[int] = []
+    uncovered_measurements: list[str] = []
+    for event in truth_events:
+        frame_index = event.frame_index
+        frame_end = event.frame_end
+        measurement_id = event.measurement_id
+        if (
+            isinstance(frame_index, bool)
+            or not isinstance(frame_index, int)
+            or isinstance(frame_end, bool)
+            or not isinstance(frame_end, int)
+            or not isinstance(measurement_id, str)
+            or not measurement_id
+        ):
+            raise ValueError("UTFPR Set03 truth coverage fields are invalid")
+        anchors.append(frame_index)
+        frame_ends.append(frame_end)
+        if frame_end > last_frame_index:
+            uncovered_measurements.append(measurement_id)
+    if not anchors:
+        raise ValueError("UTFPR Set03 has no eligible truth windows")
+    max_truth_anchor_frame = max(anchors)
+    if max_frames is None and last_frame_index < max_truth_anchor_frame:
+        raise ValueError("video ended before the final eligible truth anchor")
+    uncovered_measurements.sort()
+    return {
+        "full_video_coverage": max_frames is None,
+        "max_truth_anchor_frame": max_truth_anchor_frame,
+        "max_truth_frame_end": max(frame_ends),
+        "truth_window_coverage_complete": not uncovered_measurements,
+        "uncovered_truth_window_count": len(uncovered_measurements),
+        "uncovered_truth_window_ids_hash": canonical_hash(
+            {"measurement_ids": uncovered_measurements}
+        ),
+    }
 
 
 def _verify_asset(path: Path, asset: DriveAsset | Any, label: str) -> str:

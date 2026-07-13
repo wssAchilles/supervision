@@ -1,0 +1,59 @@
+schema_version: 1
+contract_id: utfpr_set03_metric_admission_v1
+dataset_id: utfpr
+set_id: Set03
+candidate:
+  observation_cache_hash: 498cbba5f20603524427b778c66867afdf686cfffd6a5943d70e781451b5af78
+  cache_manifest_sha256: 7faa5406a5e2148daac92afd2fca57d58a8e80b1a8a9ac994a3e422f20b3876d
+  candidate_schema_version: 2
+  candidate_parameters_sha256: c21687431e89af77d0ca95f5a1746d6d8348c04403e62ccb5fb4cea0406603bd
+  calibration_config_hash: b24cbfc0fb88586334ea223fcd14a28d076dd68678327f46cb57ded95ba577f6
+  calibration_source: utfpr_official_ipm_60px_per_m_lane_speed_candidate_v2
+  lane_speed_corrections:
+    "1": 0.972
+    "2": 0.933
+    "3": 0.901
+  speed_correction_application: isotropic_world_scale
+  official_speed_reference:
+    repository: https://github.com/dluvizon/vehicle-dsm
+    commit: 7f1ac866d06c6b51dc55c16546d25f0e00c7b037
+    path: gst-plugin/src/speed/speed.cpp
+    function: metric_calc_velocity_ipm
+    source_lines: 14-20,136-150
+  video_hash: c0f85a5d3a5b47bb34b2a589bc1ac7801ed58278c021f1ed4866a70e72893231
+  truth_hash: e269bf19335523e992dabc862a14aafdc42cf18f60b4cdf4a4625dfacb575894
+  lanes_sha256: e7e6703458a154ce4f0d6aa89f9ea981e64ee881432aa71b5a5bdf3048046e0b
+  matrix_sha256: ed184dc3c3cf13586e1f8bd17cdc2ee7b427f2e466c5d2c69e0f334127728986
+  asset_manifest_sha256: 3c76c3f32a30dc50564f59872503a815fb7525c0d3d3d7f06338182d0a3e4a70
+  uncovered_truth_window_count: 1
+  uncovered_truth_window_ids_hash: 1e67326fe29cc45aa88d31be2d9872548280e46af928635b0063d7d0256e6a70
+validation:
+  bundle_manifest_sha256: ea870fe81c383a2b97f8f966bcfe8b494ce750d8d00c16f515a57e8f4f8c8217
+  truth_events_sha256: cad86f5078730291c717b4828c1c17fdc390248dc13fb25c9593113dc3bd988b
+  association_artifact_hash: 9804ac2cf9d08ea988781b0aae5b0773dd3880b161afbab84e0eaf0d3c03b5f3
+  observation_cache_hash: 498cbba5f20603524427b778c66867afdf686cfffd6a5943d70e781451b5af78
+  audit_sample_sha256: 15efc09aefeb6af44a6b405e40e5698d65e2a94f3dc6534f482f65cc8afab3b2
+  audit_sample_count: 30
+  audit_sample_target: 30
+  audit_sample_seed: 0
+  eligible_truth_count: 409
+  association_status_counts:
+    associated: 256
+    unmatched: 148
+    ambiguous: 5
+  forced_window_exclusion_count: 1
+  forced_window_exclusion_reason: truth_window_outside_decoded_range
+admission_thresholds:
+  min_anchor_coverage: 0.9
+  ambiguity_coverage_margin: 0.05
+  require_full_video_coverage: true
+  max_uncovered_truth_window_count: 1
+  expected_eligible_truth_count: 409
+  audit_sample_target: 30
+parameter_tuning_performed: false
+promotion:
+  calibration_mode: metric_homography
+  calibration_source: utfpr_official_ipm_60px_per_m_lane_speed_admitted_v1
+  calibration_trusted: true
+  metric_speed_admitted: true
+  metric_units: meters

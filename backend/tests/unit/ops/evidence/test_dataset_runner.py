@@ -24,6 +24,9 @@ from ops.evidence.core import (
     EvidenceAcceptancePolicy,
     association_artifact_hash,
     canonical_hash,
+    ground_truth_association_completion_path,
+    ground_truth_association_manifest_path,
+    load_ground_truth_associations_csv,
     repository_provenance,
     sha256_file,
     write_ground_truth_associations_csv,
@@ -35,6 +38,8 @@ from ops.evidence.frozen_run_index import FrozenRunIndex, authorize_frozen_test_
 
 _PROFILES = ("baseline_regression", "kalman", "adaptive_fusion", "full")
 _TEST_SETS = ("Set02", "Set04", "Set05")
+_ADMISSION_HASH = "a" * 64
+_ADMITTED_SOURCE = "utfpr_official_ipm_60px_per_m_lane_speed_admitted_v1"
 
 
 @dataclass(frozen=True)
@@ -319,6 +324,53 @@ def _fixture_argv(fixture: _DatasetFixture) -> list[str]:
         "--frozen-run-index",
         str(fixture.frozen_index_path),
     ]
+
+
+def _upgrade_fixture_to_admitted_v2(fixture: _DatasetFixture) -> None:
+    protocol = yaml.safe_load(fixture.protocol_path.read_text(encoding="utf-8"))
+    protocol["schema_version"] = 2
+    protocol["metric_admission_contract_hash"] = _ADMISSION_HASH
+    association_hashes: dict[str, str] = {}
+    for bundle_dir in fixture.bundle_dirs.values():
+        bundle_path = bundle_dir / "bundle_manifest.json"
+        bundle = json.loads(bundle_path.read_text(encoding="utf-8"))
+        cache_path = bundle_dir / "observation_cache" / "cache_manifest.json"
+        cache = json.loads(cache_path.read_text(encoding="utf-8"))
+        cache["calibration_source"] = _ADMITTED_SOURCE
+        cache["metric_admission_contract_hash"] = _ADMISSION_HASH
+        cache["calibration_config_hash"] = "f" * 64
+        metadata = {
+            key: value
+            for key, value in cache.items()
+            if key not in {"observation_cache_hash", "count"}
+        }
+        cache_hash = canonical_hash({"metadata": metadata, "observations": []})
+        cache["observation_cache_hash"] = cache_hash
+        cache_path.write_text(json.dumps(cache), encoding="utf-8")
+        association_path = bundle_dir / "associations.csv"
+        associations = load_ground_truth_associations_csv(association_path)
+        association_path.unlink()
+        ground_truth_association_manifest_path(association_path).unlink()
+        ground_truth_association_completion_path(association_path).unlink()
+        write_ground_truth_associations_csv(
+            association_path,
+            associations,
+            observation_cache_hash=cache_hash,
+        )
+        association_hash = association_artifact_hash(association_path)
+        association_hashes[str(bundle["clip"])] = association_hash
+        fixture.cache_hashes[str(bundle["clip"])] = cache_hash
+        fixture.association_hashes[str(bundle["clip"])] = association_hash
+        bundle["calibration_source"] = _ADMITTED_SOURCE
+        bundle["metric_admission_contract_hash"] = _ADMISSION_HASH
+        bundle["observation_cache_hash"] = cache_hash
+        bundle["association_artifact_hash"] = association_hash
+        bundle_path.write_text(json.dumps(bundle), encoding="utf-8")
+    protocol["association_hash"] = canonical_hash(dict(sorted(association_hashes.items())))
+    fixture.protocol_path.write_text(
+        yaml.safe_dump(protocol, sort_keys=False),
+        encoding="utf-8",
+    )
 
 
 def _patch_fixture_config_and_clean_repo(
@@ -962,6 +1014,64 @@ def test_real_pilot_or_pixel_proxy_manifest_is_rejected_before_replay(
         "voided"
     )
     assert not (invalid / "aggregate").exists()
+
+
+def test_schema_v2_admission_hash_is_derived_into_run_provenance(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fixture = _dataset_fixture(tmp_path)
+    _upgrade_fixture_to_admitted_v2(fixture)
+    _patch_fixture_config_and_clean_repo(monkeypatch, fixture)
+
+    def aggregate_fixture(_run_dirs: Iterable[Path], output_dir: Path) -> None:
+        output_dir.mkdir()
+        (output_dir / "ablation.json").write_text("{}", encoding="utf-8")
+
+    monkeypatch.setattr(
+        run_dataset_benchmark,
+        "aggregate_ablation_runs",
+        aggregate_fixture,
+    )
+
+    attempt = run_dataset_benchmark.run_dataset_benchmark(_fixture_argv(fixture))
+
+    for profile in _PROFILES:
+        manifest = json.loads(
+            (attempt / "runs" / profile / "manifest.json").read_text(encoding="utf-8")
+        )
+        assert manifest["metric_admission_contract_hash"] == _ADMISSION_HASH
+
+
+@pytest.mark.parametrize("mismatch", ["bundle-cache", "protocol-cache"])
+def test_schema_v2_admission_mismatch_is_rejected_before_replay(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mismatch: str,
+) -> None:
+    fixture = _dataset_fixture(tmp_path)
+    _upgrade_fixture_to_admitted_v2(fixture)
+    _patch_fixture_config_and_clean_repo(monkeypatch, fixture)
+    if mismatch == "bundle-cache":
+        path = fixture.bundle_dirs["Set05"] / "bundle_manifest.json"
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        payload["metric_admission_contract_hash"] = "f" * 64
+        path.write_text(json.dumps(payload), encoding="utf-8")
+    else:
+        payload = yaml.safe_load(fixture.protocol_path.read_text(encoding="utf-8"))
+        payload["metric_admission_contract_hash"] = "f" * 64
+        fixture.protocol_path.write_text(
+            yaml.safe_dump(payload, sort_keys=False),
+            encoding="utf-8",
+        )
+    monkeypatch.setattr(
+        run_dataset_benchmark,
+        "replay_observations",
+        lambda *args, **kwargs: pytest.fail("replay preceded admission contract checks"),
+    )
+
+    with pytest.raises((SystemExit, ValueError), match="admission contract"):
+        run_dataset_benchmark.run_dataset_benchmark(_fixture_argv(fixture))
 
 
 @pytest.mark.parametrize("failure", ["finalize", "aggregate"])

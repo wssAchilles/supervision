@@ -1,0 +1,20 @@
+schema_version: 2
+protocol_id: utfpr_set03_validation_v1
+dataset_split: validation
+configuration_hash: bd4622d093de47ce4ede572077fd6dfe8e7d8aa8f61931c032c8516036b9ed8f
+association_hash: 6e00bf7cb8097aec69c240b9575f093320fb0bfefd50d77b132b329e42e3e86e
+statistical_protocol_hash: 5006abfe1484fb2eaab02325ccd7164d317243b50ab0a50ad80d3cd22f2799f6
+metric_admission_contract_hash: 4510ad000a8f32cf4a60d5773d4706c174b20be4a401fba82489918696602383
+parameters_frozen: true
+test_access_authorized: false
+acceptance_policy:
+  policy_id: utfpr_set03_validation_v1
+  minimum_matches: 0
+  minimum_groups: {}
+  minimum_matches_per_group: {}
+  required_group_values:
+    eligible_group: [Set03]
+  expected_eligible_truth_by_group:
+    Set03: 409
+  require_clean: true
+  reject_proxy_ground_truth: true

@@ -1,0 +1,27 @@
+schema_version: 1
+protocol_id: utfpr_set03_validation_statistics_v1
+dataset_id: utfpr
+validation_set: Set03
+profiles:
+  - baseline_regression
+  - kalman
+  - adaptive_fusion
+  - full
+interval_aggregation:
+  window: inclusive_frame_start_frame_end
+  validity: physics_valid
+  per_frame_statistic: median_speed_kmh
+  window_statistic: median_of_frame_medians
+  tracklet_scope: tracklet_parent_connected_component
+interval_calibration:
+  validation_block_seconds: 60
+  levels: [0.5, 0.9]
+  cluster_bootstrap_iterations: 10000
+  cluster_bootstrap_seed: 0
+  common_matched_cohort: true
+frozen_inputs:
+  eligible_truth_count: 409
+  observation_cache_hash: 3cd8f65848298ebc8c2c086d412aa6f5e295ccc2cc720f1c5e12f39a30b2ba1d
+  association_artifact_hash: 51273e21a459d65f87111dd93630e4e3cff54c668eef1ab55d144680b9da413e
+  metric_admission_contract_hash: 4510ad000a8f32cf4a60d5773d4706c174b20be4a401fba82489918696602383
+parameter_tuning_performed: false

@@ -135,6 +135,8 @@ def test_freeze_set03_calibration_rejects_restored_run_replacement(
         ("frame_start", "10"),
         ("frame_end", "40"),
         ("anchor_bbox_xyxy", "[1.0,2.0,11.0,12.0]"),
+        ("source", "changed-source"),
+        ("confidence", "0.5"),
     ],
 )
 def test_freeze_set03_calibration_rejects_truth_window_drift(
@@ -152,6 +154,26 @@ def test_freeze_set03_calibration_rejects_truth_window_drift(
     truth_path = run_dir / "truth_events.csv"
     _replace_csv_value(truth_path, field_name, value)
     _refresh_output_hash(run_dir, "truth_events.csv")
+    monkeypatch.setattr(command, "verify_run", lambda *_args, **_kwargs: [])
+
+    with pytest.raises(ValueError, match="truth identity"):
+        command.freeze_set03_calibration(run_root, tmp_path / "frozen_run_index.yaml")
+
+
+def test_freeze_set03_calibration_rejects_synchronized_truth_timestamp_drift(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ops.evidence import freeze_set03_calibration as command
+
+    run_root = tmp_path / "runs"
+    for profile_index, profile in enumerate(_PROFILES):
+        _write_profile_run(run_root, profile, profile_index=profile_index)
+    run_dir = run_root / "kalman"
+    _replace_csv_value(run_dir / "truth_events.csv", "timestamp_s", "0.25")
+    _replace_csv_value(run_dir / "match_results.csv", "truth_crossing_time_s", "0.25")
+    _refresh_output_hash(run_dir, "truth_events.csv")
+    _refresh_output_hash(run_dir, "match_results.csv")
     monkeypatch.setattr(command, "verify_run", lambda *_args, **_kwargs: [])
 
     with pytest.raises(ValueError, match="truth identity"):
@@ -433,6 +455,82 @@ def test_freeze_set03_calibration_never_replaces_existing_output(
         assert output_path.is_symlink()
         assert target_path.read_text(encoding="utf-8") == "existing-symlink-target"
     assert not (tmp_path / ".frozen_run_index.yaml.part").exists()
+
+
+def test_freeze_set03_calibration_rejects_symlink_output_parent_before_publish(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ops.evidence import freeze_set03_calibration as command
+
+    run_root = tmp_path / "runs"
+    for profile_index, profile in enumerate(_PROFILES):
+        _write_profile_run(run_root, profile, profile_index=profile_index)
+    real_parent = tmp_path / "real-output"
+    real_parent.mkdir()
+    symlink_parent = tmp_path / "linked-output"
+    symlink_parent.symlink_to(real_parent, target_is_directory=True)
+    output_path = symlink_parent / "frozen_run_index.yaml"
+    monkeypatch.setattr(command, "verify_run", lambda *_args, **_kwargs: [])
+
+    with pytest.raises(ValueError, match="symbolic link"):
+        command.freeze_set03_calibration(run_root, output_path)
+
+    assert not output_path.exists()
+    assert not (real_parent / output_path.name).exists()
+
+
+def test_freeze_set03_calibration_does_not_publish_replaced_staging_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ops.evidence import freeze_set03_calibration as command
+
+    run_root = tmp_path / "runs"
+    for profile_index, profile in enumerate(_PROFILES):
+        _write_profile_run(run_root, profile, profile_index=profile_index)
+    original_rename = command.rename_directory_noreplace
+
+    def replace_staging(source: Path, destination: Path) -> None:
+        source.unlink()
+        source.write_text("attacker: true\n", encoding="utf-8")
+        original_rename(source, destination)
+
+    monkeypatch.setattr(command, "verify_run", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(command, "rename_directory_noreplace", replace_staging)
+    output_path = tmp_path / "frozen_run_index.yaml"
+
+    with pytest.raises(ValueError, match="staging file changed"):
+        command.freeze_set03_calibration(run_root, output_path)
+
+    assert not output_path.exists()
+
+
+def test_freeze_set03_calibration_only_cleans_its_own_staging_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ops.evidence import freeze_set03_calibration as command
+
+    run_root = tmp_path / "runs"
+    for profile_index, profile in enumerate(_PROFILES):
+        _write_profile_run(run_root, profile, profile_index=profile_index)
+    replaced_staging: list[Path] = []
+
+    def competing_writer(source: Path, destination: Path) -> None:
+        source.unlink()
+        source.write_text("other-writer\n", encoding="utf-8")
+        replaced_staging.append(source)
+        raise FileExistsError(destination)
+
+    monkeypatch.setattr(command, "verify_run", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(command, "rename_directory_noreplace", competing_writer)
+
+    with pytest.raises(FileExistsError):
+        command.freeze_set03_calibration(run_root, tmp_path / "frozen_run_index.yaml")
+
+    assert len(replaced_staging) == 1
+    assert replaced_staging[0].read_text(encoding="utf-8") == "other-writer\n"
 
 
 @pytest.mark.parametrize("symlink_kind", ["root", "internal"])

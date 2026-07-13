@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
+import stat
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -99,8 +101,7 @@ def freeze_set03_calibration(run_root: Path, output_path: Path) -> FrozenRunInde
         "frozen_contract": contract,
         "contract_sha256": canonical_hash(contract),
     }
-    _write_yaml_noreplace(output_path, payload)
-    return FrozenRunIndex.from_yaml(output_path)
+    return _write_yaml_noreplace(output_path, payload)
 
 
 def _snapshot_profile_input(run_dir: Path, profile: str) -> _ProfileInput:
@@ -191,10 +192,10 @@ def _load_profile_input(run_dir: Path, profile: str) -> _ProfileInput:
         key = (match.clip, match.camera_id, match.measurement_id)
         if key in rows:
             raise ValueError(f"Set03 {profile} has duplicate matched measurement_id")
-        truth = truths.get(key)
-        if truth is None:
+        matched_truth = truths.get(key)
+        if matched_truth is None:
             raise ValueError(f"Set03 {profile} matched row has no corresponding truth")
-        _require_match_truth_correspondence(profile, match, truth)
+        _require_match_truth_correspondence(profile, match, matched_truth)
         rows[key] = match
     return _ProfileInput(
         profile=profile,
@@ -261,6 +262,9 @@ def _truth_identity(truth: SpeedGroundTruthEvent) -> tuple[object, ...]:
         truth.frame_end,
         truth.anchor_bbox_xyxy,
         truth.eligible_group,
+        truth.timestamp_s,
+        truth.source,
+        truth.confidence,
     )
 
 
@@ -332,17 +336,82 @@ def _frozen_contract(
     }
 
 
-def _write_yaml_noreplace(output_path: Path, payload: dict[str, object]) -> None:
-    temporary = output_path.with_name(f".{output_path.name}.part")
-    if temporary.exists() or temporary.is_symlink():
-        raise FileExistsError(temporary)
+def _write_yaml_noreplace(
+    output_path: Path,
+    payload: dict[str, object],
+) -> FrozenRunIndex:
+    output_path = _output_path_without_symlink_parents(output_path)
+    file_descriptor, temporary_name = tempfile.mkstemp(
+        prefix=f".{output_path.name}.",
+        suffix=".part",
+        dir=output_path.parent,
+    )
+    temporary = Path(temporary_name)
+    owned_identity = _file_identity(os.fstat(file_descriptor))
     try:
-        with temporary.open("x", encoding="utf-8") as handle:
+        with os.fdopen(os.dup(file_descriptor), "w", encoding="utf-8") as handle:
             yaml.safe_dump(payload, handle, sort_keys=False)
+            handle.flush()
+            os.fsync(handle.fileno())
+        expected_snapshot = _file_snapshot(os.fstat(file_descriptor))
+        FrozenRunIndex.from_yaml(temporary)
+        if _file_snapshot(os.lstat(temporary)) != expected_snapshot:
+            raise ValueError("frozen run index staging file changed before publication")
         rename_directory_noreplace(temporary, output_path)
+        published_snapshot = os.lstat(output_path)
+        if _file_snapshot(published_snapshot) != expected_snapshot:
+            _unlink_if_identity(output_path, _file_identity(published_snapshot))
+            raise ValueError("frozen run index staging file changed during publication")
+        try:
+            return FrozenRunIndex.from_yaml(output_path)
+        except BaseException:
+            _unlink_if_identity(output_path, owned_identity)
+            raise
     except BaseException:
-        temporary.unlink(missing_ok=True)
+        _unlink_if_identity(temporary, owned_identity)
+        _unlink_if_identity(output_path, owned_identity)
         raise
+    finally:
+        os.close(file_descriptor)
+
+
+def _output_path_without_symlink_parents(output_path: Path) -> Path:
+    absolute = Path(os.path.abspath(output_path))
+    if len(absolute.parts) < 2:
+        raise ValueError("frozen run index output path is invalid")
+    current = Path(absolute.anchor)
+    for component in absolute.parts[1:-1]:
+        current /= component
+        try:
+            path_stat = os.lstat(current)
+        except OSError as exc:
+            raise ValueError("frozen run index parent directory is invalid") from exc
+        if stat.S_ISLNK(path_stat.st_mode):
+            raise ValueError("frozen run index path must not contain a symbolic link")
+        if not stat.S_ISDIR(path_stat.st_mode):
+            raise ValueError("frozen run index parent directory is invalid")
+    return absolute
+
+
+def _file_identity(path_stat: os.stat_result) -> tuple[int, int, int]:
+    return (
+        path_stat.st_dev,
+        path_stat.st_ino,
+        stat.S_IFMT(path_stat.st_mode),
+    )
+
+
+def _file_snapshot(path_stat: os.stat_result) -> tuple[int, int, int, int, int]:
+    return (*_file_identity(path_stat), path_stat.st_size, path_stat.st_mtime_ns)
+
+
+def _unlink_if_identity(path: Path, expected: tuple[int, int, int]) -> None:
+    try:
+        current = os.lstat(path)
+    except FileNotFoundError:
+        return
+    if _file_identity(current) == expected:
+        path.unlink()
 
 
 if __name__ == "__main__":

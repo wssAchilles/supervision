@@ -43,6 +43,22 @@ _SHARED_PROVENANCE_FIELDS = (
     "model_weights_hash",
     "configuration_hash",
 )
+_INPUT_PROVENANCE_FIELDS = (
+    "git_commit",
+    "dependency_lock_hash",
+    "model_name",
+    "model_weights_hash",
+    "dataset_file_hashes",
+    "observation_cache_hashes",
+    "observation_cache_hash",
+    "association_hashes",
+    "association_hash",
+    "configuration_hash",
+    "formal_protocol_hash",
+    "statistical_protocol_hash",
+    "metric_admission_contract_hash",
+    "acceptance_policy_hash",
+)
 
 
 @dataclass(frozen=True)
@@ -51,8 +67,6 @@ class _ProfileInput:
     manifest: dict[str, Any]
     matches: dict[tuple[str, str, str], SpeedGroundTruthMatch]
     truths: dict[tuple[str, str, str], SpeedGroundTruthEvent]
-    manifest_sha256: str
-    match_results_sha256: str
     truth_events_sha256: str
 
 
@@ -85,8 +99,9 @@ def freeze_set03_calibration(run_root: Path, output_path: Path) -> FrozenRunInde
                 "profile": item.profile,
                 "fps": _UTFPR_FPS,
                 "validation_block_seconds": 60,
-                "manifest_sha256": item.manifest_sha256,
-                "match_results_sha256": item.match_results_sha256,
+                "provenance": {
+                    field: item.manifest.get(field) for field in _INPUT_PROVENANCE_FIELDS
+                },
                 "truth_events_sha256": item.truth_events_sha256,
                 "samples": [_sample_hash_row(row) for row in rows],
             }
@@ -203,8 +218,6 @@ def _load_profile_input(run_dir: Path, profile: str) -> _ProfileInput:
         manifest=manifest,
         matches=rows,
         truths=truths,
-        manifest_sha256=sha256_file(run_dir / "manifest.json"),
-        match_results_sha256=sha256_file(run_dir / "match_results.csv"),
         truth_events_sha256=sha256_file(run_dir / "truth_events.csv"),
     )
 

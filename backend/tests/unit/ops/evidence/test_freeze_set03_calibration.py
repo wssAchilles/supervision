@@ -5,7 +5,7 @@ import json
 import os
 import shutil
 import tempfile
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +29,18 @@ _SHARED_HASHES = {
     "observation_cache_hash": "1" * 64,
     "association_hash": "2" * 64,
     "model_weights_hash": "3" * 64,
+}
+_STABLE_PROVENANCE = {
+    "git_commit": "fixture-commit",
+    "dependency_lock_hash": "4" * 64,
+    "model_name": "fixture.pt",
+    "dataset_file_hashes": {"Set03_video01.h264": "5" * 64},
+    "observation_cache_hashes": {"Set03_video01.h264": "1" * 64},
+    "association_hashes": {"Set03_video01.h264": "2" * 64},
+    "formal_protocol_hash": "6" * 64,
+    "statistical_protocol_hash": "7" * 64,
+    "metric_admission_contract_hash": "8" * 64,
+    "acceptance_policy_hash": "9" * 64,
 }
 
 
@@ -60,6 +72,189 @@ def test_freeze_set03_calibration_builds_strict_index_from_four_profile_runs(
     assert index.profiles["full"].calibration.p50_radius == pytest.approx(5.0)
     assert index.profiles["full"].calibration.p90_radius == pytest.approx(5.8)
     assert index.profiles["full"].input_sha256 == _expected_input_hash(run_root, "full")
+
+
+def test_freeze_set03_calibration_hash_ignores_volatile_run_identity(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ops.evidence import freeze_set03_calibration as command
+
+    first_root = tmp_path / "first"
+    second_root = tmp_path / "second"
+    for profile_index, profile in enumerate(_PROFILES):
+        _write_profile_run(first_root, profile, profile_index=profile_index)
+        run_dir = _write_profile_run(second_root, profile, profile_index=profile_index)
+        match_path = run_dir / "match_results.csv"
+        matches = [
+            replace(match, run_id=f"rerun-{profile}")
+            for match in load_match_results_csv(match_path)
+        ]
+        with match_path.open("w", newline="", encoding="utf-8") as handle:
+            writer = csv.DictWriter(handle, fieldnames=list(asdict(matches[0])))
+            writer.writeheader()
+            writer.writerows(asdict(match) for match in matches)
+        manifest_path = run_dir / "manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["run_id"] = f"rerun-{profile}"
+        manifest["created_at"] = "2099-01-01T00:00:00Z"
+        manifest["finalized_at"] = "2099-01-01T00:01:00Z"
+        manifest["command"] = "python -m rerun --different-output-path"
+        manifest["output_file_hashes"]["match_results.csv"] = sha256_file(match_path)
+        manifest["output_file_hashes"]["volatile-only.json"] = "f" * 64
+        manifest_path.write_text(
+            json.dumps(manifest, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+    monkeypatch.setattr(command, "verify_run", lambda *_args, **_kwargs: [])
+
+    first = command.freeze_set03_calibration(first_root, tmp_path / "first.yaml")
+    second = command.freeze_set03_calibration(second_root, tmp_path / "second.yaml")
+
+    assert second.contract_sha256 == first.contract_sha256
+    assert all(
+        second.profiles[profile].input_sha256 == first.profiles[profile].input_sha256
+        for profile in _PROFILES
+    )
+
+
+@pytest.mark.parametrize(
+    "field_name",
+    [
+        "git_commit",
+        "dependency_lock_hash",
+        "model_name",
+        "model_weights_hash",
+        "dataset_file_hashes",
+        "observation_cache_hashes",
+        "observation_cache_hash",
+        "association_hashes",
+        "association_hash",
+        "configuration_hash",
+        "formal_protocol_hash",
+        "statistical_protocol_hash",
+        "metric_admission_contract_hash",
+        "acceptance_policy_hash",
+    ],
+)
+def test_freeze_set03_calibration_hash_binds_stable_provenance(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    field_name: str,
+) -> None:
+    from ops.evidence import freeze_set03_calibration as command
+
+    first_root = tmp_path / "first"
+    second_root = tmp_path / "second"
+    for profile_index, profile in enumerate(_PROFILES):
+        _write_profile_run(first_root, profile, profile_index=profile_index)
+        run_dir = _write_profile_run(second_root, profile, profile_index=profile_index)
+        manifest_path = run_dir / "manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        value = manifest[field_name]
+        if field_name == "configuration_hash":
+            manifest["configuration"]["frozen_variant"] = "changed"
+            manifest[field_name] = canonical_hash(manifest["configuration"])
+        elif isinstance(value, dict):
+            first_key = next(iter(value))
+            value[first_key] = "f" * 64
+        elif field_name in {"git_commit", "model_name"}:
+            manifest[field_name] = f"{value}-changed"
+        else:
+            manifest[field_name] = "f" * 64
+        manifest_path.write_text(
+            json.dumps(manifest, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+    monkeypatch.setattr(command, "verify_run", lambda *_args, **_kwargs: [])
+
+    first = command.freeze_set03_calibration(first_root, tmp_path / "first.yaml")
+    second = command.freeze_set03_calibration(second_root, tmp_path / "second.yaml")
+
+    assert all(
+        second.profiles[profile].input_sha256 != first.profiles[profile].input_sha256
+        for profile in _PROFILES
+    )
+
+
+@pytest.mark.parametrize(
+    ("field_name", "value"),
+    [
+        ("predicted_speed_kmh", "99.0"),
+        ("speed_uncertainty_kmh", "7.5"),
+    ],
+)
+def test_freeze_set03_calibration_hash_binds_calibration_samples(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    field_name: str,
+    value: str,
+) -> None:
+    from ops.evidence import freeze_set03_calibration as command
+
+    first_root = tmp_path / "first"
+    second_root = tmp_path / "second"
+    for profile_index, profile in enumerate(_PROFILES):
+        _write_profile_run(first_root, profile, profile_index=profile_index)
+        _write_profile_run(second_root, profile, profile_index=profile_index)
+    changed_run = second_root / "kalman"
+    _replace_csv_value(changed_run / "match_results.csv", field_name, value)
+    _refresh_output_hash(changed_run, "match_results.csv")
+    monkeypatch.setattr(command, "verify_run", lambda *_args, **_kwargs: [])
+
+    first = command.freeze_set03_calibration(first_root, tmp_path / "first.yaml")
+    second = command.freeze_set03_calibration(second_root, tmp_path / "second.yaml")
+
+    assert (
+        second.profiles["kalman"].input_sha256
+        != first.profiles["kalman"].input_sha256
+    )
+
+
+def test_freeze_set03_calibration_hash_binds_common_cohort(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ops.evidence import freeze_set03_calibration as command
+
+    first_root = tmp_path / "first"
+    second_root = tmp_path / "second"
+    for profile_index, profile in enumerate(_PROFILES):
+        first_run = _write_profile_run(first_root, profile, profile_index=profile_index)
+        second_run = _write_profile_run(second_root, profile, profile_index=profile_index)
+        for run_dir in (first_run, second_run):
+            _append_measurement(
+                run_dir,
+                profile,
+                measurement_id="measurement-extra",
+                frame_index=10,
+                predicted_speed_kmh=65.0 + profile_index,
+            )
+        first_match_path = first_run / "match_results.csv"
+        first_matches = [
+            match
+            for match in load_match_results_csv(first_match_path)
+            if match.measurement_id != "measurement-extra"
+        ]
+        with first_match_path.open("w", newline="", encoding="utf-8") as handle:
+            writer = csv.DictWriter(handle, fieldnames=list(asdict(first_matches[0])))
+            writer.writeheader()
+            writer.writerows(asdict(match) for match in first_matches)
+        _refresh_output_hash(first_run, "match_results.csv")
+    monkeypatch.setattr(command, "verify_run", lambda *_args, **_kwargs: [])
+    assert all(
+        sha256_file(first_root / profile / "truth_events.csv")
+        == sha256_file(second_root / profile / "truth_events.csv")
+        for profile in _PROFILES
+    )
+
+    first = command.freeze_set03_calibration(first_root, tmp_path / "first.yaml")
+    second = command.freeze_set03_calibration(second_root, tmp_path / "second.yaml")
+
+    assert all(
+        second.profiles[profile].input_sha256 != first.profiles[profile].input_sha256
+        for profile in _PROFILES
+    )
 
 
 def test_freeze_set03_calibration_rejects_restored_run_replacement(
@@ -738,6 +933,7 @@ def _write_profile_run(run_root: Path, profile: str, *, profile_index: int) -> P
             "match_results.csv": sha256_file(match_path),
             "truth_events.csv": sha256_file(truth_path),
         },
+        **_STABLE_PROVENANCE,
         **_SHARED_HASHES,
     }
     (run_dir / "manifest.json").write_text(
@@ -843,6 +1039,7 @@ def _append_measurement(
 
 def _expected_input_hash(run_root: Path, profile: str) -> str:
     run_dir = run_root / profile
+    manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
     matches = sorted(
         load_match_results_csv(run_dir / "match_results.csv"),
         key=lambda row: (row.clip, row.camera_id, row.measurement_id or ""),
@@ -852,8 +1049,25 @@ def _expected_input_hash(run_root: Path, profile: str) -> str:
             "profile": profile,
             "fps": 30.15,
             "validation_block_seconds": 60,
-            "manifest_sha256": sha256_file(run_dir / "manifest.json"),
-            "match_results_sha256": sha256_file(run_dir / "match_results.csv"),
+            "provenance": {
+                field: manifest.get(field)
+                for field in (
+                    "git_commit",
+                    "dependency_lock_hash",
+                    "model_name",
+                    "model_weights_hash",
+                    "dataset_file_hashes",
+                    "observation_cache_hashes",
+                    "observation_cache_hash",
+                    "association_hashes",
+                    "association_hash",
+                    "configuration_hash",
+                    "formal_protocol_hash",
+                    "statistical_protocol_hash",
+                    "metric_admission_contract_hash",
+                    "acceptance_policy_hash",
+                )
+            },
             "truth_events_sha256": sha256_file(run_dir / "truth_events.csv"),
             "samples": [
                 {

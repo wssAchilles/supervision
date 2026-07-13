@@ -1,9 +1,14 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import json
+import os
 import re
+import stat
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
@@ -11,11 +16,19 @@ from typing import Any
 import yaml
 
 from ops.evidence.core import sha256_file
-from ops.evidence.upload_to_drive import DRIVE_API, _request, _token, download
+from ops.evidence.upload_to_drive import (
+    DRIVE_API,
+    _download_part_stat,
+    _request,
+    _token,
+    _verify_download,
+    download,
+)
 from ops.evidence.upload_tumtraf import safe_extract_zip
 
 _SCHEMA_VERSION = 1
-_MAX_WORKING_BYTES = 50 * 1024**3
+_MAX_WORKING_BYTES = 50_000_000_000
+_RESTORE_LOCK_NAME = ".fetch_drive_asset.lock"
 _DRIVE_ID = re.compile(r"[A-Za-z0-9_-]{10,}")
 _MD5 = re.compile(r"[0-9a-f]{32}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
@@ -200,64 +213,76 @@ def fetch_asset(
     asset_id: str,
     output_root: Path,
     extract: bool = False,
+    bootstrap_sha256: bool = False,
 ) -> FetchedAsset:
     config_bytes = config_path.read_bytes()
     manifest = _parse_manifest(config_bytes)
     config_sha256 = hashlib.sha256(config_bytes).hexdigest()
     asset = manifest.asset(dataset_id, asset_id)
-    if asset.sha256 is None:
+    if asset.sha256 is None and not bootstrap_sha256:
         raise ValueError("asset does not declare sha256")
     extraction_budget = 0
     if extract:
         if asset.max_uncompressed_bytes is None:
             raise ValueError("asset does not declare max_uncompressed_bytes")
         extraction_budget = asset.max_uncompressed_bytes
-    working_root = output_root.resolve().parent
-    expected_working_bytes = (
-        _directory_size_bytes(working_root) + asset.size_bytes + extraction_budget
-    )
-    if expected_working_bytes >= _MAX_WORKING_BYTES:
-        raise ValueError("restore would reach or exceed the 50 GB working-directory budget")
+    output_root = output_root.resolve()
+    working_root = output_root.parent
+    working_root.mkdir(parents=True, exist_ok=True)
 
-    metadata = _drive_file_metadata(asset.file_id)
-    _verify_remote_metadata(asset, metadata)
-
-    destination = _destination(output_root, asset.local_path)
-    fetched = download(
-        asset.file_id,
-        destination,
-        expected_size=asset.size_bytes,
-        expected_sha256=asset.sha256,
-        expected_md5=asset.drive_md5,
-    )
-    local_sha256 = sha256_file(fetched)
-    if local_sha256.lower() != asset.sha256:
-        raise RuntimeError("downloaded asset SHA256 does not match the manifest")
-
-    extracted_path: Path | None = None
-    if extract:
-        extracted_root = output_root.resolve().parent / "extracted"
-        extracted_path = _destination(
-            extracted_root,
-            str(PurePosixPath(asset.local_path).with_suffix("")),
+    with _restore_lock(working_root):
+        destination = _destination(output_root, asset.local_path)
+        download_reservation = _download_reservation_bytes(
+            destination,
+            asset,
+            allocation_unit=max(os.statvfs(working_root).f_frsize, 512),
         )
-        safe_extract_zip(
-            fetched,
-            extracted_path,
-            max_uncompressed_bytes=extraction_budget,
+        _verify_working_budget(
+            working_root,
+            additional_bytes=download_reservation + extraction_budget,
         )
 
-    return FetchedAsset(
-        dataset_id=dataset_id,
-        asset_id=asset_id,
-        file_id=asset.file_id,
-        local_path=fetched,
-        size_bytes=asset.size_bytes,
-        drive_md5=asset.drive_md5,
-        sha256=local_sha256,
-        config_sha256=config_sha256,
-        extracted_path=extracted_path,
-    )
+        metadata = _drive_file_metadata(asset.file_id)
+        _verify_remote_metadata(asset, metadata)
+
+        fetched = download(
+            asset.file_id,
+            destination,
+            expected_size=asset.size_bytes,
+            expected_sha256=asset.sha256,
+            expected_md5=asset.drive_md5,
+        )
+        local_sha256 = sha256_file(fetched)
+        if asset.sha256 is not None and local_sha256.lower() != asset.sha256:
+            raise RuntimeError("downloaded asset SHA256 does not match the manifest")
+
+        _verify_working_budget(
+            working_root,
+            additional_bytes=extraction_budget,
+        )
+        extracted_path: Path | None = None
+        if extract:
+            extracted_path = _destination(
+                working_root / "extracted",
+                str(PurePosixPath(asset.local_path).with_suffix("")),
+            )
+            safe_extract_zip(
+                fetched,
+                extracted_path,
+                max_uncompressed_bytes=extraction_budget,
+            )
+
+        return FetchedAsset(
+            dataset_id=dataset_id,
+            asset_id=asset_id,
+            file_id=asset.file_id,
+            local_path=fetched,
+            size_bytes=asset.size_bytes,
+            drive_md5=asset.drive_md5,
+            sha256=local_sha256,
+            config_sha256=config_sha256,
+            extracted_path=extracted_path,
+        )
 
 
 def _load_asset(asset_id: str, payload: dict[str, object]) -> DriveAsset:
@@ -317,21 +342,76 @@ def _verify_remote_metadata(asset: DriveAsset, metadata: dict[str, object]) -> N
 
 
 def _destination(output_root: Path, local_path: str) -> Path:
-    root = output_root.resolve()
-    destination = root.joinpath(*PurePosixPath(local_path).parts).resolve()
-    if not destination.is_relative_to(root):
+    destination = output_root.joinpath(*PurePosixPath(local_path).parts).resolve()
+    if not destination.is_relative_to(output_root):
         raise ValueError("local_path escapes output root")
     return destination
+
+
+@contextmanager
+def _restore_lock(working_root: Path) -> Iterator[None]:
+    with (working_root / _RESTORE_LOCK_NAME).open("a+b") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+
+
+def _download_reservation_bytes(
+    destination: Path,
+    asset: DriveAsset,
+    *,
+    allocation_unit: int,
+) -> int:
+    if _verify_download(
+        destination,
+        expected_size=asset.size_bytes,
+        expected_sha256=asset.sha256,
+        expected_md5=asset.drive_md5,
+    ):
+        return 0
+
+    expected_allocation = (
+        (asset.size_bytes + allocation_unit - 1) // allocation_unit * allocation_unit
+    )
+    try:
+        destination_stat = _download_part_stat(destination)
+    except RuntimeError:
+        destination_stat = None
+    if (
+        destination_stat is not None
+        and destination_stat.st_blocks * 512 >= destination_stat.st_size
+    ):
+        return max(expected_allocation - destination_stat.st_blocks * 512, 0)
+
+    part = destination.with_name(f"{destination.name}.part")
+    try:
+        part_stat = _download_part_stat(part)
+    except RuntimeError:
+        return expected_allocation
+    if part_stat is None or part_stat.st_blocks * 512 < part_stat.st_size:
+        return expected_allocation
+    return max(expected_allocation - part_stat.st_blocks * 512, 0)
+
+
+def _verify_working_budget(working_root: Path, *, additional_bytes: int) -> None:
+    if _directory_size_bytes(working_root) + additional_bytes >= _MAX_WORKING_BYTES:
+        raise ValueError("restore would reach or exceed the 50 GB working-directory budget")
 
 
 def _directory_size_bytes(root: Path) -> int:
     if not root.exists():
         return 0
-    return sum(
-        path.stat().st_size
-        for path in root.rglob("*")
-        if not path.is_symlink() and path.is_file()
-    )
+    seen: set[tuple[int, int]] = set()
+    total = 0
+    for path in root.rglob("*"):
+        path_stat = path.lstat()
+        inode = (path_stat.st_dev, path_stat.st_ino)
+        if stat.S_ISREG(path_stat.st_mode) and inode not in seen:
+            seen.add(inode)
+            total += path_stat.st_blocks * 512
+    return total
 
 
 def _safe_relative_path(value: str) -> str:
@@ -405,6 +485,7 @@ def main() -> None:
     parser.add_argument("--asset", required=True)
     parser.add_argument("--output-root", type=Path, required=True)
     parser.add_argument("--extract", action="store_true")
+    parser.add_argument("--bootstrap-sha256", action="store_true")
     args = parser.parse_args()
     result = fetch_asset(
         config_path=args.config,
@@ -412,6 +493,7 @@ def main() -> None:
         asset_id=args.asset,
         output_root=args.output_root,
         extract=args.extract,
+        bootstrap_sha256=args.bootstrap_sha256,
     )
     print(json.dumps(result.to_dict(), ensure_ascii=False, sort_keys=True))
 

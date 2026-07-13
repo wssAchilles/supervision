@@ -1,6 +1,7 @@
 import stat
 import zipfile
 from pathlib import Path
+from typing import Any
 
 import pytest
 from ops.evidence import upload_tumtraf
@@ -61,7 +62,7 @@ def test_safe_extract_zip_rejects_unsafe_paths(tmp_path: Path, member: str) -> N
 
 
 def test_safe_extract_zip_cleans_temporary_directory_after_midway_failure(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     archive = tmp_path / "collision.zip"
     with zipfile.ZipFile(archive, "w") as handle:
@@ -71,7 +72,7 @@ def test_safe_extract_zip_cleans_temporary_directory_after_midway_failure(
     temporary_paths: list[Path] = []
     real_mkdtemp = upload_tumtraf.tempfile.mkdtemp
 
-    def record_mkdtemp(*args, **kwargs) -> str:
+    def record_mkdtemp(*args: Any, **kwargs: Any) -> str:
         path = Path(real_mkdtemp(*args, **kwargs))
         temporary_paths.append(path)
         return str(path)
@@ -125,3 +126,23 @@ def test_safe_extract_zip_rejects_archive_over_budget(tmp_path: Path) -> None:
 
     assert not destination.exists()
     assert list(tmp_path.glob(".extracted.*")) == []
+
+
+def test_safe_extract_zip_rejects_too_many_members(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    archive = tmp_path / "many.zip"
+    with zipfile.ZipFile(archive, "w") as handle:
+        handle.writestr("dataset/one.txt", b"1")
+        handle.writestr("dataset/two.txt", b"2")
+    destination = tmp_path / "extracted"
+    monkeypatch.setattr(upload_tumtraf, "_MAX_ZIP_MEMBERS", 1, raising=False)
+
+    with pytest.raises(ValueError, match="member count"):
+        upload_tumtraf.safe_extract_zip(
+            archive,
+            destination,
+            max_uncompressed_bytes=100,
+        )
+
+    assert not destination.exists()

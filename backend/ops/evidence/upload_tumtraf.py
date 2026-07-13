@@ -13,6 +13,7 @@ from ops.evidence.upload_to_drive import ensure_folder, upload, write_sha256_sid
 DEFAULT_SOURCE = Path("/Users/achilles/Downloads")
 DEFAULT_THESIS_FOLDER_ID = "1siwRtzYFzXXaaiYX2_itVDX3K-TbEp0n"
 FILENAME = re.compile(r"a9_dataset_r(\d{2})_s(\d{2})\.zip", re.IGNORECASE)
+_MAX_ZIP_MEMBERS = 100_000
 
 
 def destination_parts(file: Path) -> tuple[str, str]:
@@ -62,6 +63,8 @@ def safe_extract_zip(
 
     with zipfile.ZipFile(archive_path) as archive:
         members = archive.infolist()
+        if len(members) > _MAX_ZIP_MEMBERS:
+            raise ValueError("ZIP archive exceeds member count limit")
         member_parts = [_safe_member_parts(member) for member in members]
         if sum(member.file_size for member in members) > max_uncompressed_bytes:
             raise ValueError("ZIP archive exceeds extraction budget")

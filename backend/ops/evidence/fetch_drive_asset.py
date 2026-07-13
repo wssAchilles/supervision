@@ -20,7 +20,9 @@ import yaml
 
 from ops.evidence.upload_to_drive import (
     DRIVE_API,
+    _close_directory_fds,
     _download_part_stat,
+    _open_destination_parent,
     _path_matches_stat,
     _request,
     _token,
@@ -386,12 +388,43 @@ def _destination(output_root: Path, local_path: str) -> Path:
 
 @contextmanager
 def _restore_lock(working_root: Path) -> Iterator[None]:
-    with (working_root / _RESTORE_LOCK_NAME).open("a+b") as lock:
-        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+    lock_path, directory_fds, _, _ = _open_destination_parent(
+        working_root / _RESTORE_LOCK_NAME
+    )
+    parent_descriptor = directory_fds[-1]
+    lock_descriptor = -1
+    try:
         try:
+            lock_descriptor = os.open(
+                lock_path.name,
+                os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW,
+                0o600,
+                dir_fd=parent_descriptor,
+            )
+        except OSError as exc:
+            raise RuntimeError("could not safely open restore lock") from exc
+        parent_stat = os.fstat(parent_descriptor)
+        lock_stat = os.fstat(lock_descriptor)
+        if not stat.S_ISREG(lock_stat.st_mode) or lock_stat.st_nlink != 1:
+            raise RuntimeError("restore lock is not a stable regular file")
+        fcntl.flock(lock_descriptor, fcntl.LOCK_EX)
+        try:
+            if (
+                not _path_matches_stat(working_root, parent_stat)
+                or not _path_matches_stat(
+                    lock_path,
+                    lock_stat,
+                    directory_fd=parent_descriptor,
+                )
+            ):
+                raise RuntimeError("restore lock changed while acquiring it")
             yield
         finally:
-            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+            fcntl.flock(lock_descriptor, fcntl.LOCK_UN)
+    finally:
+        if lock_descriptor >= 0:
+            os.close(lock_descriptor)
+        _close_directory_fds(directory_fds)
 
 
 @contextmanager

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import math
+
 import pytest
 from domain.speed.lane_scale_calibration import (
     LaneScaleCalibrationMode,
@@ -96,3 +98,34 @@ def test_fit_rejects_empty_training_or_invalid_shrinkage() -> None:
             mode=LaneScaleCalibrationMode.GLOBAL,
             shrinkage_strength=1.0,
         )
+
+
+def test_fit_is_exactly_invariant_to_training_iteration_order() -> None:
+    samples = [_sample("large", "1", 1e8, 1e8)] + [
+        _sample(f"small-{index:03d}", "1", 1.0, 2.0) for index in range(100)
+    ]
+
+    forward = fit_lane_speed_calibration(
+        samples,
+        mode=LaneScaleCalibrationMode.SHRUNK_PER_LANE,
+        shrinkage_strength=2.0,
+    )
+    reverse = fit_lane_speed_calibration(
+        reversed(samples),
+        mode=LaneScaleCalibrationMode.SHRUNK_PER_LANE,
+        shrinkage_strength=2.0,
+    )
+
+    assert forward == reverse
+
+
+def test_large_finite_shrinkage_keeps_lane_scale_finite() -> None:
+    fit = fit_lane_speed_calibration(
+        [_sample("a", "1", 1.0, 2.0)],
+        mode=LaneScaleCalibrationMode.SHRUNK_PER_LANE,
+        shrinkage_strength=1e308,
+    )
+
+    scale = fit.scale_for("1")
+    assert math.isfinite(scale)
+    assert scale == pytest.approx(2.0)

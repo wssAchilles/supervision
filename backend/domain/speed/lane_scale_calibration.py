@@ -63,6 +63,7 @@ def fit_lane_speed_calibration(
         raise ValueError("at least one training sample is required")
     if any(not isinstance(row, LaneScaleCalibrationSample) for row in rows):
         raise TypeError("training samples must be LaneScaleCalibrationSample values")
+    rows = tuple(sorted(rows, key=lambda row: row.measurement_id))
     measurement_ids = [row.measurement_id for row in rows]
     if len(measurement_ids) != len(set(measurement_ids)):
         raise ValueError("training measurement_id values must be unique")
@@ -75,16 +76,13 @@ def fit_lane_speed_calibration(
 
     lane_scales: tuple[tuple[str, float], ...] = ()
     if mode is LaneScaleCalibrationMode.SHRUNK_PER_LANE:
-        lane_scales = tuple(
-            sorted(
-                (
-                    lane_id,
-                    (len(lane_rows) * _least_squares_scale(lane_rows) + shrinkage * global_scale)
-                    / (len(lane_rows) + shrinkage),
-                )
-                for lane_id, lane_rows in by_lane.items()
-            )
-        )
+        scales: list[tuple[str, float]] = []
+        for lane_id, lane_rows in by_lane.items():
+            local_weight = len(lane_rows) / (len(lane_rows) + shrinkage)
+            local_scale = _least_squares_scale(lane_rows)
+            scale = local_weight * local_scale + (1.0 - local_weight) * global_scale
+            scales.append((lane_id, _positive_finite(scale, f"lane scale {lane_id}")))
+        lane_scales = tuple(sorted(scales))
     return LaneSpeedCalibration(
         mode=mode,
         global_scale=global_scale,
@@ -97,8 +95,9 @@ def fit_lane_speed_calibration(
 
 def _least_squares_scale(samples: Iterable[LaneScaleCalibrationSample]) -> float:
     rows = tuple(samples)
-    denominator = sum(row.predicted_speed_kmh**2 for row in rows)
-    scale = sum(row.predicted_speed_kmh * row.gt_speed_kmh for row in rows) / denominator
+    denominator = math.fsum(row.predicted_speed_kmh**2 for row in rows)
+    numerator = math.fsum(row.predicted_speed_kmh * row.gt_speed_kmh for row in rows)
+    scale = numerator / denominator
     if not math.isfinite(scale) or scale <= 0.0:
         raise ValueError("fitted lane speed scale must be finite and positive")
     return scale

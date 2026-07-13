@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -354,16 +355,35 @@ def _write_yaml_noreplace(
             handle.flush()
             os.fsync(handle.fileno())
         expected_snapshot = _file_snapshot(os.fstat(file_descriptor))
-        FrozenRunIndex.from_yaml(temporary)
-        if _file_snapshot(os.lstat(temporary)) != expected_snapshot:
+        expected_sha256 = _file_sha256(file_descriptor)
+        staged_index = FrozenRunIndex.from_yaml(temporary)
+        if staged_index.source_hash != expected_sha256 or not _staging_matches(
+            file_descriptor,
+            temporary,
+            expected_snapshot=expected_snapshot,
+            expected_sha256=expected_sha256,
+        ):
             raise ValueError("frozen run index staging file changed before publication")
         rename_directory_noreplace(temporary, output_path)
         published_snapshot = os.lstat(output_path)
-        if _file_snapshot(published_snapshot) != expected_snapshot:
+        if not _staging_matches(
+            file_descriptor,
+            output_path,
+            expected_snapshot=expected_snapshot,
+            expected_sha256=expected_sha256,
+        ):
             _unlink_if_identity(output_path, _file_identity(published_snapshot))
             raise ValueError("frozen run index staging file changed during publication")
         try:
-            return FrozenRunIndex.from_yaml(output_path)
+            index = FrozenRunIndex.from_yaml(output_path)
+            if index.source_hash != expected_sha256 or not _staging_matches(
+                file_descriptor,
+                output_path,
+                expected_snapshot=expected_snapshot,
+                expected_sha256=expected_sha256,
+            ):
+                raise ValueError("frozen run index staging file changed after publication")
+            return index
         except BaseException:
             _unlink_if_identity(output_path, owned_identity)
             raise
@@ -403,6 +423,32 @@ def _file_identity(path_stat: os.stat_result) -> tuple[int, int, int]:
 
 def _file_snapshot(path_stat: os.stat_result) -> tuple[int, int, int, int, int]:
     return (*_file_identity(path_stat), path_stat.st_size, path_stat.st_mtime_ns)
+
+
+def _staging_matches(
+    file_descriptor: int,
+    path: Path,
+    *,
+    expected_snapshot: tuple[int, int, int, int, int],
+    expected_sha256: str,
+) -> bool:
+    try:
+        path_stat = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    return (
+        _file_snapshot(path_stat) == expected_snapshot
+        and _file_sha256(file_descriptor) == expected_sha256
+    )
+
+
+def _file_sha256(file_descriptor: int) -> str:
+    digest = hashlib.sha256()
+    offset = 0
+    while chunk := os.pread(file_descriptor, 1024 * 1024, offset):
+        digest.update(chunk)
+        offset += len(chunk)
+    return digest.hexdigest()
 
 
 def _unlink_if_identity(path: Path, expected: tuple[int, int, int]) -> None:

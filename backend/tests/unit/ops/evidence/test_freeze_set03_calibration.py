@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import json
+import os
 import shutil
 import tempfile
 from dataclasses import asdict
@@ -498,6 +499,43 @@ def test_freeze_set03_calibration_does_not_publish_replaced_staging_file(
 
     monkeypatch.setattr(command, "verify_run", lambda *_args, **_kwargs: [])
     monkeypatch.setattr(command, "rename_directory_noreplace", replace_staging)
+    output_path = tmp_path / "frozen_run_index.yaml"
+
+    with pytest.raises(ValueError, match="staging file changed"):
+        command.freeze_set03_calibration(run_root, output_path)
+
+    assert not output_path.exists()
+
+
+def test_freeze_set03_calibration_rejects_same_inode_staging_tampering(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ops.evidence import freeze_set03_calibration as command
+
+    run_root = tmp_path / "runs"
+    for profile_index, profile in enumerate(_PROFILES):
+        _write_profile_run(run_root, profile, profile_index=profile_index)
+    original_rename = command.rename_directory_noreplace
+
+    def tamper_staging(source: Path, destination: Path) -> None:
+        original_stat = source.stat()
+        original = source.read_text(encoding="utf-8")
+        payload = command.yaml.safe_load(original)
+        contract = payload["frozen_contract"]
+        contract["profiles"]["full"]["calibration"]["p50_radius"] = 5.1
+        payload["contract_sha256"] = canonical_hash(contract)
+        attacker = command.yaml.safe_dump(payload, sort_keys=False)
+        assert len(attacker.encode("utf-8")) == len(original.encode("utf-8"))
+        source.write_text(attacker, encoding="utf-8")
+        os.utime(
+            source,
+            ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns),
+        )
+        original_rename(source, destination)
+
+    monkeypatch.setattr(command, "verify_run", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(command, "rename_directory_noreplace", tamper_staging)
     output_path = tmp_path / "frozen_run_index.yaml"
 
     with pytest.raises(ValueError, match="staging file changed"):

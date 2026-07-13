@@ -96,7 +96,15 @@ def test_promote_set03_metric_copies_evidence_without_mutating_candidate(
     bundle_manifest = json.loads(bundle_manifest_path.read_text(encoding="utf-8"))
     contract_hash = sha256_file(fixture.contract_path)
 
-    assert source_rows == promoted_rows
+    assert all(row["calibration_quality"] == 0.0 for row in source_rows)
+    assert all(row["calibration_quality"] == 1.0 for row in promoted_rows)
+    assert [
+        {key: value for key, value in row.items() if key != "calibration_quality"}
+        for row in source_rows
+    ] == [
+        {key: value for key, value in row.items() if key != "calibration_quality"}
+        for row in promoted_rows
+    ]
     assert source_cache_hash != promoted_cache_hash
     assert source_hashes == _tree_hashes(fixture.candidate_cache)
     assert bundle_hash == sha256_file(bundle_manifest_path)
@@ -105,6 +113,7 @@ def test_promote_set03_metric_copies_evidence_without_mutating_candidate(
     assert cache_manifest["metric_speed_admitted"] is True
     assert cache_manifest["formal_runner_admitted"] is True
     assert cache_manifest["parameter_tuning_performed"] is False
+    assert cache_manifest["admitted_calibration_quality"] == 1.0
     assert cache_manifest["calibration_mode"] == "metric_homography"
     assert cache_manifest["calibration_source"] == _PROMOTION_SOURCE
     assert cache_manifest["metric_admission_contract_hash"] == contract_hash
@@ -486,6 +495,7 @@ def _write_fixture(tmp_path: Path) -> _Fixture:
             "calibration_trusted": True,
             "metric_speed_admitted": True,
             "metric_units": "meters",
+            "admitted_calibration_quality": 1.0,
         },
     }
     contract_path = tmp_path / "admission-contract.yaml"

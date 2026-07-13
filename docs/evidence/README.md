@@ -165,7 +165,7 @@ PYTHONPATH=backend uv run --locked --all-extras python \
   --contract data/tests/utfpr_set03_metric_admission.yaml \
   --candidate-cache data/cache/evidence/utfpr/Set03/metric_candidate_full_v2 \
   --validation-bundle data/cache/evidence/utfpr/Set03/validation_candidate_bundle_v2 \
-  --output-dir data/cache/evidence/utfpr/formal_validation_v1/Set03
+  --output-dir data/cache/evidence/utfpr/formal_validation_v2/Set03
 ```
 
 正式 validation 必须在干净 worktree 上运行 schema v2 protocol；protocol、bundle、cache
@@ -175,7 +175,7 @@ PYTHONPATH=backend uv run --locked --all-extras python \
 PYTHONPATH=backend uv run --locked --all-extras python \
   -m ops.evidence.run_dataset_benchmark \
   --config data/tests/utfpr_evidence.yaml \
-  --bundle-root data/cache/evidence/utfpr/formal_validation_v1 \
+  --bundle-root data/cache/evidence/utfpr/formal_validation_v2 \
   --split validation \
   --model yolo11n.pt \
   --output-root data/outputs/evidence/utfpr-set03-validation \

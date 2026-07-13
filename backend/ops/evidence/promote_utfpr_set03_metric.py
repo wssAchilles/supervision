@@ -91,6 +91,7 @@ _PROMOTION_FIELDS = {
     "calibration_trusted",
     "metric_speed_admitted",
     "metric_units",
+    "admitted_calibration_quality",
 }
 
 
@@ -227,12 +228,20 @@ def load_metric_admission_contract(path: Path) -> MetricAdmissionContract:
     )
     _status_counts(validation["association_status_counts"])
     thresholds = _admission_thresholds(thresholds_raw)
+    admitted_calibration_quality = promotion["admitted_calibration_quality"]
+    if (
+        isinstance(admitted_calibration_quality, bool)
+        or not isinstance(admitted_calibration_quality, (int, float))
+        or float(admitted_calibration_quality) != 1.0
+    ):
+        raise ValueError("admitted_calibration_quality must be 1.0")
     expected_promotion = {
         "calibration_mode": "metric_homography",
         "calibration_source": _PROMOTION_SOURCE,
         "calibration_trusted": True,
         "metric_speed_admitted": True,
         "metric_units": "meters",
+        "admitted_calibration_quality": 1.0,
     }
     if promotion != expected_promotion:
         raise ValueError("promotion fields differ from admission contract")
@@ -305,15 +314,27 @@ def promote_utfpr_set03_metric(
                 "metric_units": contract.promotion["metric_units"],
                 "formal_runner_admitted": True,
                 "parameter_tuning_performed": False,
+                "admitted_calibration_quality": contract.promotion[
+                    "admitted_calibration_quality"
+                ],
                 "metric_admission_contract_hash": contract.source_hash,
                 "source_candidate_observation_cache_hash": candidate_hash,
                 "source_candidate_cache_manifest_sha256": candidate_manifest_sha,
                 "source_validation_bundle_manifest_sha256": validation_manifest_sha,
             }
         )
+        promoted_observations = [
+            {
+                **row,
+                "calibration_quality": contract.promotion[
+                    "admitted_calibration_quality"
+                ],
+            }
+            for row in observations
+        ]
         promoted_cache_hash = write_observation_cache(
             temporary / "observation_cache",
-            observations,
+            promoted_observations,
             cache_metadata,
         )
         truth_output = temporary / "truth_events.csv"

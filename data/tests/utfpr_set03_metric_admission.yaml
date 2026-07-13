@@ -57,3 +57,4 @@ promotion:
   calibration_trusted: true
   metric_speed_admitted: true
   metric_units: meters
+  admitted_calibration_quality: 1.0

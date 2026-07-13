@@ -3,6 +3,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import os
 from collections.abc import Iterable
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,6 +20,7 @@ from domain.speed.evidence import (
 from domain.zones.models import ZoneConfig
 from infrastructure.cv.supervision_adapter import SupervisionRuntimeAdapter
 from infrastructure.cv.video_processor import SupervisionVideoProcessor, VideoFrame
+from ops.evidence import core as evidence_core
 from ops.evidence import prepare_utfpr
 from ops.evidence.core import (
     association_artifact_hash,
@@ -797,8 +799,18 @@ def test_cli_prepares_set01_truth_association_bundle(
     config_dir.mkdir()
     config_path = config_dir / "utfpr_evidence.yaml"
     config_path.write_bytes(Path("data/tests/utfpr_evidence.yaml").read_bytes())
-    (config_dir / "utfpr_public_assets.yaml").write_bytes(
+    asset_manifest_path = config_dir / "utfpr_public_assets.yaml"
+    asset_manifest_path.write_bytes(
         Path("data/tests/utfpr_public_assets.yaml").read_bytes()
+    )
+    expected_video_hash = hashlib.sha256(b"set01-video").hexdigest()
+    asset_manifest = yaml.safe_load(asset_manifest_path.read_text(encoding="utf-8"))
+    asset_manifest["datasets"]["utfpr"]["assets"]["Set01_video01.h264"]["sha256"] = (
+        expected_video_hash
+    )
+    asset_manifest_path.write_text(
+        yaml.safe_dump(asset_manifest, sort_keys=False),
+        encoding="utf-8",
     )
     data_root = tmp_path / "data"
     video_path = data_root / "utfpr/Set01/Set01_video01.h264"
@@ -865,7 +877,12 @@ def test_cli_prepares_set01_truth_association_bundle(
                     data_root / "utfpr/Set01/Set01_video01.xml"
                 ),
                 "calibration_config_hash": sha256_file(_config_path),
-                "detector_config": {"model_name": model_path.name, "device": "mps"},
+                "detector_config": {
+                    "model_name": model_path.name,
+                    "device": "mps",
+                    "confidence_threshold": 0.25,
+                    "allowed_class_ids": [2, 3, 5, 7],
+                },
                 "tracker_config": {"type": "ByteTrack", "frame_rate": 30.15},
                 "pilot_only": True,
                 "calibration_source": "utfpr_pixel_proxy",
@@ -936,6 +953,414 @@ def test_cli_prepares_set01_truth_association_bundle(
     assert manifest["metric_speed_admitted"] is False
     assert manifest["metric_units"] == "pixel_proxy_not_meters"
     assert not list(tmp_path.glob(".bundle.*.part"))
+
+
+def test_cli_rebuilds_set01_bundle_from_frozen_observation_cache(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    config_path = config_dir / "utfpr_evidence.yaml"
+    config_path.write_bytes(Path("data/tests/utfpr_evidence.yaml").read_bytes())
+    asset_manifest_path = config_dir / "utfpr_public_assets.yaml"
+    asset_manifest_path.write_bytes(
+        Path("data/tests/utfpr_public_assets.yaml").read_bytes()
+    )
+    expected_video_hash = hashlib.sha256(b"set01-video").hexdigest()
+    asset_manifest = yaml.safe_load(asset_manifest_path.read_text(encoding="utf-8"))
+    asset_manifest["datasets"]["utfpr"]["assets"]["Set01_video01.h264"]["sha256"] = (
+        expected_video_hash
+    )
+    asset_manifest_path.write_text(
+        yaml.safe_dump(asset_manifest, sort_keys=False),
+        encoding="utf-8",
+    )
+    data_root = tmp_path / "data"
+    video_path = data_root / "utfpr/Set01/Set01_video01.h264"
+    truth_path = data_root / "utfpr/Set01/Set01_video01.xml"
+    video_path.parent.mkdir(parents=True)
+    truth_source = Path("backend/tests/fixtures/benchmarks/utfpr/set01_minimal.xml").read_text(
+        encoding="utf-8"
+    )
+    truth_path.write_text(
+        truth_source.replace('sema="False"', 'sema="True"', 1),
+        encoding="utf-8",
+    )
+    model_path = tmp_path / "yolo11n.pt"
+    model_path.write_bytes(b"model")
+    source_cache = tmp_path / "source-cache"
+    source_cache_hash = write_observation_cache(
+        source_cache,
+        [
+            {
+                "frame_index": 40,
+                "timestamp_s": 40 / 30.15,
+                "tracker_id": 1,
+                "class_id": 3,
+                "class_name": "motorcycle",
+                "bbox": [590.0, 690.0, 650.0, 770.0],
+                "detection_confidence": 0.9,
+                "ground_contact_point": [620.0, 770.0],
+                "world_point": [620.0, 770.0],
+                "calibration_quality": 0.0,
+            },
+            {
+                "frame_index": 71,
+                "timestamp_s": 71 / 30.15,
+                "tracker_id": 2,
+                "class_id": 2,
+                "class_name": "car",
+                "bbox": [1600.0, 900.0, 1760.0, 1000.0],
+                "detection_confidence": 0.9,
+                "ground_contact_point": [1680.0, 1000.0],
+                "world_point": [1680.0, 1000.0],
+                "calibration_quality": 0.0,
+            },
+        ],
+        {
+            "dataset_id": "utfpr",
+            "clip": "Set01_video01.h264",
+            "set_id": "Set01",
+            "split": "dev",
+            "camera_id": "utfpr_set01",
+            "model_hash": sha256_file(model_path),
+            "video_hash": expected_video_hash,
+            "truth_hash": sha256_file(truth_path),
+            "calibration_config_hash": sha256_file(config_path),
+            "detector_config": {
+                "model_name": model_path.name,
+                "device": "mps",
+                "confidence_threshold": 0.25,
+                "allowed_class_ids": [2, 3, 5, 7],
+            },
+            "tracker_config": {"type": "ByteTrack", "frame_rate": 30.15},
+            "pilot_only": True,
+            "calibration_source": "utfpr_pixel_proxy",
+            "calibration_mode": "utfpr_pixel_proxy",
+            "metric_speed_admitted": False,
+            "metric_units": "pixel_proxy_not_meters",
+        },
+    )
+
+    def reject_detector_rerun(*_args: object, **_kwargs: object) -> str:
+        raise AssertionError("frozen observation cache must bypass detector reruns")
+
+    monkeypatch.setattr(
+        prepare_utfpr,
+        "prepare_observation_cache",
+        reject_detector_rerun,
+    )
+    output_dir = tmp_path / "rebuilt-bundle"
+
+    exit_code = prepare_utfpr.main(
+        [
+            "--config",
+            str(config_path),
+            "--data-root",
+            str(data_root),
+            "--model",
+            str(model_path),
+            "--bundle-output-dir",
+            str(output_dir),
+            "--source-observation-cache",
+            str(source_cache),
+            "--set-id",
+            "Set01",
+        ]
+    )
+
+    manifest_path = output_dir / "bundle_manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    truths = load_truth_events_csv(output_dir / "truth_events.csv")
+    associations = load_ground_truth_associations_csv(output_dir / "associations.csv")
+    _, rebuilt_cache_hash = load_observation_cache(output_dir / "observation_cache")
+    assert exit_code == 0
+    assert capsys.readouterr().out.strip() == sha256_file(manifest_path)
+    assert rebuilt_cache_hash == source_cache_hash
+    assert manifest["observation_cache_hash"] == source_cache_hash
+    assert manifest["source_observation_cache_manifest_sha256"] == sha256_file(
+        source_cache / "cache_manifest.json"
+    )
+    assert manifest["eligible_truth_count"] == 1
+    assert [truth.measurement_id for truth in truths] == ["Set01:Set01_video01.h264:000003"]
+    assert [association.tracker_id for association in associations] == [1]
+    assert not list(tmp_path.glob(".rebuilt-bundle.*.part"))
+
+
+def test_reused_observation_cache_recheck_rejects_source_drift(
+    tmp_path: Path,
+) -> None:
+    source_cache = tmp_path / "source-cache"
+    write_observation_cache(
+        source_cache,
+        [
+            {
+                "frame_index": 1,
+                "timestamp_s": 1 / 30.15,
+                "tracker_id": 1,
+                "class_id": 2,
+                "class_name": "car",
+                "bbox": [10.0, 10.0, 30.0, 40.0],
+                "detection_confidence": 0.9,
+                "ground_contact_point": [20.0, 40.0],
+                "world_point": [20.0, 40.0],
+                "calibration_quality": 0.0,
+            }
+        ],
+        {
+            "dataset_id": "utfpr",
+            "clip": "Set01_video01.h264",
+            "set_id": "Set01",
+            "split": "dev",
+            "camera_id": "utfpr_set01",
+            "model_hash": "model-hash",
+            "video_hash": "video-hash",
+            "truth_hash": "truth-hash",
+            "calibration_config_hash": "config-hash",
+            "detector_config": {"model_name": "yolo11n.pt", "device": "mps"},
+            "tracker_config": {"type": "ByteTrack", "frame_rate": 30.15},
+            "pilot_only": True,
+            "calibration_source": "utfpr_pixel_proxy",
+            "calibration_mode": "utfpr_pixel_proxy",
+            "metric_speed_admitted": False,
+            "metric_units": "pixel_proxy_not_meters",
+        },
+    )
+    copied_cache = tmp_path / "copied-cache"
+    _, _, source_hashes = prepare_utfpr._copy_observation_cache_snapshot(
+        source_cache,
+        copied_cache,
+    )
+    with (source_cache / "observations.jsonl").open("ab") as handle:
+        handle.write(b"\n")
+
+    with pytest.raises(
+        ValueError,
+        match="source observation cache changed during bundle rebuild",
+    ):
+        prepare_utfpr._recheck_observation_cache_snapshot(
+            source_cache,
+            source_hashes,
+        )
+
+
+def test_regular_file_snapshot_closes_descriptor_when_fdopen_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source_path = tmp_path / "source.bin"
+    source_path.write_bytes(b"payload")
+    descriptor = os.open(source_path, os.O_RDONLY)
+
+    monkeypatch.setattr(evidence_core.os, "open", lambda *_args, **_kwargs: descriptor)
+
+    def fail_fdopen(*_args: object, **_kwargs: object) -> object:
+        raise OSError("fdopen failed")
+
+    monkeypatch.setattr(evidence_core.os, "fdopen", fail_fdopen)
+    try:
+        with pytest.raises(ValueError, match="must be a regular file"):
+            evidence_core._read_regular_file_snapshot(source_path, "source")
+        with pytest.raises(OSError):
+            os.fstat(descriptor)
+    finally:
+        try:
+            os.close(descriptor)
+        except OSError:
+            pass
+
+
+@pytest.mark.parametrize(
+    ("section", "field_name", "bad_value"),
+    [
+        (None, "clip", "other-video.h264"),
+        (None, "video_hash", "0" * 64),
+        (None, "pilot_only", 1),
+        (None, "metric_speed_admitted", 0),
+        ("detector_config", "device", "cpu"),
+        ("detector_config", "confidence_threshold", 0.5),
+        ("detector_config", "allowed_class_ids", [2, 3]),
+        ("detector_config", "allowed_class_ids", [2.0, 3.0, 5.0, 7.0]),
+        ("tracker_config", "type", "OtherTracker"),
+        ("tracker_config", "frame_rate", 30.0),
+    ],
+)
+def test_reused_observation_cache_rejects_runtime_contract_drift(
+    tmp_path: Path,
+    section: str | None,
+    field_name: str,
+    bad_value: object,
+) -> None:
+    model_path = tmp_path / "yolo11n.pt"
+    model_path.write_bytes(b"model")
+    video_path = tmp_path / "Set01_video01.h264"
+    video_path.write_bytes(b"video")
+    truth_path = tmp_path / "Set01_video01.xml"
+    truth_path.write_bytes(b"truth")
+    config = SimpleNamespace(
+        set_id="Set01",
+        split="dev",
+        camera_id="utfpr_set01",
+        source_hash="a" * 64,
+        model_name=model_path.name,
+        device="mps",
+        confidence_threshold=0.25,
+        allowed_class_ids=(2, 3, 5, 7),
+        fps_override=30.15,
+        video_asset=SimpleNamespace(
+            local_path="utfpr/Set01/Set01_video01.h264",
+            sha256=sha256_file(video_path),
+        ),
+    )
+    manifest: dict[str, object] = {
+        "dataset_id": "utfpr",
+        "clip": video_path.name,
+        "set_id": config.set_id,
+        "split": config.split,
+        "camera_id": config.camera_id,
+        "model_hash": sha256_file(model_path),
+        "video_hash": sha256_file(video_path),
+        "truth_hash": sha256_file(truth_path),
+        "calibration_config_hash": config.source_hash,
+        "detector_config": {
+            "model_name": config.model_name,
+            "device": config.device,
+            "confidence_threshold": config.confidence_threshold,
+            "allowed_class_ids": list(config.allowed_class_ids),
+        },
+        "tracker_config": {"type": "ByteTrack", "frame_rate": config.fps_override},
+        "pilot_only": True,
+        "calibration_source": "utfpr_pixel_proxy",
+        "calibration_mode": "utfpr_pixel_proxy",
+        "metric_speed_admitted": False,
+        "metric_units": "pixel_proxy_not_meters",
+    }
+    if section is None:
+        manifest[field_name] = bad_value
+    else:
+        nested = manifest[section]
+        assert isinstance(nested, dict)
+        nested[field_name] = bad_value
+
+    with pytest.raises(ValueError, match="differs from frozen contract"):
+        prepare_utfpr._validate_set01_bundle_cache_manifest(
+            manifest,
+            config=config,
+            model_path=model_path,
+            truth_path=truth_path,
+        )
+
+
+def test_reused_observation_cache_rejects_parent_directory_symlink(
+    tmp_path: Path,
+) -> None:
+    real_parent = tmp_path / "real-parent"
+    source_cache = real_parent / "source-cache"
+    write_observation_cache(source_cache, [], {"dataset_id": "utfpr"})
+    linked_parent = tmp_path / "linked-parent"
+    linked_parent.symlink_to(real_parent, target_is_directory=True)
+
+    with pytest.raises(ValueError, match="regular directory"):
+        prepare_utfpr._copy_observation_cache_snapshot(
+            linked_parent / "source-cache",
+            tmp_path / "copied-cache",
+        )
+
+
+@pytest.mark.parametrize("entry_kind", ["symlink", "fifo"])
+def test_reused_observation_cache_rejects_nonregular_cache_entry(
+    tmp_path: Path,
+    entry_kind: str,
+) -> None:
+    if entry_kind == "fifo" and not hasattr(os, "mkfifo"):
+        pytest.skip("requires POSIX FIFO support")
+    source_cache = tmp_path / "source-cache"
+    write_observation_cache(source_cache, [], {"dataset_id": "utfpr"})
+    observations_path = source_cache / "observations.jsonl"
+    observations_path.unlink()
+    if entry_kind == "symlink":
+        observations_path.symlink_to(source_cache / "cache_manifest.json")
+    else:
+        os.mkfifo(observations_path)
+
+    with pytest.raises(ValueError, match="regular file"):
+        prepare_utfpr._copy_observation_cache_snapshot(
+            source_cache,
+            tmp_path / "copied-cache",
+        )
+
+
+def test_reused_observation_cache_rejects_symlink_hidden_by_parent_component(
+    tmp_path: Path,
+) -> None:
+    source_cache = tmp_path / "source-cache"
+    write_observation_cache(source_cache, [], {"dataset_id": "utfpr"})
+    real_parent = tmp_path / "real-parent"
+    real_parent.mkdir()
+    linked_parent = tmp_path / "linked-parent"
+    linked_parent.symlink_to(real_parent, target_is_directory=True)
+    disguised_source = linked_parent / ".." / source_cache.name
+
+    with pytest.raises(ValueError, match="regular directory"):
+        prepare_utfpr._copy_observation_cache_snapshot(
+            disguised_source,
+            tmp_path / "copied-cache",
+        )
+
+
+def test_reused_observation_cache_recheck_rejects_directory_replacement(
+    tmp_path: Path,
+) -> None:
+    manifest = {"dataset_id": "utfpr"}
+    source_cache = tmp_path / "source-cache"
+    replacement_cache = tmp_path / "replacement-cache"
+    write_observation_cache(source_cache, [], manifest)
+    write_observation_cache(replacement_cache, [], manifest)
+    _, _, source_snapshot = prepare_utfpr._copy_observation_cache_snapshot(
+        source_cache,
+        tmp_path / "copied-cache",
+    )
+    source_cache.rename(tmp_path / "original-cache")
+    replacement_cache.rename(source_cache)
+
+    with pytest.raises(
+        ValueError,
+        match="source observation cache changed during bundle rebuild",
+    ):
+        prepare_utfpr._recheck_observation_cache_snapshot(
+            source_cache,
+            source_snapshot,
+        )
+
+
+def test_cli_rejects_source_observation_cache_with_max_frames(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit, match="2"):
+        prepare_utfpr.main(
+            [
+                "--config",
+                str(tmp_path / "config.yaml"),
+                "--data-root",
+                str(tmp_path / "data"),
+                "--model",
+                str(tmp_path / "model.pt"),
+                "--bundle-output-dir",
+                str(tmp_path / "bundle"),
+                "--source-observation-cache",
+                str(tmp_path / "cache"),
+                "--max-frames",
+                "1",
+            ]
+        )
+
+    assert (
+        "--max-frames cannot be used with --source-observation-cache"
+        in capsys.readouterr().err
+    )
 
 
 def test_bundle_publish_does_not_clobber_concurrent_empty_directory(

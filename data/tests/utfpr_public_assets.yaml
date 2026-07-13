@@ -11,6 +11,7 @@ datasets:
         local_path: utfpr/Set01/Set01_video01.h264
         size_bytes: 547659776
         drive_md5: dfd4c04991b5d1907e9d172bcbcefb78
+        sha256: 79b59efd6842e38c89a1f58654b432d5ba3eba4a4baedcba33594ff51403ddda
         role: main_benchmark_video
         split: dev
       Set01_video01.xml:
@@ -19,6 +20,7 @@ datasets:
         local_path: utfpr/Set01/Set01_video01.xml
         size_bytes: 25215
         drive_md5: 936f314964a936c65be1690e682d3bdc
+        sha256: acbc7a0836245b58a4b1e585573def3bb52c5c73f388ba2ef2da9e4d3d71c9ac
         role: official_loop_annotation
         split: dev
       Set03_video01.h264:

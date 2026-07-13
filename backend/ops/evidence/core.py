@@ -1835,17 +1835,54 @@ def _read_json_object(path: Path, label: str) -> dict[str, Any]:
     return payload
 
 
-def _read_regular_file_bytes(path: Path, label: str) -> bytes:
+_FileStatSnapshot = tuple[int, int, int, int, int, int]
+
+
+def _read_regular_file_snapshot(
+    path: str | Path,
+    label: str,
+    *,
+    dir_fd: int | None = None,
+) -> tuple[bytes, _FileStatSnapshot]:
+    flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0)
     try:
-        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        with os.fdopen(descriptor, "rb") as handle:
-            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+        descriptor = os.open(path, flags, dir_fd=dir_fd)
+        try:
+            handle = os.fdopen(descriptor, "rb")
+        except BaseException:
+            os.close(descriptor)
+            raise
+        with handle:
+            before = os.fstat(handle.fileno())
+            if not stat.S_ISREG(before.st_mode):
                 raise ValueError(f"{label} must be a regular file")
-            return handle.read()
+            payload = handle.read()
+            after = os.fstat(handle.fileno())
+            before_snapshot = _stable_file_stat_snapshot(before)
+            after_snapshot = _stable_file_stat_snapshot(after)
+            if after_snapshot != before_snapshot:
+                raise ValueError(f"{label} changed during read")
+            return payload, after_snapshot
     except ValueError:
         raise
     except OSError as exc:
         raise ValueError(f"{label} must be a regular file") from exc
+
+
+def _read_regular_file_bytes(path: Path, label: str) -> bytes:
+    payload, _ = _read_regular_file_snapshot(path, label)
+    return payload
+
+
+def _stable_file_stat_snapshot(value: os.stat_result) -> _FileStatSnapshot:
+    return (
+        value.st_dev,
+        value.st_ino,
+        value.st_mode,
+        value.st_size,
+        value.st_mtime_ns,
+        value.st_ctime_ns,
+    )
 
 
 def _read_json_object_bytes(payload_bytes: bytes, label: str) -> dict[str, Any]:

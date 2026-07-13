@@ -5,7 +5,9 @@ import csv
 import hashlib
 import json
 import math
+import os
 import shutil
+import stat
 import tempfile
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
@@ -29,6 +31,7 @@ from infrastructure.cv.video_processor import (
 )
 
 from ops.evidence.core import (
+    _read_regular_file_snapshot,
     association_artifact_hash,
     load_observation_cache,
     load_observation_cache_manifest,
@@ -77,6 +80,7 @@ _ASSOCIATION_AUDIT_FIELDS = (
     "temporal_overlap_frames",
     "exclusion_reason",
 )
+_OBSERVATION_CACHE_FILES = ("cache_manifest.json", "observations.jsonl")
 
 
 class _UniqueKeyLoader(yaml.SafeLoader):
@@ -130,6 +134,16 @@ class UTFPRPilotConfig:
     asset_manifest_path: Path
     video_asset: DriveAsset
     truth_asset: DriveAsset
+
+
+_FileStatSnapshot = tuple[int, int, int, int, int, int]
+
+
+@dataclass(frozen=True)
+class _ObservationCacheSnapshot:
+    directory_identity: tuple[int, int]
+    file_hashes: tuple[tuple[str, str], ...]
+    file_stats: tuple[tuple[str, _FileStatSnapshot], ...]
 
 
 class EvidenceObservationProcessor(Protocol):
@@ -551,9 +565,12 @@ def prepare_set01_evidence_bundle(
     output_dir: Path,
     set_id: str = "Set01",
     max_frames: int | None = None,
+    source_observation_cache: Path | None = None,
 ) -> str:
     if max_frames is not None and max_frames <= 0:
         raise ValueError("max_frames must be positive")
+    if source_observation_cache is not None and max_frames is not None:
+        raise ValueError("max_frames cannot be used with a frozen observation cache")
     if output_dir.exists() or output_dir.is_symlink():
         raise ValueError(f"output already exists: {output_dir}")
     config = load_utfpr_pilot_config(config_path, set_id=set_id)
@@ -568,14 +585,23 @@ def prepare_set01_evidence_bundle(
     )
     try:
         cache_dir = temporary / "observation_cache"
-        cache_hash = prepare_observation_cache(
-            config_path,
-            data_root=data_root,
-            model_path=model_path,
-            output_dir=cache_dir,
-            set_id=set_id,
-            max_frames=max_frames,
-        )
+        source_cache_snapshot: _ObservationCacheSnapshot | None = None
+        source_cache_manifest_sha256: str | None = None
+        if source_observation_cache is None:
+            cache_hash = prepare_observation_cache(
+                config_path,
+                data_root=data_root,
+                model_path=model_path,
+                output_dir=cache_dir,
+                set_id=set_id,
+                max_frames=max_frames,
+            )
+        else:
+            (
+                cache_hash,
+                source_cache_manifest_sha256,
+                source_cache_snapshot,
+            ) = _copy_observation_cache_snapshot(source_observation_cache, cache_dir)
         observations, actual_cache_hash = load_observation_cache(cache_dir)
         if actual_cache_hash != cache_hash:
             raise ValueError("UTFPR observation cache changed during bundle preparation")
@@ -643,6 +669,10 @@ def prepare_set01_evidence_bundle(
             "metric_speed_admitted": False,
             "metric_units": "pixel_proxy_not_meters",
         }
+        if source_cache_manifest_sha256 is not None:
+            bundle_manifest["source_observation_cache_manifest_sha256"] = (
+                source_cache_manifest_sha256
+            )
         manifest_path = temporary / "bundle_manifest.json"
         manifest_path.write_text(
             json.dumps(bundle_manifest, indent=2, sort_keys=True) + "\n",
@@ -654,6 +684,11 @@ def prepare_set01_evidence_bundle(
             model_path=model_path,
             truth_path=truth_path,
         )
+        if source_observation_cache is not None and source_cache_snapshot is not None:
+            _recheck_observation_cache_snapshot(
+                source_observation_cache,
+                source_cache_snapshot,
+            )
         bundle_hash = sha256_file(manifest_path)
         try:
             rename_directory_noreplace(temporary, output_dir)
@@ -663,6 +698,90 @@ def prepare_set01_evidence_bundle(
         shutil.rmtree(temporary, ignore_errors=True)
         raise
     return bundle_hash
+
+
+def _copy_observation_cache_snapshot(
+    source_dir: Path,
+    output_dir: Path,
+) -> tuple[str, str, _ObservationCacheSnapshot]:
+    file_bytes, source_snapshot = _read_observation_cache_snapshot(source_dir)
+    output_dir.mkdir()
+    for name in _OBSERVATION_CACHE_FILES:
+        (output_dir / name).write_bytes(file_bytes[name])
+    _, cache_hash = load_observation_cache(output_dir)
+    file_hashes = dict(source_snapshot.file_hashes)
+    return cache_hash, file_hashes["cache_manifest.json"], source_snapshot
+
+
+def _recheck_observation_cache_snapshot(
+    source_dir: Path,
+    expected_snapshot: _ObservationCacheSnapshot,
+) -> None:
+    _, actual_snapshot = _read_observation_cache_snapshot(source_dir)
+    if actual_snapshot != expected_snapshot:
+        raise ValueError("source observation cache changed during bundle rebuild")
+
+
+def _read_observation_cache_snapshot(
+    source_dir: Path,
+) -> tuple[dict[str, bytes], _ObservationCacheSnapshot]:
+    directory_fd = _open_directory_nofollow(source_dir)
+    try:
+        directory_stat = os.fstat(directory_fd)
+        actual_names = set(os.listdir(directory_fd))
+        if actual_names != set(_OBSERVATION_CACHE_FILES):
+            raise ValueError("observation cache files differ from the frozen cache schema")
+        file_bytes: dict[str, bytes] = {}
+        file_stats: list[tuple[str, _FileStatSnapshot]] = []
+        for name in _OBSERVATION_CACHE_FILES:
+            payload, file_stat = _read_regular_file_snapshot(
+                name,
+                f"observation cache {name}",
+                dir_fd=directory_fd,
+            )
+            file_bytes[name] = payload
+            file_stats.append((name, file_stat))
+        snapshot = _ObservationCacheSnapshot(
+            directory_identity=(directory_stat.st_dev, directory_stat.st_ino),
+            file_hashes=tuple(
+                (name, hashlib.sha256(file_bytes[name]).hexdigest())
+                for name in _OBSERVATION_CACHE_FILES
+            ),
+            file_stats=tuple(file_stats),
+        )
+        return file_bytes, snapshot
+    finally:
+        os.close(directory_fd)
+
+
+def _open_directory_nofollow(path: Path) -> int:
+    if ".." in path.parts:
+        raise ValueError(f"observation cache must be a regular directory: {path}")
+    absolute_path = Path(os.path.abspath(path))
+    flags = (
+        os.O_RDONLY
+        | os.O_NOFOLLOW
+        | getattr(os, "O_DIRECTORY", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    descriptor: int | None = None
+    try:
+        descriptor = os.open(absolute_path.anchor, flags)
+        for component in absolute_path.parts[1:]:
+            next_descriptor = os.open(component, flags, dir_fd=descriptor)
+            os.close(descriptor)
+            descriptor = next_descriptor
+        if descriptor is None or not stat.S_ISDIR(os.fstat(descriptor).st_mode):
+            raise ValueError(f"observation cache must be a regular directory: {path}")
+        return descriptor
+    except ValueError:
+        if descriptor is not None:
+            os.close(descriptor)
+        raise
+    except OSError as exc:
+        if descriptor is not None:
+            os.close(descriptor)
+        raise ValueError(f"observation cache must be a regular directory: {path}") from exc
 
 
 def build_association_audit_rows(
@@ -744,12 +863,20 @@ def _validate_set01_bundle_cache_manifest(
     model_path: Path,
     truth_path: Path,
 ) -> None:
+    if model_path.name != config.model_name:
+        raise ValueError("UTFPR bundle model file differs from frozen contract")
+    expected_video_hash = config.video_asset.sha256
+    if expected_video_hash is None:
+        raise ValueError("UTFPR video asset requires a frozen SHA256")
+    video_name = Path(config.video_asset.local_path).name
     expected_fields: dict[str, object] = {
         "dataset_id": "utfpr",
+        "clip": video_name,
         "set_id": config.set_id,
         "split": config.split,
         "camera_id": config.camera_id,
         "model_hash": sha256_file(model_path),
+        "video_hash": expected_video_hash,
         "truth_hash": sha256_file(truth_path),
         "calibration_config_hash": config.source_hash,
         "pilot_only": True,
@@ -759,13 +886,33 @@ def _validate_set01_bundle_cache_manifest(
         "metric_units": "pixel_proxy_not_meters",
     }
     for field_name, expected in expected_fields.items():
-        if manifest.get(field_name) != expected:
+        actual = manifest.get(field_name)
+        if (type(expected) is bool and actual is not expected) or (
+            type(expected) is not bool and actual != expected
+        ):
             raise ValueError(f"UTFPR bundle cache {field_name} differs from frozen contract")
     detector_config = manifest.get("detector_config")
     if not isinstance(detector_config, Mapping):
         raise ValueError("UTFPR bundle cache detector_config must be a mapping")
-    if detector_config.get("model_name") != model_path.name:
-        raise ValueError("UTFPR bundle cache model_name differs from model file")
+    expected_detector_config = {
+        "model_name": config.model_name,
+        "device": config.device,
+        "confidence_threshold": config.confidence_threshold,
+        "allowed_class_ids": list(config.allowed_class_ids),
+    }
+    allowed_class_ids = detector_config.get("allowed_class_ids")
+    if (
+        dict(detector_config) != expected_detector_config
+        or not isinstance(allowed_class_ids, list)
+        or any(type(value) is not int for value in allowed_class_ids)
+    ):
+        raise ValueError("UTFPR bundle cache detector_config differs from frozen contract")
+    tracker_config = manifest.get("tracker_config")
+    if not isinstance(tracker_config, Mapping):
+        raise ValueError("UTFPR bundle cache tracker_config must be a mapping")
+    expected_tracker_config = {"type": "ByteTrack", "frame_rate": config.fps_override}
+    if dict(tracker_config) != expected_tracker_config:
+        raise ValueError("UTFPR bundle cache tracker_config differs from frozen contract")
 
 
 def _verify_and_hash_local_asset(path: Path, asset: DriveAsset) -> str:
@@ -822,9 +969,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     output = parser.add_mutually_exclusive_group(required=True)
     output.add_argument("--output-dir", type=Path)
     output.add_argument("--bundle-output-dir", type=Path)
+    parser.add_argument("--source-observation-cache", type=Path)
     parser.add_argument("--set-id", choices=("Set01",), default="Set01")
     parser.add_argument("--max-frames", type=int)
     args = parser.parse_args(argv)
+    if args.source_observation_cache is not None and args.bundle_output_dir is None:
+        parser.error("--source-observation-cache requires --bundle-output-dir")
+    if args.source_observation_cache is not None and args.max_frames is not None:
+        parser.error("--max-frames cannot be used with --source-observation-cache")
     if args.bundle_output_dir is not None:
         artifact_hash = prepare_set01_evidence_bundle(
             args.config,
@@ -833,6 +985,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             output_dir=args.bundle_output_dir,
             set_id=args.set_id,
             max_frames=args.max_frames,
+            source_observation_cache=args.source_observation_cache,
         )
     else:
         artifact_hash = prepare_observation_cache(

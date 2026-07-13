@@ -981,6 +981,21 @@ def test_fetch_locks_restore_and_resolves_output_root_once(
     ]
 
 
+def test_restore_lock_rejects_symlink_without_creating_target(tmp_path: Path) -> None:
+    working_root = tmp_path / "data"
+    working_root.mkdir()
+    external = tmp_path / "outside.lock"
+    lock_path = working_root / fetch_drive_asset._RESTORE_LOCK_NAME
+    lock_path.symlink_to(external)
+
+    with pytest.raises(RuntimeError, match="restore lock"):
+        with fetch_drive_asset._restore_lock(working_root):
+            pytest.fail("unsafe restore lock must not be acquired")
+
+    assert lock_path.is_symlink()
+    assert not external.exists()
+
+
 def test_fetch_rechecks_budget_after_download_before_extraction(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

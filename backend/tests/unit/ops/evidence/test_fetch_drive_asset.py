@@ -2,14 +2,32 @@ from __future__ import annotations
 
 import fcntl
 import hashlib
+import io
 import json
 import os
+import zipfile
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
 from ops.evidence import fetch_drive_asset
+
+
+@pytest.fixture(autouse=True)
+def _use_temporary_data_root(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(fetch_drive_asset, "_DATA_ROOT", tmp_path.resolve(), raising=False)
+
+
+def _zip_bytes(*members: tuple[str, bytes]) -> bytes:
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w") as archive:
+        for name, content in members:
+            archive.writestr(name, content)
+    return output.getvalue()
 
 
 def _write_manifest(
@@ -375,6 +393,59 @@ def test_fetch_rejects_restore_reaching_50_gb_before_drive_request(
     assert measured_roots == [tmp_path.resolve()]
 
 
+def test_fetch_measures_the_entire_workspace_data_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data_root = (tmp_path / "data").resolve()
+    data_root.mkdir()
+    config = _write_manifest(tmp_path / "assets.yaml")
+    measured_roots: list[Path] = []
+
+    def directory_size(root: Path) -> int:
+        measured_roots.append(root)
+        return fetch_drive_asset._MAX_WORKING_BYTES if root == data_root else 0
+
+    monkeypatch.setattr(fetch_drive_asset, "_DATA_ROOT", data_root, raising=False)
+    monkeypatch.setattr(fetch_drive_asset, "_directory_size_bytes", directory_size)
+    monkeypatch.setattr(
+        fetch_drive_asset,
+        "_drive_file_metadata",
+        lambda _file_id: pytest.fail("the whole data root must be checked first"),
+    )
+
+    with pytest.raises(ValueError, match="50 GB"):
+        fetch_drive_asset.fetch_asset(
+            config_path=config,
+            dataset_id="utfpr",
+            asset_id="Set01_video01.h264",
+            output_root=data_root / "cache/evidence/raw",
+        )
+
+    assert measured_roots == [data_root]
+
+
+def test_fetch_rejects_output_outside_workspace_data_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data_root = (tmp_path / "data").resolve()
+    data_root.mkdir()
+    config = _write_manifest(tmp_path / "assets.yaml")
+    monkeypatch.setattr(fetch_drive_asset, "_DATA_ROOT", data_root, raising=False)
+    monkeypatch.setattr(
+        fetch_drive_asset,
+        "_drive_file_metadata",
+        lambda _file_id: pytest.fail("an out-of-root output must fail before Drive access"),
+    )
+
+    with pytest.raises(ValueError, match="data root"):
+        fetch_drive_asset.fetch_asset(
+            config_path=config,
+            dataset_id="utfpr",
+            asset_id="Set01_video01.h264",
+            output_root=tmp_path / "outside",
+        )
+
+
 def test_download_reservation_is_zero_for_verified_destination(tmp_path: Path) -> None:
     config = _write_manifest(tmp_path / "assets.yaml")
     asset = fetch_drive_asset.load_manifest(config).asset("utfpr", "Set01_video01.h264")
@@ -496,7 +567,289 @@ def test_directory_size_uses_allocated_blocks_and_deduplicates_hardlinks(
     original.write_bytes(b"x")
     os.link(original, duplicate)
 
-    assert fetch_drive_asset._directory_size_bytes(tmp_path) == original.lstat().st_blocks * 512
+    expected_blocks = tmp_path.lstat().st_blocks + original.lstat().st_blocks
+    assert fetch_drive_asset._directory_size_bytes(tmp_path) == expected_blocks * 512
+
+
+def test_zip_reservation_rounds_files_and_includes_directory_overhead() -> None:
+    archive_bytes = _zip_bytes(
+        ("dataset/nested/file.bin", b"x"),
+        ("empty/", b""),
+    )
+
+    assert fetch_drive_asset._zip_reservation_bytes(
+        io.BytesIO(archive_bytes),
+        allocation_unit=4096,
+    ) == 5 * 4096
+    assert fetch_drive_asset._zip_reservation_bytes(
+        io.BytesIO(_zip_bytes()),
+        allocation_unit=4096,
+    ) == 4096
+
+
+def test_fetch_uses_one_descriptor_and_actual_zip_block_reservation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    archive_bytes = _zip_bytes(("dataset/file.txt", b"evidence"))
+    data_root = (tmp_path / "data").resolve()
+    output_root = data_root / "raw"
+    config = _write_manifest(
+        tmp_path / "assets.yaml",
+        extra_asset={
+            "size_bytes": len(archive_bytes),
+            "drive_md5": hashlib.md5(archive_bytes, usedforsecurity=False).hexdigest(),
+            "sha256": hashlib.sha256(archive_bytes).hexdigest(),
+            "max_uncompressed_bytes": 100,
+        },
+    )
+    additions: list[int] = []
+    monkeypatch.setattr(fetch_drive_asset, "_DATA_ROOT", data_root, raising=False)
+
+    def verify_budget(root: Path, *, additional_bytes: int) -> int:
+        assert root == data_root
+        additions.append(additional_bytes)
+        return 0
+
+    monkeypatch.setattr(fetch_drive_asset, "_verify_working_budget", verify_budget)
+    monkeypatch.setattr(
+        fetch_drive_asset,
+        "_drive_file_metadata",
+        lambda file_id: {
+            "id": file_id,
+            "name": "Set01_video01.h264（副本）",
+            "size": str(len(archive_bytes)),
+            "md5Checksum": hashlib.md5(
+                archive_bytes, usedforsecurity=False
+            ).hexdigest(),
+            "mimeType": "application/zip",
+            "trashed": False,
+        },
+    )
+
+    def download(_file_id: str, destination: Path, **_kwargs: object) -> Path:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(archive_bytes)
+        return destination
+
+    def extract(source: object, _destination: Path, **_kwargs: object) -> Path:
+        assert not isinstance(source, Path)
+        descriptor = source.fileno()  # type: ignore[attr-defined]
+        downloaded = output_root / "utfpr/Set01/Set01_video01.h264"
+        assert os.fstat(descriptor).st_ino == downloaded.stat().st_ino
+        return _destination
+
+    monkeypatch.setattr(fetch_drive_asset, "download", download)
+    monkeypatch.setattr(fetch_drive_asset, "safe_extract_zip", extract)
+
+    fetch_drive_asset.fetch_asset(
+        config_path=config,
+        dataset_id="utfpr",
+        asset_id="Set01_video01.h264",
+        output_root=output_root,
+        extract=True,
+    )
+
+    allocation_unit = max(os.statvfs(data_root).f_frsize, 512)
+    download_blocks = (
+        (len(archive_bytes) + allocation_unit - 1) // allocation_unit * allocation_unit
+    )
+    assert additions == [download_blocks, 6 * allocation_unit]
+
+
+def test_fetch_cleans_staging_when_actual_blocks_cross_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    archive_bytes = _zip_bytes(("dataset/file.txt", b"evidence"))
+    data_root = (tmp_path / "data").resolve()
+    output_root = data_root / "raw"
+    config = _write_manifest(
+        tmp_path / "assets.yaml",
+        extra_asset={
+            "size_bytes": len(archive_bytes),
+            "drive_md5": hashlib.md5(archive_bytes, usedforsecurity=False).hexdigest(),
+            "sha256": hashlib.sha256(archive_bytes).hexdigest(),
+            "max_uncompressed_bytes": 100,
+        },
+    )
+    measured_sizes = iter([0, fetch_drive_asset._MAX_WORKING_BYTES - 1])
+    monkeypatch.setattr(fetch_drive_asset, "_DATA_ROOT", data_root, raising=False)
+    monkeypatch.setattr(
+        fetch_drive_asset,
+        "_directory_size_bytes",
+        lambda _root: next(measured_sizes),
+    )
+    monkeypatch.setattr(fetch_drive_asset, "_zip_reservation_bytes", lambda *_args, **_kwargs: 0)
+    monkeypatch.setattr(
+        fetch_drive_asset,
+        "_directory_reservation_bytes",
+        lambda *_args, **_kwargs: 0,
+    )
+    monkeypatch.setattr(
+        fetch_drive_asset,
+        "_drive_file_metadata",
+        lambda file_id: {
+            "id": file_id,
+            "name": "Set01_video01.h264（副本）",
+            "size": str(len(archive_bytes)),
+            "md5Checksum": hashlib.md5(
+                archive_bytes, usedforsecurity=False
+            ).hexdigest(),
+            "mimeType": "application/zip",
+            "trashed": False,
+        },
+    )
+
+    def download(_file_id: str, destination: Path, **_kwargs: object) -> Path:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(archive_bytes)
+        return destination
+
+    monkeypatch.setattr(fetch_drive_asset, "download", download)
+
+    with pytest.raises(ValueError, match="50 GB"):
+        fetch_drive_asset.fetch_asset(
+            config_path=config,
+            dataset_id="utfpr",
+            asset_id="Set01_video01.h264",
+            output_root=output_root,
+            extract=True,
+        )
+
+    extracted_root = data_root / "extracted"
+    assert not extracted_root.exists()
+
+
+def test_fetch_rejects_download_symlink_before_hashing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data_root = (tmp_path / "data").resolve()
+    config = _write_manifest(tmp_path / "assets.yaml")
+    external = data_root / "external.bin"
+    external.parent.mkdir(parents=True)
+    external.write_bytes(b"dataset")
+    expected_md5 = hashlib.md5(b"dataset", usedforsecurity=False).hexdigest()
+    monkeypatch.setattr(fetch_drive_asset, "_DATA_ROOT", data_root, raising=False)
+    monkeypatch.setattr(
+        fetch_drive_asset,
+        "_drive_file_metadata",
+        lambda file_id: {
+            "id": file_id,
+            "name": "Set01_video01.h264（副本）",
+            "size": "7",
+            "md5Checksum": expected_md5,
+            "mimeType": "video/H264",
+            "trashed": False,
+        },
+    )
+
+    def download(_file_id: str, destination: Path, **_kwargs: object) -> Path:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.symlink_to(external)
+        return destination
+
+    monkeypatch.setattr(fetch_drive_asset, "download", download)
+
+    with pytest.raises(RuntimeError, match="safely open"):
+        fetch_drive_asset.fetch_asset(
+            config_path=config,
+            dataset_id="utfpr",
+            asset_id="Set01_video01.h264",
+            output_root=data_root / "raw",
+        )
+
+
+def test_fetch_rejects_download_path_swapped_while_descriptor_is_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    archive_bytes = _zip_bytes(("dataset/file.txt", b"evidence"))
+    data_root = (tmp_path / "data").resolve()
+    output_root = data_root / "raw"
+    fetched = output_root / "utfpr/Set01/Set01_video01.h264"
+    external = data_root / "external.zip"
+    external.parent.mkdir(parents=True)
+    external.write_bytes(archive_bytes)
+    config = _write_manifest(
+        tmp_path / "assets.yaml",
+        extra_asset={
+            "size_bytes": len(archive_bytes),
+            "drive_md5": hashlib.md5(archive_bytes, usedforsecurity=False).hexdigest(),
+            "sha256": hashlib.sha256(archive_bytes).hexdigest(),
+            "max_uncompressed_bytes": 100,
+        },
+    )
+    monkeypatch.setattr(fetch_drive_asset, "_DATA_ROOT", data_root, raising=False)
+    monkeypatch.setattr(
+        fetch_drive_asset,
+        "_drive_file_metadata",
+        lambda file_id: {
+            "id": file_id,
+            "name": "Set01_video01.h264（副本）",
+            "size": str(len(archive_bytes)),
+            "md5Checksum": hashlib.md5(
+                archive_bytes, usedforsecurity=False
+            ).hexdigest(),
+            "mimeType": "application/zip",
+            "trashed": False,
+        },
+    )
+
+    def download(_file_id: str, destination: Path, **_kwargs: object) -> Path:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(archive_bytes)
+        return destination
+
+    def swap_path(_source: object, destination: Path, **_kwargs: object) -> Path:
+        fetched.unlink()
+        fetched.symlink_to(external)
+        return destination
+
+    monkeypatch.setattr(fetch_drive_asset, "download", download)
+    monkeypatch.setattr(fetch_drive_asset, "safe_extract_zip", swap_path)
+
+    with pytest.raises(RuntimeError, match="changed while open"):
+        fetch_drive_asset.fetch_asset(
+            config_path=config,
+            dataset_id="utfpr",
+            asset_id="Set01_video01.h264",
+            output_root=output_root,
+            extract=True,
+        )
+
+
+def test_fetch_rejects_download_returned_outside_data_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data_root = (tmp_path / "data").resolve()
+    config = _write_manifest(tmp_path / "assets.yaml")
+    external = tmp_path / "outside.bin"
+    external.write_bytes(b"dataset")
+    expected_md5 = hashlib.md5(b"dataset", usedforsecurity=False).hexdigest()
+    monkeypatch.setattr(fetch_drive_asset, "_DATA_ROOT", data_root, raising=False)
+    monkeypatch.setattr(
+        fetch_drive_asset,
+        "_drive_file_metadata",
+        lambda file_id: {
+            "id": file_id,
+            "name": "Set01_video01.h264（副本）",
+            "size": "7",
+            "md5Checksum": expected_md5,
+            "mimeType": "video/H264",
+            "trashed": False,
+        },
+    )
+    monkeypatch.setattr(
+        fetch_drive_asset,
+        "download",
+        lambda *_args, **_kwargs: external,
+    )
+
+    with pytest.raises(RuntimeError, match="unexpected path"):
+        fetch_drive_asset.fetch_asset(
+            config_path=config,
+            dataset_id="utfpr",
+            asset_id="Set01_video01.h264",
+            output_root=data_root / "raw",
+        )
 
 
 def test_fetch_locks_restore_and_resolves_output_root_once(
@@ -564,11 +917,17 @@ def test_fetch_locks_restore_and_resolves_output_root_once(
 def test_fetch_rechecks_budget_after_download_before_extraction(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    archive_bytes = _zip_bytes(("dataset/file.txt", b"evidence"))
     config = _write_manifest(
         tmp_path / "assets.yaml",
-        extra_asset={"max_uncompressed_bytes": 10},
+        extra_asset={
+            "size_bytes": len(archive_bytes),
+            "drive_md5": hashlib.md5(archive_bytes, usedforsecurity=False).hexdigest(),
+            "sha256": hashlib.sha256(archive_bytes).hexdigest(),
+            "max_uncompressed_bytes": 10,
+        },
     )
-    expected_md5 = hashlib.md5(b"dataset", usedforsecurity=False).hexdigest()
+    expected_md5 = hashlib.md5(archive_bytes, usedforsecurity=False).hexdigest()
     measured_sizes = iter([0, 50_000_000_000 - 10])
     calls = 0
 
@@ -584,7 +943,7 @@ def test_fetch_rechecks_budget_after_download_before_extraction(
         lambda file_id: {
             "id": file_id,
             "name": "Set01_video01.h264（副本）",
-            "size": "7",
+            "size": str(len(archive_bytes)),
             "md5Checksum": expected_md5,
             "mimeType": "application/zip",
             "trashed": False,
@@ -593,7 +952,7 @@ def test_fetch_rechecks_budget_after_download_before_extraction(
 
     def download(_file_id: str, destination: Path, **_kwargs: object) -> Path:
         destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_bytes(b"dataset")
+        destination.write_bytes(archive_bytes)
         return destination
 
     monkeypatch.setattr(fetch_drive_asset, "download", download)

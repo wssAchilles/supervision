@@ -304,6 +304,29 @@ def test_download_resumes_valid_part_with_206(tmp_path: Path, monkeypatch) -> No
     assert requests[0].get_header("Range") == "bytes=3-"
 
 
+def test_download_accepts_206_from_zero_offset(tmp_path: Path, monkeypatch) -> None:
+    destination = tmp_path / "asset.zip"
+    monkeypatch.setattr(upload_to_drive, "_token", lambda: "token")
+    monkeypatch.setattr(
+        upload_to_drive.urllib.request,
+        "urlopen",
+        lambda *_args, **_kwargs: _Response(
+            206,
+            {"Content-Range": "bytes 0-3/4"},
+            b"good",
+        ),
+    )
+
+    upload_to_drive.download(
+        "drive-file-id",
+        destination,
+        expected_size=4,
+        expected_sha256=hashlib.sha256(b"good").hexdigest(),
+    )
+
+    assert destination.read_bytes() == b"good"
+
+
 def test_download_can_verify_drive_md5_when_sha256_is_not_predeclared(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -428,7 +451,7 @@ def test_download_416_promotion_does_not_return_swapped_part(
                 "https://example.test",
                 416,
                 "range not satisfiable",
-                {},
+                {"Content-Range": "bytes */4"},
                 io.BytesIO(b""),
             )
         ),
@@ -586,6 +609,185 @@ def test_download_rejects_incorrect_content_range(tmp_path: Path, monkeypatch) -
     assert part.read_bytes() == b"abc"
 
 
+def test_download_rejects_content_range_end_outside_total(
+    tmp_path: Path, monkeypatch
+) -> None:
+    destination = tmp_path / "asset.zip"
+    part = tmp_path / "asset.zip.part"
+    part.write_bytes(b"abc")
+    monkeypatch.setattr(upload_to_drive, "_token", lambda: "token")
+    monkeypatch.setattr(
+        upload_to_drive.urllib.request,
+        "urlopen",
+        lambda *_args, **_kwargs: _Response(
+            206,
+            {"Content-Range": "bytes 3-6/6"},
+            b"defg",
+        ),
+    )
+
+    with pytest.raises(RuntimeError, match="Content-Range"):
+        upload_to_drive.download(
+            "drive-file-id",
+            destination,
+            expected_size=6,
+            expected_sha256=hashlib.sha256(b"abcdef").hexdigest(),
+        )
+
+    assert part.read_bytes() == b"abc"
+
+
+def test_download_rejects_response_without_progress(tmp_path: Path, monkeypatch) -> None:
+    destination = tmp_path / "asset.zip"
+    part = tmp_path / "asset.zip.part"
+    part.write_bytes(b"abc")
+    monkeypatch.setattr(upload_to_drive, "_token", lambda: "token")
+    monkeypatch.setattr(
+        upload_to_drive.urllib.request,
+        "urlopen",
+        lambda *_args, **_kwargs: _Response(
+            206,
+            {"Content-Range": "bytes 3-5/6"},
+            b"",
+        ),
+    )
+
+    with pytest.raises(RuntimeError, match="no progress"):
+        upload_to_drive.download(
+            "drive-file-id",
+            destination,
+            expected_size=6,
+            expected_sha256=hashlib.sha256(b"abcdef").hexdigest(),
+        )
+
+    assert part.read_bytes() == b"abc"
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {},
+        {"Content-Range": "bytes */5"},
+        {"Content-Range": "bytes 0-3/4"},
+    ],
+)
+def test_download_rejects_invalid_416_content_range(
+    tmp_path: Path, monkeypatch, headers: dict[str, str]
+) -> None:
+    destination = tmp_path / "asset.zip"
+    part = tmp_path / "asset.zip.part"
+    part.write_bytes(b"good")
+    monkeypatch.setattr(upload_to_drive, "_token", lambda: "token")
+    monkeypatch.setattr(
+        upload_to_drive.urllib.request,
+        "urlopen",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            urllib.error.HTTPError(
+                "https://example.test",
+                416,
+                "range not satisfiable",
+                headers,
+                io.BytesIO(b""),
+            )
+        ),
+    )
+
+    with pytest.raises(RuntimeError, match="Content-Range"):
+        upload_to_drive.download(
+            "drive-file-id",
+            destination,
+            expected_size=4,
+            expected_sha256=hashlib.sha256(b"good").hexdigest(),
+        )
+
+    assert part.read_bytes() == b"good"
+
+
+def test_download_stops_when_server_ignores_range_twice(
+    tmp_path: Path, monkeypatch
+) -> None:
+    destination = tmp_path / "asset.zip"
+    part = tmp_path / "asset.zip.part"
+    part.write_bytes(b"a")
+    calls = 0
+    monkeypatch.setattr(upload_to_drive, "_token", lambda: "token")
+
+    def urlopen(*_args, **_kwargs):
+        nonlocal calls
+        calls += 1
+        if calls > 2:
+            raise AssertionError("download retried without a bound")
+        return _Response(200, {"Content-Length": "1"}, b"x")
+
+    monkeypatch.setattr(upload_to_drive.urllib.request, "urlopen", urlopen)
+
+    with pytest.raises(RuntimeError, match="ignored Range more than once"):
+        upload_to_drive.download(
+            "drive-file-id",
+            destination,
+            expected_size=2,
+            expected_sha256=hashlib.sha256(b"ok").hexdigest(),
+        )
+
+    assert calls == 2
+
+
+def test_download_does_not_restart_twice_after_ignored_range(
+    tmp_path: Path, monkeypatch
+) -> None:
+    destination = tmp_path / "asset.zip"
+    part = tmp_path / "asset.zip.part"
+    part.write_bytes(b"x")
+    calls = 0
+    monkeypatch.setattr(upload_to_drive, "_token", lambda: "token")
+
+    def urlopen(*_args, **_kwargs):
+        nonlocal calls
+        calls += 1
+        return _Response(200, {"Content-Length": "4"}, b"bad!")
+
+    monkeypatch.setattr(upload_to_drive.urllib.request, "urlopen", urlopen)
+
+    with pytest.raises(RuntimeError, match="checksum"):
+        upload_to_drive.download(
+            "drive-file-id",
+            destination,
+            expected_size=4,
+            expected_sha256=hashlib.sha256(b"good").hexdigest(),
+        )
+
+    assert calls == 1
+
+
+def test_download_recovers_corrupt_partial_once(
+    tmp_path: Path, monkeypatch
+) -> None:
+    destination = tmp_path / "asset.zip"
+    part = tmp_path / "asset.zip.part"
+    part.write_bytes(b"xx")
+    responses = iter(
+        [
+            _Response(206, {"Content-Range": "bytes 2-3/4"}, b"od"),
+            _Response(200, {"Content-Length": "4"}, b"good"),
+        ]
+    )
+    monkeypatch.setattr(upload_to_drive, "_token", lambda: "token")
+    monkeypatch.setattr(
+        upload_to_drive.urllib.request,
+        "urlopen",
+        lambda *_args, **_kwargs: next(responses),
+    )
+
+    upload_to_drive.download(
+        "drive-file-id",
+        destination,
+        expected_size=4,
+        expected_sha256=hashlib.sha256(b"good").hexdigest(),
+    )
+
+    assert destination.read_bytes() == b"good"
+
+
 def test_download_recovers_corrupt_complete_part_after_416(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -598,7 +800,7 @@ def test_download_recovers_corrupt_complete_part_after_416(
                 "https://example.test",
                 416,
                 "range not satisfiable",
-                {},
+                {"Content-Range": "bytes */4"},
                 io.BytesIO(b""),
             ),
             _Response(200, {"Content-Length": "4"}, b"good"),

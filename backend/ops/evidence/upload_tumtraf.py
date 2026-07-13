@@ -6,7 +6,9 @@ import shutil
 import stat
 import tempfile
 import zipfile
+from collections.abc import Callable
 from pathlib import Path, PurePosixPath, PureWindowsPath
+from typing import BinaryIO
 
 from ops.evidence.upload_to_drive import ensure_folder, upload, write_sha256_sidecar
 
@@ -49,17 +51,17 @@ def _safe_member_parts(member: zipfile.ZipInfo) -> tuple[str, ...]:
 
 
 def safe_extract_zip(
-    archive_path: Path,
+    archive_path: Path | BinaryIO,
     destination: Path,
     *,
     max_uncompressed_bytes: int,
+    after_member: Callable[[int], None] | None = None,
 ) -> Path:
     if max_uncompressed_bytes < 0:
         raise ValueError("max_uncompressed_bytes must be non-negative")
     destination = destination.resolve()
     if destination.exists():
         raise FileExistsError(destination)
-    destination.parent.mkdir(parents=True, exist_ok=True)
 
     with zipfile.ZipFile(archive_path) as archive:
         members = archive.infolist()
@@ -68,30 +70,78 @@ def safe_extract_zip(
         member_parts = [_safe_member_parts(member) for member in members]
         if sum(member.file_size for member in members) > max_uncompressed_bytes:
             raise ValueError("ZIP archive exceeds extraction budget")
+        corrupt = archive.testzip()
+        if corrupt is not None:
+            raise zipfile.BadZipFile(f"corrupt member {corrupt}")
 
-        temporary = Path(
-            tempfile.mkdtemp(
-                prefix=f".{destination.name}.extracting.",
-                dir=destination.parent,
-            )
-        )
+        created_parents: list[Path] = []
+        existing_parent = destination.parent
+        while not existing_parent.exists():
+            created_parents.append(existing_parent)
+            existing_parent = existing_parent.parent
+        allocations: dict[tuple[int, int], int] = {}
+        allocated_bytes = 0
+
+        def account(path: Path) -> None:
+            nonlocal allocated_bytes
+            path_stat = path.lstat()
+            inode = (path_stat.st_dev, path_stat.st_ino)
+            blocks = path_stat.st_blocks * 512
+            previous = allocations.get(inode)
+            if previous is None:
+                allocated_bytes += blocks
+            elif blocks > previous:
+                allocated_bytes += blocks - previous
+            allocations[inode] = max(blocks, previous or 0)
+
+        if after_member is not None:
+            parent_stat = existing_parent.lstat()
+            allocations[(parent_stat.st_dev, parent_stat.st_ino)] = parent_stat.st_blocks * 512
+        temporary: Path | None = None
         extracted_bytes = 0
         try:
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            temporary = Path(
+                tempfile.mkdtemp(
+                    prefix=f".{destination.name}.extracting.",
+                    dir=destination.parent,
+                )
+            )
+            if after_member is not None:
+                for created_parent in reversed(created_parents):
+                    account(created_parent)
+                account(existing_parent)
+                account(temporary)
+                after_member(allocated_bytes)
             for member, parts in zip(members, member_parts, strict=True):
                 target = temporary.joinpath(*parts)
                 if member.is_dir():
                     target.mkdir(parents=True, exist_ok=True)
-                    continue
-                target.parent.mkdir(parents=True, exist_ok=True)
-                with archive.open(member) as source, target.open("xb") as output:
-                    while chunk := source.read(1024 * 1024):
-                        extracted_bytes += len(chunk)
-                        if extracted_bytes > max_uncompressed_bytes:
-                            raise ValueError("ZIP archive exceeds extraction budget")
-                        output.write(chunk)
+                else:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    with archive.open(member) as source, target.open("xb") as output:
+                        while chunk := source.read(1024 * 1024):
+                            extracted_bytes += len(chunk)
+                            if extracted_bytes > max_uncompressed_bytes:
+                                raise ValueError("ZIP archive exceeds extraction budget")
+                            output.write(chunk)
+                if after_member is not None:
+                    current = target
+                    while True:
+                        account(current)
+                        if current == temporary:
+                            break
+                        current = current.parent
+                    after_member(allocated_bytes)
             temporary.replace(destination)
         except BaseException:
-            shutil.rmtree(temporary, ignore_errors=True)
+            if temporary is not None:
+                shutil.rmtree(temporary, ignore_errors=True)
+            for created_parent in created_parents:
+                try:
+                    created_parent.rmdir()
+                except OSError:
+                    pass
             raise
     return destination
 

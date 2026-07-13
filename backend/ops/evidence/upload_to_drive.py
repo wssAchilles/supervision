@@ -21,6 +21,7 @@ UPLOAD_API = "https://www.googleapis.com/upload/drive/v3/files?uploadType=resuma
 CHUNK_SIZE = 32 * 1024 * 1024
 DOWNLOAD_CHUNK_SIZE = 1024 * 1024
 _CONTENT_RANGE = re.compile(r"bytes (\d+)-(\d+)/(\d+)")
+_UNSATISFIED_CONTENT_RANGE = re.compile(r"bytes \*/(\d+)")
 
 
 def _token() -> str:
@@ -383,6 +384,7 @@ def download(
         part.unlink()
     token = _token()
     url = f"{DRIVE_API}/{urllib.parse.quote(file_id, safe='')}?alt=media"
+    full_restart_used = False
 
     while True:
         offset = _download_part_size(part)
@@ -395,6 +397,12 @@ def download(
         except urllib.error.HTTPError as error:
             if error.code != 416:
                 raise RuntimeError(f"Drive download failed with HTTP {error.code}") from error
+            content_range = _header(error.headers or {}, "Content-Range")
+            match = _UNSATISFIED_CONTENT_RANGE.fullmatch(content_range or "")
+            if match is None or int(match.group(1)) != expected_size:
+                raise RuntimeError(
+                    f"unexpected HTTP 416 Content-Range: {content_range!r}"
+                ) from error
             if offset == expected_size:
                 if _promote_verified_download(
                     part,
@@ -405,6 +413,11 @@ def download(
                 ):
                     return destination
                 part.unlink(missing_ok=True)
+                if full_restart_used:
+                    raise RuntimeError(
+                        "downloaded file failed checksum verification"
+                    ) from error
+                full_restart_used = True
                 continue
             if offset >= expected_size:
                 part.unlink(missing_ok=True)
@@ -414,6 +427,10 @@ def download(
         with response:
             status = int(response.status)
             if status == 200:
+                if offset:
+                    if full_restart_used:
+                        raise RuntimeError("Drive ignored Range more than once")
+                    full_restart_used = True
                 mode = "wb"
                 response_end = None
             elif status == 206:
@@ -422,9 +439,14 @@ def download(
                 if match is None:
                     raise RuntimeError(f"invalid Content-Range: {content_range!r}")
                 start, response_end, total = map(int, match.groups())
-                if start != offset or response_end < start or total != expected_size:
+                if (
+                    start != offset
+                    or response_end < start
+                    or response_end >= total
+                    or total != expected_size
+                ):
                     raise RuntimeError(f"unexpected Content-Range: {content_range}")
-                mode = "ab"
+                mode = "wb" if offset == 0 else "ab"
             else:
                 raise RuntimeError(f"Drive download failed with HTTP {status}")
 
@@ -433,12 +455,12 @@ def download(
                 while chunk := response.read(DOWNLOAD_CHUNK_SIZE):
                     target.write(chunk)
             current = _download_part_size(part)
+            if current <= before:
+                raise RuntimeError("Drive download made no progress")
             if status == 206:
                 assert response_end is not None
                 if current != response_end + 1:
                     raise RuntimeError("downloaded bytes do not match Content-Range")
-            if current <= before:
-                raise RuntimeError("Drive download made no progress")
             if current > expected_size:
                 part.unlink()
                 raise RuntimeError("Drive download exceeded the expected file size")
@@ -453,7 +475,10 @@ def download(
             expected_md5=expected_md5,
         ):
             part.unlink(missing_ok=True)
-            raise RuntimeError("downloaded file failed checksum verification")
+            if full_restart_used:
+                raise RuntimeError("downloaded file failed checksum verification")
+            full_restart_used = True
+            continue
         return destination
 
 

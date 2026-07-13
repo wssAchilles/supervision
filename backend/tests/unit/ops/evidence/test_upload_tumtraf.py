@@ -146,3 +146,58 @@ def test_safe_extract_zip_rejects_too_many_members(
         )
 
     assert not destination.exists()
+
+
+def test_safe_extract_zip_validates_crc_before_creating_staging(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    archive = tmp_path / "corrupt.zip"
+    with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_STORED) as handle:
+        handle.writestr("dataset/file.txt", b"evidence")
+    payload = bytearray(archive.read_bytes())
+    payload[payload.index(b"evidence")] ^= 1
+    archive.write_bytes(payload)
+    monkeypatch.setattr(
+        upload_tumtraf.tempfile,
+        "mkdtemp",
+        lambda *_args, **_kwargs: pytest.fail("corrupt ZIP must fail before staging"),
+    )
+
+    destination = tmp_path / "new/nested/extracted"
+    with pytest.raises(zipfile.BadZipFile, match="corrupt member"):
+        upload_tumtraf.safe_extract_zip(
+            archive,
+            destination,
+            max_uncompressed_bytes=100,
+        )
+
+    assert not (tmp_path / "new").exists()
+
+
+def test_safe_extract_zip_reports_only_new_allocated_blocks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    archive = tmp_path / "valid.zip"
+    with zipfile.ZipFile(archive, "w") as handle:
+        handle.writestr("dataset/file.txt", b"evidence")
+    real_lstat = Path.lstat
+
+    class FakeStat:
+        def __init__(self, path: Path) -> None:
+            path_stat = real_lstat(path)
+            self.st_dev = path_stat.st_dev
+            self.st_ino = path_stat.st_ino
+            self.st_blocks = 100 if path == tmp_path else path_stat.st_blocks
+
+    monkeypatch.setattr(Path, "lstat", lambda path: FakeStat(path))
+    observed: list[int] = []
+
+    upload_tumtraf.safe_extract_zip(
+        archive,
+        tmp_path / "new/nested/extracted",
+        max_uncompressed_bytes=100,
+        after_member=observed.append,
+    )
+
+    assert observed
+    assert observed[0] < 100 * 512

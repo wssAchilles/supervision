@@ -1,0 +1,564 @@
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Iterable
+from dataclasses import replace
+from types import SimpleNamespace
+
+import pytest
+from domain.speed.evidence import AssociationStatus, SpeedGroundTruthEvent
+from ops.evidence.core import canonical_hash
+from ops.evidence.utfpr import tuning_run
+from ops.evidence.utfpr.trial_core import (
+    UTFPRBaseTrialArtifact,
+    UTFPRBaseTrialRecord,
+    UTFPRSet01TrialSourceSpec,
+    UTFPRTrialSourceHashes,
+)
+from ops.evidence.utfpr.tuning_run import runner as tuning_runner
+from ops.evidence.utfpr.tuning_run.contracts import Set01TuningRunConfig
+
+build_stage_one_ledger = tuning_run.build_stage_one_ledger
+stage_one_candidates = tuning_run.stage_one_candidates
+
+
+def test_tuning_run_api_does_not_expose_stage_one_alias() -> None:
+    assert not hasattr(tuning_run, "run_set01_stage_one")
+
+
+def test_stage_one_candidate_space_is_exact_and_bounded() -> None:
+    candidates = stage_one_candidates()
+
+    assert [candidate.candidate_id for candidate in candidates] == [
+        "bbox_bottom-huber-gap15",
+        "bbox_bottom-huber-gap20",
+        "bbox_bottom-ols-gap15",
+        "bbox_bottom-ols-gap20",
+        "cached-huber-gap15",
+        "cached-huber-gap20",
+        "cached-ols-gap15",
+        "cached-ols-gap20",
+    ]
+    assert {candidate.definition.baseline_scalar_config for candidate in candidates} == {
+        (
+            ("contact_point_mode", "cached"),
+            ("max_frame_gap", 15),
+            ("method", "ols"),
+        )
+    }
+    assert max(candidate.definition.complexity for candidate in candidates) == 3
+
+
+def test_stage_one_ledger_separates_selection_knobs_from_effective_config() -> None:
+    truths = tuple(_truths())
+    records = _candidate_records(truths)
+
+    ledger = build_stage_one_ledger(_candidate_artifacts(records), truths)
+
+    by_id = {row["candidate_id"]: row for row in ledger["candidate_space"]}
+    for candidate in stage_one_candidates():
+        row = by_id[candidate.candidate_id]
+        assert set(row["scalar_config"]) == {
+            "contact_point_mode",
+            "max_frame_gap",
+            "method",
+        }
+        assert row["effective_config"] == candidate.config.scalar_config
+        assert row["effective_configuration_hash"] == candidate.config.configuration_hash
+
+
+def test_stage_one_ledger_applies_global_admission_before_inner_selection() -> None:
+    truths = tuple(_truths())
+    records = _candidate_records(truths)
+
+    ledger = build_stage_one_ledger(
+        _candidate_artifacts(records),
+        truths,
+    )
+
+    assert ledger["global_admission"] == {
+        "minimum_usable_per_block": 10,
+        "admitted_candidate_ids": [
+            "bbox_bottom-huber-gap20",
+            "bbox_bottom-ols-gap20",
+            "cached-huber-gap20",
+            "cached-ols-gap20",
+        ],
+        "ineligible_candidate_ids": [
+            "bbox_bottom-huber-gap15",
+            "bbox_bottom-ols-gap15",
+            "cached-huber-gap15",
+            "cached-ols-gap15",
+        ],
+    }
+    assert ledger["final_selection"]["candidate_id"] == "bbox_bottom-ols-gap20"
+    assert ledger["final_selection"]["best_candidate_id"] == "bbox_bottom-huber-gap20"
+    assert {row["selection"]["candidate_id"] for row in ledger["inner_selections"]} <= {
+        "bbox_bottom-huber-gap20",
+        "bbox_bottom-ols-gap20",
+        "cached-huber-gap20",
+        "cached-ols-gap20",
+    }
+    assert all(row["n_measurements"] >= 10 for row in ledger["nested_outer_results"])
+
+
+def test_stage_one_ledger_uses_fixed_eligible_and_associated_denominators() -> None:
+    truths = tuple(_truths())
+    records = _candidate_records(truths)
+    for candidate_id, candidate_rows in records.items():
+        d0_records = list(candidate_rows)
+        d0_records[0] = _record(
+            truths[0],
+            predicted_speed_kmh=None,
+            association_status=AssociationStatus.UNMATCHED,
+        )
+        d0_records[1] = _record(truths[1], predicted_speed_kmh=None)
+        records[candidate_id] = tuple(d0_records)
+    ledger = build_stage_one_ledger(
+        _candidate_artifacts(records),
+        truths,
+    )
+
+    d0 = next(
+        row
+        for row in ledger["outer_results"]
+        if row["candidate_id"] == "bbox_bottom-ols-gap20" and row["validation_block"] == "D0"
+    )
+    assert d0["n_measurements"] == 10
+    assert d0["conditional_coverage"] == pytest.approx(10 / 11)
+    assert d0["end_to_end_coverage"] == pytest.approx(10 / 12)
+
+
+def test_stage_one_ledger_is_deterministic_for_mapping_and_record_order() -> None:
+    truths = tuple(_truths())
+    records = _candidate_records(truths)
+
+    original = build_stage_one_ledger(
+        _candidate_artifacts(records),
+        truths,
+    )
+    artifacts = _candidate_artifacts(records)
+    repeated = build_stage_one_ledger(
+        dict(reversed(tuple(artifacts.items()))),
+        tuple(reversed(truths)),
+    )
+
+    assert canonical_hash(original) == canonical_hash(repeated)
+
+
+def test_stage_one_ledger_rejects_candidate_specific_association_drift() -> None:
+    truths = tuple(_truths())
+    records = _candidate_records(truths)
+    candidate_id = "bbox_bottom-ols-gap20"
+    changed = list(records[candidate_id])
+    changed[0] = _record(
+        truths[0],
+        predicted_speed_kmh=None,
+        association_status=AssociationStatus.UNMATCHED,
+    )
+    records[candidate_id] = tuple(changed)
+
+    with pytest.raises(ValueError, match="association identity"):
+        build_stage_one_ledger(
+            _candidate_artifacts(records),
+            truths,
+        )
+
+
+def test_set01_tuning_adds_leak_free_lane_calibration_and_final_scale() -> None:
+    truths = tuple(_truths())
+    records = _candidate_records(truths)
+    winner = "bbox_bottom-ols-gap20"
+    truth_by_id = {truth.measurement_id: truth for truth in truths}
+    for candidate_id, candidate_rows in records.items():
+        if candidate_id == winner or not candidate_id.endswith("gap20"):
+            continue
+        records[candidate_id] = tuple(
+            _record(
+                truth_by_id[row.measurement_id],
+                predicted_speed_kmh=(truth_by_id[row.measurement_id].gt_speed_kmh + 8.0),
+            )
+            for row in candidate_rows
+        )
+    calibrated_rows = []
+    lane_prediction_scale = {"1": 0.9, "2": 1.0, "3": 1.1}
+    for truth in truths:
+        assert truth.lane_id is not None
+        calibrated_rows.append(
+            _record(
+                truth,
+                predicted_speed_kmh=(truth.gt_speed_kmh * lane_prediction_scale[truth.lane_id]),
+            )
+        )
+    records[winner] = tuple(calibrated_rows)
+
+    ledger = tuning_run.build_set01_tuning_ledger(
+        _candidate_artifacts(records),
+        truths,
+    )
+
+    assert ledger["final_selection"]["candidate_id"] == winner
+    nested = ledger["nested_calibration"]
+    assert nested["summary"] == pytest.approx(
+        {
+            "n_measurements": 48,
+            "mae_kmh": 0.0,
+            "rmse_kmh": 0.0,
+            "bias_kmh": 0.0,
+        },
+        abs=1e-12,
+    )
+    assert {row["calibration_selection"]["candidate_id"] for row in nested["outer_folds"]} == {
+        "per_lane_0"
+    }
+    for row in nested["outer_folds"]:
+        expected_ids = sorted(
+            truth.measurement_id
+            for truth in truths
+            if truth.measurement_id.split(":", 1)[0] in row["training_blocks"]
+        )
+        assert row["training_measurement_count"] == len(expected_ids)
+        assert row["training_measurement_ids_hash"] == canonical_hash(expected_ids)
+
+    final = ledger["final_calibration"]
+    assert final["selection"]["candidate_id"] == "per_lane_0"
+    assert final["fit"]["global_scale"] == pytest.approx(150 / 151)
+    assert final["fit"]["lane_scales"] == pytest.approx({"1": 1 / 0.9, "2": 1.0, "3": 1 / 1.1})
+    assert final["fit"]["lane_sample_counts"] == {"1": 16, "2": 16, "3": 16}
+
+
+def test_stage_one_ledger_rejects_candidate_source_hash_drift() -> None:
+    truths = tuple(_truths())
+    sources = _candidate_source_hashes()
+    sources["cached-ols-gap20"] = {**sources["cached-ols-gap20"], "matrix_sha256": "b" * 64}
+
+    with pytest.raises(ValueError, match="source hashes"):
+        build_stage_one_ledger(
+            _candidate_artifacts(
+                _candidate_records(truths),
+                source_hashes=sources,
+            ),
+            truths,
+        )
+
+
+def test_stage_one_ledger_rejects_records_not_bound_to_manifest_hash() -> None:
+    truths = tuple(_truths())
+    artifacts = _candidate_artifacts(_candidate_records(truths))
+    candidate_id = "bbox_bottom-ols-gap20"
+    artifact = artifacts[candidate_id]
+    changed = list(artifact.records)
+    assert changed[0].predicted_speed_kmh is not None
+    changed[0] = replace(
+        changed[0],
+        predicted_speed_kmh=changed[0].predicted_speed_kmh + 100.0,
+    )
+    artifacts[candidate_id] = UTFPRBaseTrialArtifact(
+        records=tuple(changed),
+        manifest=artifact.manifest,
+    )
+
+    with pytest.raises(ValueError, match="records hash"):
+        build_stage_one_ledger(artifacts, truths)
+
+
+def test_stage_one_ledger_rejects_usable_prediction_without_lane() -> None:
+    truths = tuple(_truths())
+    records = _candidate_records(truths)
+    candidate_id = "bbox_bottom-ols-gap20"
+    changed = list(records[candidate_id])
+    changed[0] = replace(changed[0], observed_lane_id=None)
+    records[candidate_id] = tuple(changed)
+
+    with pytest.raises(ValueError, match="require observed lanes"):
+        build_stage_one_ledger(_candidate_artifacts(records), truths)
+
+
+def test_runner_reloads_all_candidate_artifacts_before_evaluation_and_publish(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    source_hashes = UTFPRTrialSourceHashes.from_mapping(
+        next(iter(_candidate_source_hashes().values()))
+    )
+    inputs = SimpleNamespace(truths=(object(),), source_hashes=source_hashes)
+    loaded: dict[str, UTFPRBaseTrialArtifact] = {}
+    reload_calls: list[tuple[str, str]] = []
+    ledger_built = False
+
+    monkeypatch.setattr(tuning_runner, "load_set01_trial_inputs", lambda _spec: inputs)
+    monkeypatch.setattr(
+        tuning_runner,
+        "build_set01_base_trial",
+        lambda _inputs, config: SimpleNamespace(config=config),
+    )
+
+    def fake_write(candidate_dir, _build):
+        return hashlib.sha256(candidate_dir.name.encode("ascii")).hexdigest()
+
+    def fake_load(candidate_dir, *, expected_artifact_hash):
+        if candidate_dir.name in loaded:
+            assert ledger_built
+        reload_calls.append((candidate_dir.name, expected_artifact_hash))
+        artifact = UTFPRBaseTrialArtifact(
+            records=(),
+            manifest={"artifact_hash": expected_artifact_hash},
+        )
+        loaded[candidate_dir.name] = artifact
+        return artifact
+
+    def fake_ledger(candidate_artifacts, _truths):
+        nonlocal ledger_built
+        assert candidate_artifacts == loaded
+        ledger_built = True
+        artifact_hashes = {
+            candidate_id: artifact.manifest["artifact_hash"]
+            for candidate_id, artifact in candidate_artifacts.items()
+        }
+        return {
+            "calibration_space_hash": "a" * 64,
+            "candidate_space_hash": "b" * 64,
+            "tuning_protocol_hash": "c" * 64,
+            "candidate_artifact_hashes": artifact_hashes,
+            "final_selection": {"candidate_id": "bbox_bottom-ols-gap20"},
+            "final_calibration": {"selection": {"candidate_id": "per_lane_0"}},
+        }
+
+    monkeypatch.setattr(tuning_runner, "write_base_trial_artifact", fake_write)
+    monkeypatch.setattr(tuning_runner, "load_base_trial_artifact", fake_load)
+    monkeypatch.setattr(tuning_runner, "build_set01_tuning_ledger", fake_ledger)
+    monkeypatch.setattr(
+        tuning_runner,
+        "repository_provenance",
+        lambda *_args, **_kwargs: {"git_commit": "d" * 40},
+    )
+    output_dir = tmp_path / "run"
+
+    tuning_runner.run_set01_tuning(
+        _run_config(tmp_path),
+        output_dir,
+        repo_root=tmp_path,
+    )
+
+    expected_ids = [candidate.candidate_id for candidate in stage_one_candidates()]
+    assert [candidate_id for candidate_id, _ in reload_calls] == expected_ids * 2
+    assert all(
+        artifact_hash == hashlib.sha256(candidate_id.encode("ascii")).hexdigest()
+        for candidate_id, artifact_hash in reload_calls
+    )
+    manifest = json.loads((output_dir / "manifest.json").read_text())
+    assert manifest["selected_candidate_id"] == "bbox_bottom-ols-gap20"
+    assert manifest["selected_calibration_id"] == "per_lane_0"
+
+
+def test_runner_loader_failure_leaves_no_published_or_staging_output(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    source_hashes = UTFPRTrialSourceHashes.from_mapping(
+        next(iter(_candidate_source_hashes().values()))
+    )
+    inputs = SimpleNamespace(truths=(object(),), source_hashes=source_hashes)
+    monkeypatch.setattr(tuning_runner, "load_set01_trial_inputs", lambda _spec: inputs)
+    monkeypatch.setattr(
+        tuning_runner,
+        "build_set01_base_trial",
+        lambda _inputs, config: SimpleNamespace(config=config),
+    )
+    monkeypatch.setattr(
+        tuning_runner,
+        "write_base_trial_artifact",
+        lambda *_args: "a" * 64,
+    )
+    monkeypatch.setattr(
+        tuning_runner,
+        "load_base_trial_artifact",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(ValueError("tampered")),
+    )
+    output_dir = tmp_path / "run"
+
+    with pytest.raises(ValueError, match="tampered"):
+        tuning_runner.run_set01_tuning(
+            _run_config(tmp_path),
+            output_dir,
+            repo_root=tmp_path,
+        )
+
+    assert not output_dir.exists()
+    assert not tuple(tmp_path.glob(".run.*"))
+
+
+def test_runner_never_overwrites_existing_output(tmp_path, monkeypatch) -> None:
+    output_dir = tmp_path / "run"
+    output_dir.mkdir()
+    monkeypatch.setattr(
+        tuning_runner,
+        "load_set01_trial_inputs",
+        lambda _spec: pytest.fail("input loading must not run"),
+    )
+
+    with pytest.raises(FileExistsError):
+        tuning_runner.run_set01_tuning(
+            _run_config(tmp_path),
+            output_dir,
+            repo_root=tmp_path,
+        )
+
+
+def _truths() -> Iterable[SpeedGroundTruthEvent]:
+    block_seconds = (10.0, 70.0, 130.0, 190.0)
+    for block_index, midpoint_s in enumerate(block_seconds):
+        frame_index = round(midpoint_s * 30.15)
+        for item_index in range(12):
+            lane_id = str(item_index % 3 + 1)
+            yield SpeedGroundTruthEvent(
+                dataset_id="utfpr",
+                clip="clip",
+                camera_id="utfpr_set01",
+                measurement_id=f"D{block_index}:{item_index:02d}",
+                measurement_line="utfpr_annotation_window",
+                lane_id=lane_id,
+                frame_index=frame_index,
+                frame_start=frame_index,
+                frame_end=frame_index,
+                class_name="vehicle",
+                gt_speed_kmh=50.0,
+                source="utfpr_inductive_loop",
+                confidence=1.0,
+                eligible_group="Set01",
+            )
+
+
+def _candidate_records(
+    truths: tuple[SpeedGroundTruthEvent, ...],
+) -> dict[str, tuple[UTFPRBaseTrialRecord, ...]]:
+    result: dict[str, tuple[UTFPRBaseTrialRecord, ...]] = {}
+    block_errors = {
+        "bbox_bottom-huber-gap20": (1.5, 2.5, 1.5, 2.5),
+        "bbox_bottom-ols-gap20": (2.1, 2.1, 2.1, 2.1),
+        "cached-huber-gap20": (4.5, 4.5, 4.5, 4.5),
+        "cached-ols-gap20": (5.0, 5.0, 5.0, 5.0),
+    }
+    for candidate in stage_one_candidates():
+        errors = block_errors.get(candidate.candidate_id, (2.0, 2.0, 2.0, 2.0))
+        rows = []
+        for truth in truths:
+            block_index = int(truth.measurement_id[1])
+            item_index = int(truth.measurement_id.split(":")[1])
+            predicted = truth.gt_speed_kmh + errors[block_index]
+            if candidate.config.max_frame_gap == 15 and block_index == 3 and item_index >= 6:
+                predicted = None
+            rows.append(_record(truth, predicted_speed_kmh=predicted))
+        result[candidate.candidate_id] = tuple(rows)
+    return result
+
+
+def _record(
+    truth: SpeedGroundTruthEvent,
+    *,
+    predicted_speed_kmh: float | None,
+    association_status: AssociationStatus = AssociationStatus.ASSOCIATED,
+) -> UTFPRBaseTrialRecord:
+    assert truth.frame_start is not None
+    assert truth.frame_end is not None
+    return UTFPRBaseTrialRecord(
+        dataset_id="utfpr",
+        clip="clip",
+        camera_id="utfpr_set01",
+        measurement_id=truth.measurement_id,
+        measurement_line="utfpr_annotation_window",
+        eligible_group="Set01",
+        class_name="vehicle",
+        frame_start=truth.frame_start,
+        frame_end=truth.frame_end,
+        tracker_id=1 if association_status is AssociationStatus.ASSOCIATED else None,
+        association_status=association_status,
+        association_exclusion_reason=(
+            None if association_status is AssociationStatus.ASSOCIATED else "no_spatial_match"
+        ),
+        observed_lane_id=(
+            truth.lane_id if association_status is AssociationStatus.ASSOCIATED else None
+        ),
+        predicted_speed_kmh=predicted_speed_kmh,
+        sample_count=8 if predicted_speed_kmh is not None else 0,
+        span_s=0.5 if predicted_speed_kmh is not None else 0.0,
+        frame_coverage=1.0 if predicted_speed_kmh is not None else 0.0,
+        missing_frame_count=0 if predicted_speed_kmh is not None else 1,
+        maximum_frame_gap=0 if predicted_speed_kmh is not None else 1,
+        residual_rms_m=0.1 if predicted_speed_kmh is not None else None,
+        estimation_exclusion_reason=(
+            "insufficient_samples"
+            if predicted_speed_kmh is None and association_status is AssociationStatus.ASSOCIATED
+            else None
+        ),
+    )
+
+
+def _candidate_artifacts(
+    records: dict[str, tuple[UTFPRBaseTrialRecord, ...]],
+    *,
+    source_hashes: dict[str, dict[str, str]] | None = None,
+) -> dict[str, UTFPRBaseTrialArtifact]:
+    sources = source_hashes or _candidate_source_hashes()
+    result: dict[str, UTFPRBaseTrialArtifact] = {}
+    for candidate in stage_one_candidates():
+        candidate_records = records[candidate.candidate_id]
+        manifest_without_hash: dict[str, object] = {
+            "schema_version": 1,
+            "dataset_id": "utfpr",
+            "set_id": "Set01",
+            "split": "dev",
+            "configuration_hash": candidate.config.configuration_hash,
+            "scalar_config": candidate.config.scalar_config,
+            "source_hashes": sources[candidate.candidate_id],
+            "eligible_truth_count": len(candidate_records),
+            "record_count": len(candidate_records),
+            "projected_observation_count": len(candidate_records),
+            "outside_lane_observation_count": 0,
+            "ambiguous_lane_observation_count": 0,
+            "records_sha256": "7" * 64,
+            "records_hash": canonical_hash([record.to_mapping() for record in candidate_records]),
+        }
+        result[candidate.candidate_id] = UTFPRBaseTrialArtifact(
+            records=candidate_records,
+            manifest={
+                **manifest_without_hash,
+                "artifact_hash": canonical_hash(manifest_without_hash),
+            },
+        )
+    return result
+
+
+def _candidate_source_hashes() -> dict[str, dict[str, str]]:
+    source = {
+        "association_artifact_hash": "1" * 64,
+        "bundle_manifest_sha256": "2" * 64,
+        "lanes_sha256": "3" * 64,
+        "matrix_sha256": "4" * 64,
+        "observation_cache_hash": "5" * 64,
+        "truth_events_sha256": "6" * 64,
+    }
+    return {candidate.candidate_id: dict(source) for candidate in stage_one_candidates()}
+
+
+def _run_config(root) -> Set01TuningRunConfig:
+    source_hashes = UTFPRTrialSourceHashes.from_mapping(
+        next(iter(_candidate_source_hashes().values()))
+    )
+    return Set01TuningRunConfig(
+        source_spec=UTFPRSet01TrialSourceSpec(
+            bundle_dir=root / "bundle",
+            lanes_path=root / "lanes.xml",
+            matrix_path=root / "matrix.txt",
+            bundle_manifest_sha256=source_hashes.bundle_manifest_sha256,
+            lanes_sha256=source_hashes.lanes_sha256,
+            matrix_sha256=source_hashes.matrix_sha256,
+        ),
+        expected_source_hashes=source_hashes,
+        eligible_truth_count=1,
+        protocol_path=root / "protocol.yaml",
+        protocol_sha256="7" * 64,
+        config_sha256="8" * 64,
+        geometry_asset_group="utfpr_official_set03_geometry",
+    )

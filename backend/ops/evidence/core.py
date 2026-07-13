@@ -1837,7 +1837,7 @@ def _read_json_object(path: Path, label: str) -> dict[str, Any]:
 
 def _read_regular_file_bytes(path: Path, label: str) -> bytes:
     try:
-        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(descriptor, "rb") as handle:
             if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
                 raise ValueError(f"{label} must be a regular file")

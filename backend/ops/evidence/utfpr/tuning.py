@@ -139,46 +139,52 @@ class CandidateDefinition:
         object.__setattr__(self, "tuned_scalar_keys", tuned_keys)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, init=False)
 class TrialFoldResult:
     candidate: CandidateDefinition
-    validation_block: str
-    common_measurement_ids: tuple[str, ...]
-    mae_kmh: float
-    rmse_kmh: float
-    bias_kmh: float
+    fold: OuterFold | InnerFold
+    measurement_errors_kmh: tuple[tuple[str, float], ...]
     conditional_coverage: float
     end_to_end_coverage: float
 
-    def __post_init__(self) -> None:
-        if not isinstance(self.candidate, CandidateDefinition):
+    def __init__(
+        self,
+        *,
+        candidate: CandidateDefinition,
+        fold: OuterFold | InnerFold,
+        measurement_errors_kmh: Mapping[str, float],
+        conditional_coverage: float,
+        end_to_end_coverage: float,
+    ) -> None:
+        if not isinstance(candidate, CandidateDefinition):
             raise ValueError("candidate must be a CandidateDefinition")
-        if self.validation_block not in _BLOCK_BY_ID:
-            raise ValueError(f"unknown Set01 block: {self.validation_block}")
-        if not isinstance(self.common_measurement_ids, (list, tuple)):
-            raise ValueError("common_measurement_ids must be a sequence")
-        measurement_ids: list[str] = []
-        for measurement_id in self.common_measurement_ids:
-            if not isinstance(measurement_id, str) or not measurement_id.strip():
-                raise ValueError("common_measurement_ids must contain non-empty strings")
-            measurement_ids.append(measurement_id.strip())
+        if not isinstance(fold, (OuterFold, InnerFold)):
+            raise ValueError("fold must be an OuterFold or InnerFold")
+        object.__setattr__(self, "candidate", candidate)
+        object.__setattr__(self, "fold", fold)
         object.__setattr__(
             self,
-            "common_measurement_ids",
-            tuple(sorted(set(measurement_ids))),
+            "measurement_errors_kmh",
+            _normalize_measurement_errors(measurement_errors_kmh),
         )
-        metrics = (self.mae_kmh, self.rmse_kmh, self.bias_kmh)
-        if not all(math.isfinite(value) for value in metrics):
-            raise ValueError("error metrics must be finite")
-        if self.mae_kmh < 0 or self.rmse_kmh < 0:
-            raise ValueError("MAE and RMSE must be non-negative")
-        for coverage in (self.conditional_coverage, self.end_to_end_coverage):
-            if not math.isfinite(coverage) or not 0.0 <= coverage <= 1.0:
-                raise ValueError("coverage must be finite and in [0, 1]")
+        object.__setattr__(
+            self,
+            "conditional_coverage",
+            _unit_interval_float(conditional_coverage, "conditional_coverage"),
+        )
+        object.__setattr__(
+            self,
+            "end_to_end_coverage",
+            _unit_interval_float(end_to_end_coverage, "end_to_end_coverage"),
+        )
 
     @property
     def candidate_id(self) -> str:
         return self.candidate.candidate_id
+
+    @property
+    def validation_block(self) -> str:
+        return self.fold.validation_block
 
     @property
     def config_hash(self) -> str:
@@ -193,12 +199,12 @@ class TrialFoldResult:
         return self.candidate.tuned_scalar_keys
 
     @property
-    def n_common(self) -> int:
-        return len(self.common_measurement_ids)
+    def measurement_ids(self) -> tuple[str, ...]:
+        return tuple(measurement_id for measurement_id, _ in self.measurement_errors_kmh)
 
     @property
-    def common_cohort_hash(self) -> str:
-        return canonical_hash(list(self.common_measurement_ids))
+    def n_measurements(self) -> int:
+        return len(self.measurement_errors_kmh)
 
 
 @dataclass(frozen=True, init=False)
@@ -257,6 +263,7 @@ class CandidateSelection:
     macro_conditional_coverage: float
     macro_end_to_end_coverage: float
     one_se_threshold_kmh: float
+    common_measurement_ids_by_block: tuple[tuple[str, tuple[str, ...]], ...]
 
 
 @dataclass(frozen=True)
@@ -361,7 +368,7 @@ def _score_candidates(
     results: Iterable[TrialFoldResult],
     *,
     required_blocks: tuple[str, ...],
-) -> list[_CandidateScore]:
+) -> tuple[list[_CandidateScore], tuple[tuple[str, tuple[str, ...]], ...]]:
     grouped: dict[str, list[TrialFoldResult]] = {}
     for result in results:
         grouped.setdefault(result.candidate_id, []).append(result)
@@ -369,7 +376,6 @@ def _score_candidates(
         raise ValueError("candidate results cannot be empty")
 
     required_block_set = set(required_blocks)
-    scores: list[_CandidateScore] = []
     for candidate_id, rows in grouped.items():
         observed_blocks = [row.validation_block for row in rows]
         if len(rows) != len(required_blocks) or set(observed_blocks) != required_block_set:
@@ -380,49 +386,59 @@ def _score_candidates(
             raise ValueError(
                 f"candidate {candidate_id} requires exactly one result for each required block"
             )
-        config_hashes = {row.config_hash for row in rows}
-        complexities = {row.complexity for row in rows}
-        tuned_scalar_keys = {row.tuned_scalar_keys for row in rows}
-        if len(config_hashes) != 1 or len(complexities) != 1 or len(tuned_scalar_keys) != 1:
-            raise ValueError(f"candidate {candidate_id} metadata differs across folds")
-        if any(row.n_common < MIN_COMMON_COHORT_PER_BLOCK for row in rows):
-            raise ValueError(
-                f"candidate {candidate_id} requires at least 10 common-cohort samples "
-                "in every block"
-            )
 
+    common_by_block: list[tuple[str, tuple[str, ...]]] = []
+    for block_id in required_blocks:
+        block_rows = [
+            row
+            for candidate_rows in grouped.values()
+            for row in candidate_rows
+            if row.validation_block == block_id
+        ]
+        common_ids = set(block_rows[0].measurement_ids)
+        for row in block_rows[1:]:
+            common_ids.intersection_update(row.measurement_ids)
+        normalized_ids = tuple(sorted(common_ids))
+        if len(normalized_ids) < MIN_COMMON_COHORT_PER_BLOCK:
+            raise ValueError(
+                f"validation block {block_id} requires at least 10 derived common-cohort samples"
+            )
+        common_by_block.append((block_id, normalized_ids))
+
+    common_lookup = dict(common_by_block)
+    scores: list[_CandidateScore] = []
+    for candidate_id, rows in grouped.items():
         ordered_rows = sorted(rows, key=lambda row: required_blocks.index(row.validation_block))
-        maes = [row.mae_kmh for row in ordered_rows]
+        block_maes: list[float] = []
+        block_rmses: list[float] = []
+        for row in ordered_rows:
+            errors_by_id = dict(row.measurement_errors_kmh)
+            signed_errors = tuple(
+                errors_by_id[measurement_id]
+                for measurement_id in common_lookup[row.validation_block]
+            )
+            block_maes.append(statistics.fmean(abs(error) for error in signed_errors))
+            block_rmses.append(math.hypot(*signed_errors) / math.sqrt(len(signed_errors)))
+
+        definition = ordered_rows[0].candidate
         scores.append(
             _CandidateScore(
                 candidate_id=candidate_id,
-                config_hash=next(iter(config_hashes)),
-                complexity=next(iter(complexities)),
-                macro_mae_kmh=statistics.fmean(maes),
-                macro_rmse_kmh=statistics.fmean(row.rmse_kmh for row in ordered_rows),
+                config_hash=definition.config_hash,
+                complexity=definition.complexity,
+                macro_mae_kmh=statistics.fmean(block_maes),
+                macro_rmse_kmh=statistics.fmean(block_rmses),
                 macro_conditional_coverage=statistics.fmean(
                     row.conditional_coverage for row in ordered_rows
                 ),
                 macro_end_to_end_coverage=statistics.fmean(
                     row.end_to_end_coverage for row in ordered_rows
                 ),
-                mae_standard_error_kmh=statistics.stdev(maes) / math.sqrt(len(maes)),
+                mae_standard_error_kmh=statistics.stdev(block_maes)
+                / math.sqrt(len(block_maes)),
             )
         )
-
-    for block_id in required_blocks:
-        cohorts = {
-            row.common_measurement_ids
-            for rows in grouped.values()
-            for row in rows
-            if row.validation_block == block_id
-        }
-        if len(cohorts) != 1:
-            raise ValueError(
-                f"validation block {block_id} requires exact common measurement IDs "
-                "across candidates"
-            )
-    return scores
+    return scores, tuple(common_by_block)
 
 
 def _select_candidate(
@@ -432,7 +448,7 @@ def _select_candidate(
 ) -> CandidateSelection:
     rows = tuple(results)
     TrialSearchSpace.from_results(rows)
-    scores = _score_candidates(rows, required_blocks=required_blocks)
+    scores, common_by_block = _score_candidates(rows, required_blocks=required_blocks)
     best = min(
         scores,
         key=lambda score: (
@@ -465,12 +481,16 @@ def _select_candidate(
         macro_conditional_coverage=selected.macro_conditional_coverage,
         macro_end_to_end_coverage=selected.macro_end_to_end_coverage,
         one_se_threshold_kmh=threshold,
+        common_measurement_ids_by_block=common_by_block,
     )
 
 
 def select_candidate(results: Iterable[TrialFoldResult]) -> CandidateSelection:
+    rows = tuple(results)
+    if any(not isinstance(row.fold, OuterFold) for row in rows):
+        raise ValueError("four-block candidate selection requires OuterFold results")
     return _select_candidate(
-        results,
+        rows,
         required_blocks=tuple(block.block_id for block in SET01_BLOCKS),
     )
 
@@ -482,8 +502,18 @@ def select_inner_candidate(
 ) -> CandidateSelection:
     if outer_validation_block not in _BLOCK_BY_ID:
         raise ValueError(f"unknown Set01 block: {outer_validation_block}")
+    rows = tuple(results)
+    if any(
+        not isinstance(row.fold, InnerFold)
+        or row.fold.outer_validation_block != outer_validation_block
+        for row in rows
+    ):
+        raise ValueError(
+            "inner candidate results must be bound to outer validation block "
+            f"{outer_validation_block}"
+        )
     return _select_candidate(
-        results,
+        rows,
         required_blocks=tuple(
             block.block_id for block in SET01_BLOCKS if block.block_id != outer_validation_block
         ),
@@ -521,7 +551,7 @@ def tuning_protocol_payload() -> dict[str, object]:
         },
         "selection": {
             "primary": "block_macro_mae_kmh",
-            "common_cohort": "exact sorted measurement IDs",
+            "common_cohort": "derived intersection of sorted measurement error IDs",
             "candidate_definition": {
                 "config": "flat finite JSON scalar mapping",
                 "config_hash": "canonical baseline and flat scalar config",
@@ -566,5 +596,36 @@ def _normalize_flat_scalar_config(
             raise ValueError(f"{label} values must be flat JSON scalar values")
         if isinstance(value, float) and not math.isfinite(value):
             raise ValueError(f"{label} float values must be finite")
+        if isinstance(value, float) and value == 0.0:
+            value = 0.0
         normalized[key] = value
     return tuple(sorted(normalized.items()))
+
+
+def _normalize_measurement_errors(
+    errors: Mapping[str, float],
+) -> tuple[tuple[str, float], ...]:
+    if not isinstance(errors, Mapping):
+        raise ValueError("measurement_errors_kmh must be a mapping")
+    normalized: dict[str, float] = {}
+    for raw_measurement_id, raw_error in errors.items():
+        if not isinstance(raw_measurement_id, str) or not raw_measurement_id.strip():
+            raise ValueError("measurement error IDs must be non-empty strings")
+        measurement_id = raw_measurement_id.strip()
+        if measurement_id in normalized:
+            raise ValueError("measurement error IDs must be unique after normalization")
+        if type(raw_error) not in {int, float} or not math.isfinite(raw_error):
+            raise ValueError("measurement errors must be finite numbers")
+        normalized[measurement_id] = float(raw_error)
+    return tuple(sorted(normalized.items()))
+
+
+def _unit_interval_float(value: object, label: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{label} must be finite and in [0, 1]")
+    if not math.isfinite(value):
+        raise ValueError(f"{label} must be finite and in [0, 1]")
+    normalized = float(value)
+    if not 0.0 <= normalized <= 1.0:
+        raise ValueError(f"{label} must be finite and in [0, 1]")
+    return normalized

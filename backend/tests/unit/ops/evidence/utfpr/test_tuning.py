@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 import pytest
@@ -40,6 +41,36 @@ def _measurement_ids(block_id: str, count: int = 20) -> tuple[str, ...]:
     return tuple(f"{block_id}-measurement-{index:03d}" for index in range(count))
 
 
+def _fold_for(
+    block_id: str,
+    *,
+    outer_validation_block: str | None,
+) -> OuterFold | InnerFold:
+    outer_folds = build_nested_folds()
+    if outer_validation_block is None:
+        return next(fold for fold in outer_folds if fold.validation_block == block_id)
+    outer_fold = next(
+        fold for fold in outer_folds if fold.validation_block == outer_validation_block
+    )
+    return next(fold for fold in outer_fold.inner_folds if fold.validation_block == block_id)
+
+
+def _measurement_errors(
+    block_id: str,
+    *,
+    measurement_ids: tuple[str, ...] | None = None,
+    mae: float,
+    rmse: float,
+) -> dict[str, float]:
+    ids = measurement_ids or _measurement_ids(block_id)
+    variance = max(0.0, rmse * rmse - mae * mae)
+    spread = math.sqrt(variance / (len(ids) - 1))
+    low = mae - spread
+    assert low >= 0.0
+    errors = (mae + (len(ids) - 1) * spread, *([low] * (len(ids) - 1)))
+    return dict(zip(ids, errors, strict=True))
+
+
 def _result(
     candidate_id: str,
     block_id: str,
@@ -50,19 +81,31 @@ def _result(
     rmse: float = 6.0,
     conditional_coverage: float = 0.97,
     end_to_end_coverage: float = 0.90,
-    common_measurement_ids: tuple[str, ...] | None = None,
+    measurement_ids: tuple[str, ...] | None = None,
+    measurement_errors_kmh: dict[str, float] | None = None,
+    outer_validation_block: str | None = None,
+    fold: OuterFold | InnerFold | None = None,
 ) -> TrialFoldResult:
     return TrialFoldResult(
         candidate=candidate or _definition(candidate_id, complexity=complexity),
-        validation_block=block_id,
-        common_measurement_ids=(
-            common_measurement_ids
-            if common_measurement_ids is not None
-            else _measurement_ids(block_id)
+        fold=(
+            fold
+            if fold is not None
+            else _fold_for(
+                block_id,
+                outer_validation_block=outer_validation_block,
+            )
         ),
-        mae_kmh=mae,
-        rmse_kmh=rmse,
-        bias_kmh=0.0,
+        measurement_errors_kmh=(
+            measurement_errors_kmh
+            if measurement_errors_kmh is not None
+            else _measurement_errors(
+                block_id,
+                measurement_ids=measurement_ids,
+                mae=mae,
+                rmse=rmse,
+            )
+        ),
         conditional_coverage=conditional_coverage,
         end_to_end_coverage=end_to_end_coverage,
     )
@@ -173,9 +216,9 @@ def test_candidate_selection_fails_closed_for_missing_or_small_blocks() -> None:
     too_small[-1] = _result(
         "candidate",
         "D3",
-        common_measurement_ids=_measurement_ids("D3", 9),
+        measurement_ids=_measurement_ids("D3", 9),
     )
-    with pytest.raises(ValueError, match="at least 10 common-cohort samples"):
+    with pytest.raises(ValueError, match="at least 10 derived common-cohort samples"):
         select_candidate(too_small)
 
 
@@ -221,21 +264,21 @@ def test_candidate_definition_rejects_unverifiable_config(
         )
 
 
-def test_trial_fold_result_normalizes_and_hashes_common_measurement_ids() -> None:
+def test_trial_fold_result_normalizes_measurement_errors() -> None:
     first = _result(
         "candidate",
         "D0",
-        common_measurement_ids=(" measurement-b ", "measurement-a", "measurement-a"),
+        measurement_errors_kmh={" measurement-b ": 1.0, "measurement-a": 2.0},
     )
     second = _result(
         "candidate",
         "D0",
-        common_measurement_ids=("measurement-a", "measurement-b"),
+        measurement_errors_kmh={"measurement-a": 2.0, "measurement-b": 1.0},
     )
 
-    assert first.common_measurement_ids == ("measurement-a", "measurement-b")
-    assert first.n_common == 2
-    assert first.common_cohort_hash == second.common_cohort_hash
+    assert first == second
+    assert first.measurement_ids == ("measurement-a", "measurement-b")
+    assert first.n_measurements == 2
 
 
 def test_search_space_rejects_duplicate_hash_independent_of_input_order() -> None:
@@ -324,27 +367,40 @@ def test_search_space_enforces_candidate_and_scalar_budgets() -> None:
     assert search_space.tuned_scalar_keys == ("contact_inset",)
 
 
-def test_candidate_selection_requires_exact_common_cohort_across_candidates() -> None:
+def test_candidate_selection_rejects_small_derived_common_cohort() -> None:
     first = _four_block_results("first")
     second = _four_block_results("second")
     second[0] = _result(
         "second",
         "D0",
-        common_measurement_ids=(*_measurement_ids("D0")[:-1], "D0-replacement"),
+        measurement_ids=_measurement_ids("D0", 9),
     )
 
-    with pytest.raises(ValueError, match="exact common measurement IDs"):
+    with pytest.raises(ValueError, match="at least 10 derived common-cohort samples"):
         select_candidate(first + second)
 
 
 def test_inner_candidate_selection_uses_three_outer_training_blocks() -> None:
     inner_blocks = ("D0", "D2", "D3")
     complex_results = [
-        _result("complex", block_id, complexity=3, mae=mae)
+        _result(
+            "complex",
+            block_id,
+            complexity=3,
+            mae=mae,
+            outer_validation_block="D1",
+        )
         for block_id, mae in zip(inner_blocks, (3.0, 4.0, 5.0), strict=True)
     ]
     simple_results = [
-        _result("simple", block_id, complexity=1, mae=4.4) for block_id in inner_blocks
+        _result(
+            "simple",
+            block_id,
+            complexity=1,
+            mae=4.4,
+            outer_validation_block="D1",
+        )
+        for block_id in inner_blocks
     ]
 
     selected = select_inner_candidate(
@@ -353,7 +409,7 @@ def test_inner_candidate_selection_uses_three_outer_training_blocks() -> None:
     )
 
     assert selected.candidate_id == "simple"
-    with pytest.raises(ValueError, match="exactly one result for each required block"):
+    with pytest.raises(ValueError, match="bound to outer validation block D1"):
         select_inner_candidate(
             complex_results + [_result("complex", "D1", complexity=3)],
             outer_validation_block="D1",
@@ -430,7 +486,9 @@ def test_protocol_payload_freezes_leakage_and_search_limits() -> None:
     assert payload["nested_cv"]["purge_seconds"] == 5.0
     assert payload["nested_cv"]["purge_scope"] == "all non-training block boundaries"
     assert payload["nested_cv"]["inner_candidate_selection_blocks"] == 3
-    assert payload["selection"]["common_cohort"] == "exact sorted measurement IDs"
+    assert payload["selection"]["common_cohort"] == (
+        "derived intersection of sorted measurement error IDs"
+    )
     assert payload["selection"]["candidate_definition"]["config_hash"] == (
         "canonical baseline and flat scalar config"
     )
@@ -439,3 +497,83 @@ def test_protocol_payload_freezes_leakage_and_search_limits() -> None:
 
     protocol_path = Path(__file__).parents[6] / "data/tests/utfpr_tuning_protocol_v2.yaml"
     assert yaml.safe_load(protocol_path.read_text(encoding="utf-8")) == payload
+
+
+def test_inner_selection_rejects_result_bound_to_another_outer_fold() -> None:
+    folds = build_nested_folds()
+    candidate = _definition("candidate")
+    target_outer = folds[1]
+    wrong_d0_fold = next(
+        inner for inner in folds[2].inner_folds if inner.validation_block == "D0"
+    )
+    results = [
+        _result(
+            "candidate",
+            block_id,
+            candidate=candidate,
+            mae=1.0,
+            rmse=1.0,
+            outer_validation_block="D1",
+            fold=wrong_d0_fold if block_id == "D0" else None,
+        )
+        for block_id in target_outer.training_blocks
+    ]
+
+    with pytest.raises(ValueError, match="bound to outer validation block D1"):
+        select_inner_candidate(results, outer_validation_block="D1")
+
+
+def test_selection_derives_common_cohort_and_metrics_from_measurement_errors() -> None:
+    common_d0 = _measurement_ids("D0")[1:]
+    first_definition = _definition("first")
+    second_definition = _definition("second")
+    first_results: list[TrialFoldResult] = []
+    second_results: list[TrialFoldResult] = []
+    for block in SET01_BLOCKS:
+        first_errors = {measurement_id: 1.0 for measurement_id in _measurement_ids(block.block_id)}
+        second_errors = {
+            measurement_id: 2.0 for measurement_id in _measurement_ids(block.block_id)
+        }
+        if block.block_id == "D0":
+            first_errors[_measurement_ids("D0")[0]] = 100.0
+            second_errors.pop(_measurement_ids("D0")[0])
+            second_errors["D0-replacement"] = 2.0
+        first_results.append(
+            _result(
+                "first",
+                block.block_id,
+                candidate=first_definition,
+                measurement_errors_kmh=first_errors,
+            )
+        )
+        second_results.append(
+            _result(
+                "second",
+                block.block_id,
+                candidate=second_definition,
+                measurement_errors_kmh=second_errors,
+            )
+        )
+
+    selected = select_candidate(first_results + second_results)
+
+    assert selected.candidate_id == "first"
+    assert selected.macro_mae_kmh == pytest.approx(1.0)
+    assert dict(selected.common_measurement_ids_by_block)["D0"] == common_d0
+
+
+def test_candidate_definition_normalizes_signed_zero() -> None:
+    positive = CandidateDefinition(
+        "candidate",
+        scalar_config={"scale": 0.0},
+        baseline_scalar_config={"scale": 0.0},
+    )
+    negative = CandidateDefinition(
+        "candidate",
+        scalar_config={"scale": -0.0},
+        baseline_scalar_config={"scale": 0.0},
+    )
+
+    assert negative == positive
+    assert negative.complexity == 0
+    assert negative.tuned_scalar_keys == ()

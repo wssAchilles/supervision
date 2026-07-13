@@ -41,7 +41,7 @@ nested_cv:
 
 selection:
   primary: block_macro_mae_kmh
-  common_cohort: exact sorted measurement IDs
+  common_cohort: derived intersection of sorted measurement error IDs
   candidate_definition:
     config: flat finite JSON scalar mapping
     config_hash: canonical baseline and flat scalar config

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import fields
+from dataclasses import fields, replace
 from typing import Any
 
 import pytest
@@ -86,6 +86,19 @@ def test_metric_observation_v2_requires_complete_auxiliary_velocity() -> None:
 
     with pytest.raises(ValueError, match="auxiliary velocity fields must be provided together"):
         MetricObservationV2.from_mapping(row)
+
+
+def test_metric_observation_v2_direct_construction_and_replace_validate_finite_values() -> None:
+    observation = MetricObservationV2.from_mapping(_row(3, 0.1, 2.0))
+    values: dict[str, Any] = {
+        field.name: getattr(observation, field.name) for field in fields(MetricObservationV2)
+    }
+    values["world_point_m"] = (float("nan"), 3.0)
+
+    with pytest.raises(ValueError, match="world_point_m must contain 2 finite numbers"):
+        MetricObservationV2(**values)
+    with pytest.raises(ValueError, match="timestamp_s must be a finite number"):
+        replace(observation, timestamp_s=float("inf"))
 
 
 def test_ols_uses_real_timestamps_and_inclusive_frame_boundaries() -> None:
@@ -235,6 +248,67 @@ def test_frame_coverage_reports_missing_frames_and_fails_closed() -> None:
     assert estimate.frame_coverage == pytest.approx(0.6)
     assert estimate.missing_frame_count == 2
     assert estimate.maximum_frame_gap == 1
+
+
+def test_default_gap_policy_rejects_two_points_spanning_one_hundred_frames() -> None:
+    estimate = estimate_interval_speed(
+        _observations([(0, 0.0, 0.0), (100, 1.0, 5.0)]),
+        frame_start=0,
+        frame_end=100,
+        tracker_ids=(7,),
+        component_id=70,
+        config=IntervalSpeedMethodConfig(
+            method=IntervalSpeedMethod.OLS,
+            longitudinal_axis=(1.0, 0.0),
+            min_samples=2,
+            min_span_s=0.5,
+        ),
+    )
+
+    assert estimate.predicted_speed_kmh is None
+    assert estimate.frame_coverage == pytest.approx(2 / 101)
+    assert estimate.maximum_frame_gap == 99
+    assert estimate.exclusion_reason is IntervalSpeedExclusionReason.FRAME_GAP_EXCEEDED
+
+
+def test_frame_order_requires_strictly_increasing_timestamps() -> None:
+    estimate = estimate_interval_speed(
+        _observations([(0, 0.0, 0.0), (1, 0.2, 1.0), (2, 0.1, 0.5)]),
+        frame_start=0,
+        frame_end=2,
+        tracker_ids=(7,),
+        component_id=70,
+        config=IntervalSpeedMethodConfig(
+            method=IntervalSpeedMethod.OLS,
+            longitudinal_axis=(1.0, 0.0),
+            min_samples=2,
+            min_span_s=0.05,
+        ),
+    )
+
+    assert estimate.predicted_speed_kmh is None
+    assert estimate.exclusion_reason is IntervalSpeedExclusionReason.NON_MONOTONIC_TIMESTAMPS
+
+
+def test_non_finite_fit_is_rejected() -> None:
+    observations = _observations(
+        [(index, index / 10.0, 1e308 if index % 2 else -1e308) for index in range(8)]
+    )
+
+    estimate = estimate_interval_speed(
+        observations,
+        frame_start=0,
+        frame_end=7,
+        tracker_ids=(7,),
+        component_id=70,
+        config=IntervalSpeedMethodConfig(
+            method=IntervalSpeedMethod.OLS,
+            longitudinal_axis=(1.0, 0.0),
+        ),
+    )
+
+    assert estimate.predicted_speed_kmh is None
+    assert estimate.exclusion_reason is IntervalSpeedExclusionReason.NON_FINITE_FIT
 
 
 def test_short_window_reports_insufficient_samples_without_truth_fields() -> None:

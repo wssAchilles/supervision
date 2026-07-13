@@ -51,6 +51,101 @@ class MetricObservationV2:
         }
     )
 
+    def __post_init__(self) -> None:
+        schema_version = _non_negative_int(self.schema_version, "schema_version")
+        if schema_version != 2:
+            raise ValueError("schema_version must be 2")
+        frame_index = _non_negative_int(self.frame_index, "frame_index")
+        tracker_id = _non_negative_int(self.tracker_id, "tracker_id")
+        component_id = _non_negative_int(self.component_id, "component_id")
+        class_id = _non_negative_int(self.class_id, "class_id")
+        timestamp_s = _finite_number(self.timestamp_s, "timestamp_s", minimum=0.0)
+        bbox = _finite_vector(self.bbox_xyxy, 4, "bbox_xyxy")
+        if bbox[2] <= bbox[0] or bbox[3] <= bbox[1]:
+            raise ValueError("bbox_xyxy must have positive area")
+        detection_confidence = _unit_interval(
+            self.detection_confidence,
+            "detection_confidence",
+        )
+        contact_point = _finite_vector(
+            self.ground_contact_point_px,
+            2,
+            "ground_contact_point_px",
+        )
+        if (
+            not isinstance(self.ground_contact_source, str)
+            or not self.ground_contact_source.strip()
+        ):
+            raise ValueError("ground_contact_source must be a non-empty string")
+        contact_sigma = _finite_vector(
+            self.ground_contact_sigma_px,
+            2,
+            "ground_contact_sigma_px",
+            minimum=0.0,
+        )
+        world_point = _finite_vector(self.world_point_m, 2, "world_point_m")
+        world_covariance = _covariance_2d(self.world_covariance_m2, "world_covariance_m2")
+
+        if self.lane_id is not None and (
+            not isinstance(self.lane_id, str) or not self.lane_id.strip()
+        ):
+            raise ValueError("lane_id must be null or a non-empty string")
+        lane_id = self.lane_id.strip() if isinstance(self.lane_id, str) else None
+
+        auxiliary_values = (
+            self.auxiliary_velocity_mps,
+            self.auxiliary_velocity_covariance_m2ps2,
+            self.auxiliary_velocity_confidence,
+        )
+        if any(value is None for value in auxiliary_values) and not all(
+            value is None for value in auxiliary_values
+        ):
+            raise ValueError("auxiliary velocity fields must be provided together")
+        if self.auxiliary_velocity_mps is None:
+            auxiliary_velocity = None
+            auxiliary_covariance = None
+            auxiliary_confidence = None
+        else:
+            auxiliary_velocity_values = _finite_vector(
+                self.auxiliary_velocity_mps,
+                2,
+                "auxiliary_velocity_mps",
+            )
+            auxiliary_velocity = (
+                auxiliary_velocity_values[0],
+                auxiliary_velocity_values[1],
+            )
+            auxiliary_covariance = _covariance_2d(
+                self.auxiliary_velocity_covariance_m2ps2,
+                "auxiliary_velocity_covariance_m2ps2",
+            )
+            auxiliary_confidence = _unit_interval(
+                self.auxiliary_velocity_confidence,
+                "auxiliary_velocity_confidence",
+            )
+
+        normalized = {
+            "schema_version": schema_version,
+            "frame_index": frame_index,
+            "timestamp_s": timestamp_s,
+            "tracker_id": tracker_id,
+            "component_id": component_id,
+            "class_id": class_id,
+            "bbox_xyxy": (bbox[0], bbox[1], bbox[2], bbox[3]),
+            "detection_confidence": detection_confidence,
+            "ground_contact_point_px": (contact_point[0], contact_point[1]),
+            "ground_contact_source": self.ground_contact_source.strip(),
+            "ground_contact_sigma_px": (contact_sigma[0], contact_sigma[1]),
+            "world_point_m": (world_point[0], world_point[1]),
+            "world_covariance_m2": world_covariance,
+            "lane_id": lane_id,
+            "auxiliary_velocity_mps": auxiliary_velocity,
+            "auxiliary_velocity_covariance_m2ps2": auxiliary_covariance,
+            "auxiliary_velocity_confidence": auxiliary_confidence,
+        }
+        for field_name, value in normalized.items():
+            object.__setattr__(self, field_name, value)
+
     @classmethod
     def from_mapping(cls, row: Mapping[str, object]) -> MetricObservationV2:
         missing = sorted(cls.FIELD_NAMES - row.keys())
@@ -62,95 +157,8 @@ class MetricObservationV2:
             if unexpected:
                 details.append("unexpected: " + ", ".join(unexpected))
             raise ValueError("metric observation v2 field mismatch: " + "; ".join(details))
-
-        schema_version = _non_negative_int(row["schema_version"], "schema_version")
-        if schema_version != 2:
-            raise ValueError("schema_version must be 2")
-        frame_index = _non_negative_int(row["frame_index"], "frame_index")
-        tracker_id = _non_negative_int(row["tracker_id"], "tracker_id")
-        component_id = _non_negative_int(row["component_id"], "component_id")
-        class_id = _non_negative_int(row["class_id"], "class_id")
-        timestamp_s = _finite_number(row["timestamp_s"], "timestamp_s", minimum=0.0)
-        bbox = _finite_vector(row["bbox_xyxy"], 4, "bbox_xyxy")
-        if bbox[2] <= bbox[0] or bbox[3] <= bbox[1]:
-            raise ValueError("bbox_xyxy must have positive area")
-        detection_confidence = _unit_interval(
-            row["detection_confidence"],
-            "detection_confidence",
-        )
-        contact_point = _finite_vector(
-            row["ground_contact_point_px"],
-            2,
-            "ground_contact_point_px",
-        )
-        contact_source = row["ground_contact_source"]
-        if not isinstance(contact_source, str) or not contact_source.strip():
-            raise ValueError("ground_contact_source must be a non-empty string")
-        contact_sigma = _finite_vector(
-            row["ground_contact_sigma_px"],
-            2,
-            "ground_contact_sigma_px",
-            minimum=0.0,
-        )
-        world_point = _finite_vector(row["world_point_m"], 2, "world_point_m")
-        world_covariance = _covariance_2d(row["world_covariance_m2"], "world_covariance_m2")
-
-        lane_value = row["lane_id"]
-        if lane_value is not None and (not isinstance(lane_value, str) or not lane_value.strip()):
-            raise ValueError("lane_id must be null or a non-empty string")
-        lane_id = lane_value.strip() if isinstance(lane_value, str) else None
-
-        auxiliary_values = (
-            row["auxiliary_velocity_mps"],
-            row["auxiliary_velocity_covariance_m2ps2"],
-            row["auxiliary_velocity_confidence"],
-        )
-        if any(value is None for value in auxiliary_values) and not all(
-            value is None for value in auxiliary_values
-        ):
-            raise ValueError("auxiliary velocity fields must be provided together")
-        if auxiliary_values[0] is None:
-            auxiliary_velocity = None
-            auxiliary_covariance = None
-            auxiliary_confidence = None
-        else:
-            auxiliary_velocity = _finite_vector(
-                auxiliary_values[0],
-                2,
-                "auxiliary_velocity_mps",
-            )
-            auxiliary_covariance = _covariance_2d(
-                auxiliary_values[1],
-                "auxiliary_velocity_covariance_m2ps2",
-            )
-            auxiliary_confidence = _unit_interval(
-                auxiliary_values[2],
-                "auxiliary_velocity_confidence",
-            )
-
-        return cls(
-            schema_version=schema_version,
-            frame_index=frame_index,
-            timestamp_s=timestamp_s,
-            tracker_id=tracker_id,
-            component_id=component_id,
-            class_id=class_id,
-            bbox_xyxy=(bbox[0], bbox[1], bbox[2], bbox[3]),
-            detection_confidence=detection_confidence,
-            ground_contact_point_px=(contact_point[0], contact_point[1]),
-            ground_contact_source=contact_source.strip(),
-            ground_contact_sigma_px=(contact_sigma[0], contact_sigma[1]),
-            world_point_m=(world_point[0], world_point[1]),
-            world_covariance_m2=world_covariance,
-            lane_id=lane_id,
-            auxiliary_velocity_mps=(
-                (auxiliary_velocity[0], auxiliary_velocity[1])
-                if auxiliary_velocity is not None
-                else None
-            ),
-            auxiliary_velocity_covariance_m2ps2=auxiliary_covariance,
-            auxiliary_velocity_confidence=auxiliary_confidence,
-        )
+        values: dict[str, Any] = {field_name: row[field_name] for field_name in cls.FIELD_NAMES}
+        return cls(**values)
 
     def to_mapping(self) -> dict[str, Any]:
         return {
@@ -191,10 +199,13 @@ class IntervalSpeedExclusionReason(StrEnum):
     NO_OBSERVATIONS = "no_observations"
     DUPLICATE_FRAME = "duplicate_frame"
     DUPLICATE_TIMESTAMP = "duplicate_timestamp"
+    NON_MONOTONIC_TIMESTAMPS = "non_monotonic_timestamps"
     INSUFFICIENT_SAMPLES = "insufficient_samples"
     INSUFFICIENT_SPAN = "insufficient_span"
     INSUFFICIENT_FRAME_COVERAGE = "insufficient_frame_coverage"
+    FRAME_GAP_EXCEEDED = "frame_gap_exceeded"
     MIXED_LANES = "mixed_lanes"
+    NON_FINITE_FIT = "non_finite_fit"
 
 
 @dataclass(frozen=True)
@@ -203,7 +214,8 @@ class IntervalSpeedMethodConfig:
     longitudinal_axis: tuple[float, float]
     min_samples: int = 8
     min_span_s: float = 0.4
-    min_frame_coverage: float = 0.0
+    min_frame_coverage: float = 0.5
+    max_frame_gap: int = 5
     huber_delta_m: float = 0.2
     lane_speed_scales: tuple[tuple[str, float], ...] = ()
 
@@ -221,6 +233,12 @@ class IntervalSpeedMethodConfig:
             raise ValueError("min_samples must be at least 2")
         _finite_number(self.min_span_s, "min_span_s", minimum=0.0, strict_minimum=True)
         _unit_interval(self.min_frame_coverage, "min_frame_coverage")
+        if (
+            isinstance(self.max_frame_gap, bool)
+            or not isinstance(self.max_frame_gap, int)
+            or self.max_frame_gap < 0
+        ):
+            raise ValueError("max_frame_gap must be a non-negative integer")
         _finite_number(
             self.huber_delta_m,
             "huber_delta_m",
@@ -334,10 +352,17 @@ def estimate_interval_speed(
         return _excluded_estimate(common, IntervalSpeedExclusionReason.DUPLICATE_FRAME)
     if len(set(timestamps)) != sample_count:
         return _excluded_estimate(common, IntervalSpeedExclusionReason.DUPLICATE_TIMESTAMP)
+    if any(right <= left for left, right in zip(timestamps, timestamps[1:], strict=False)):
+        return _excluded_estimate(
+            common,
+            IntervalSpeedExclusionReason.NON_MONOTONIC_TIMESTAMPS,
+        )
     if sample_count < config.min_samples:
         return _excluded_estimate(common, IntervalSpeedExclusionReason.INSUFFICIENT_SAMPLES)
     if span_s < config.min_span_s:
         return _excluded_estimate(common, IntervalSpeedExclusionReason.INSUFFICIENT_SPAN)
+    if maximum_gap > config.max_frame_gap:
+        return _excluded_estimate(common, IntervalSpeedExclusionReason.FRAME_GAP_EXCEEDED)
     if coverage < config.min_frame_coverage:
         return _excluded_estimate(
             common,
@@ -357,28 +382,41 @@ def estimate_interval_speed(
     positions = [
         sample.world_point_m[0] * axis[0] + sample.world_point_m[1] * axis[1] for sample in samples
     ]
-    if config.method is IntervalSpeedMethod.OLS:
-        slope, intercept = _linear_fit(timestamps, positions)
-    else:
-        slope, intercept = _huber_fit(
-            timestamps,
-            positions,
-            delta=config.huber_delta_m,
-        )
+    try:
+        if config.method is IntervalSpeedMethod.OLS:
+            slope, intercept = _linear_fit(timestamps, positions)
+        else:
+            slope, intercept = _huber_fit(
+                timestamps,
+                positions,
+                delta=config.huber_delta_m,
+            )
+    except (ArithmeticError, ValueError):
+        return _excluded_estimate(common, IntervalSpeedExclusionReason.NON_FINITE_FIT)
+    if not math.isfinite(slope) or not math.isfinite(intercept):
+        return _excluded_estimate(common, IntervalSpeedExclusionReason.NON_FINITE_FIT)
     residuals = [
         position - (intercept + slope * timestamp)
         for timestamp, position in zip(timestamps, positions, strict=True)
     ]
+    if not all(math.isfinite(value) for value in residuals):
+        return _excluded_estimate(common, IntervalSpeedExclusionReason.NON_FINITE_FIT)
     residual_rms = math.sqrt(sum(value * value for value in residuals) / sample_count)
     lane_scale = config.lane_speed_scale(lane_id)
     scaled_slope = slope * lane_scale
+    predicted_speed_kmh = abs(scaled_slope) * 3.6
+    velocity_mps = (axis[0] * scaled_slope, axis[1] * scaled_slope)
+    if not all(
+        math.isfinite(value) for value in (residual_rms, predicted_speed_kmh, *velocity_mps)
+    ):
+        return _excluded_estimate(common, IntervalSpeedExclusionReason.NON_FINITE_FIT)
     active_stages = ["longitudinal_projection", config.method.value]
     if lane_scale != 1.0:
         active_stages.append("lane_speed_scale")
     return IntervalSpeedEstimate(
         **common,
-        predicted_speed_kmh=abs(scaled_slope) * 3.6,
-        velocity_mps=(axis[0] * scaled_slope, axis[1] * scaled_slope),
+        predicted_speed_kmh=predicted_speed_kmh,
+        velocity_mps=velocity_mps,
         residual_rms_m=residual_rms,
         exclusion_reason=None,
         active_stages=tuple(active_stages),

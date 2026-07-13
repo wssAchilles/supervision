@@ -1,0 +1,24 @@
+schema_version: 1
+dataset_id: utfpr
+set_id: Set01
+split: dev
+
+bundle:
+  path: data/cache/evidence/utfpr/Set01/pilot_bundle
+  manifest_sha256: b9b35af1323829b7af2358cbd02920316e891e4707318b0620f1f91f26b9b0d5
+  truth_events_sha256: adf24685c35f4eb28c3171ef01be976aa7c9b2011b8e383ac87fd29c2a277de7
+  association_artifact_hash: f6657cd82280e36166cd734921b8a2321533f6d0149262637d808a5249de1caa
+  observation_cache_hash: 3bd474482eb38da6b19694a23e2a5aa38667dc9d3e7ee12cba89385cccffa80a
+  eligible_truth_count: 107
+
+geometry:
+  asset_group: utfpr_official_set03_geometry
+  byte_identity_scope: utfpr_official_shared_geometry_bytes
+  lanes_path: data/cache/evidence/raw/utfpr/Set03/lanes.xml
+  lanes_sha256: e7e6703458a154ce4f0d6aa89f9ea981e64ee881432aa71b5a5bdf3048046e0b
+  matrix_path: data/cache/evidence/raw/utfpr/Set03/matrix.txt
+  matrix_sha256: ed184dc3c3cf13586e1f8bd17cdc2ee7b427f2e466c5d2c69e0f334127728986
+
+protocol:
+  path: data/tests/utfpr_tuning_protocol_v2.yaml
+  sha256: b831e9a8bfb8067f0d188927b1c5f402c0c0fcb63186749003585ffcac980cbe

@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import hashlib
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -82,3 +85,37 @@ def test_tuning_config_read_is_bound_to_single_descriptor(tmp_path, monkeypatch)
     monkeypatch.setattr(Path, "is_file", swap_after_check)
 
     assert tuning_contracts._read_config_file(config_path, "config") == b"original\n"
+
+
+def test_tuning_config_read_rejects_fifo_without_blocking(tmp_path) -> None:
+    config_path = tmp_path / "config.yaml"
+    os.mkfifo(config_path)
+    repo_root = Path(__file__).resolve().parents[6]
+    source = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "from ops.evidence.utfpr.tuning_run.contracts import _read_config_file\n"
+        "try:\n"
+        "    _read_config_file(Path(sys.argv[1]), 'config')\n"
+        "except ValueError as exc:\n"
+        "    assert str(exc) == 'config must be a regular file'\n"
+        "else:\n"
+        "    raise AssertionError('FIFO was accepted')\n"
+    )
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(repo_root / "backend")
+
+    try:
+        completed = subprocess.run(
+            [sys.executable, "-c", source, str(config_path)],
+            cwd=repo_root,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail("FIFO config read blocked")
+
+    assert completed.returncode == 0, completed.stderr

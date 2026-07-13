@@ -56,6 +56,7 @@ def test_load_ground_truth_skips_noneligible_vehicles() -> None:
     [
         'plate="False"',
         'plate="True" radar="False"',
+        'plate="True" radar="True" sema="True"',
     ],
 )
 def test_load_ground_truth_short_circuits_noneligible_flags(
@@ -84,6 +85,40 @@ def test_load_ground_truth_maps_motorcycle_class() -> None:
     )
 
     assert events[0].class_name == "motorcycle"
+
+
+def test_load_ground_truth_rejects_invalid_semaphore_flag(tmp_path: Path) -> None:
+    xml = _write_xml(
+        tmp_path,
+        """<GroundTruthRoot><gtruth>
+        <vehicle plate="True" radar="True" sema="invalid" />
+        </gtruth></GroundTruthRoot>""",
+    )
+
+    with pytest.raises(ValueError, match="sema"):
+        UTFPRSpeedAdapter().load_ground_truth(
+            xml,
+            set_id="Set01",
+            clip="set01.mp4",
+        )
+
+
+def test_load_ground_truth_excludes_official_semaphore_cohort(tmp_path: Path) -> None:
+    xml = _write_xml(
+        tmp_path,
+        _vehicle_xml(
+            sema="True",
+            radar_xml='<radar frame_start="71" frame_end="111" speed="56.65" />',
+        ),
+    )
+
+    events = UTFPRSpeedAdapter().load_ground_truth(
+        xml,
+        set_id="Set01",
+        clip="set01.mp4",
+    )
+
+    assert events == []
 
 
 def test_load_ground_truth_is_deterministic() -> None:
@@ -475,9 +510,11 @@ def _vehicle_xml(
     iframe: int = 71,
     region_xml: str = '<region x="1632" y="930" w="106" h="35" />',
     radar_xml: str,
+    sema: str = "False",
     include_root: bool = True,
 ) -> str:
-    vehicle = f"""<vehicle iframe="{iframe}" lane="3" moto="False" plate="True" radar="True">
+    vehicle = f"""<vehicle iframe="{iframe}" lane="3" moto="False"
+      plate="True" radar="True" sema="{sema}">
       {region_xml}
       {radar_xml}
     </vehicle>"""

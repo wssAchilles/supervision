@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <GroundTruthRoot>
   <gtruth>
-    <vehicle iframe="71" lane="3" moto="False" plate="True" radar="True">
+    <vehicle iframe="71" lane="3" moto="False" plate="True" radar="True" sema="False">
       <region x="1632" y="930" w="106" h="35" />
       <radar frame_start="71" frame_end="111" speed="56.65" />
     </vehicle>
     <vehicle plate="False" radar="True" />
-    <vehicle iframe="40" lane="1" moto="True" plate="True" radar="True">
+    <vehicle iframe="40" lane="1" moto="True" plate="True" radar="True" sema="False">
       <region x="600" y="700" w="40" h="60" />
       <radar frame_start="38" frame_end="60" speed="31.25" />
     </vehicle>

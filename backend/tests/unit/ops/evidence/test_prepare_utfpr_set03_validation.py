@@ -605,11 +605,11 @@ def _write_fixture(tmp_path: Path, *, uncovered_tracker_id: int = 2) -> _Fixture
     truth_path = tmp_path / "Set03_video01.xml"
     truth_path.write_text(
         """<GroundTruthRoot><gtruth>
-  <vehicle iframe="2" lane="1" moto="False" plate="True" radar="True">
+  <vehicle iframe="2" lane="1" moto="False" plate="True" radar="True" sema="False">
     <region x="10" y="10" w="5" h="5" />
     <radar frame_start="2" frame_end="3" speed="40.0" />
   </vehicle>
-  <vehicle iframe="24294" lane="2" moto="False" plate="True" radar="True">
+  <vehicle iframe="24294" lane="2" moto="False" plate="True" radar="True" sema="False">
     <region x="50" y="50" w="5" h="5" />
     <radar frame_start="24294" frame_end="24334" speed="49.81" />
   </vehicle>

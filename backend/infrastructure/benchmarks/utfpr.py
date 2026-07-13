@@ -64,6 +64,8 @@ class UTFPRSpeedAdapter:
                 continue
             if not _boolean(_attribute(vehicle, "radar"), "radar"):
                 continue
+            if _boolean(_attribute(vehicle, "sema"), "sema"):
+                continue
 
             legacy_radar = vehicle.find("radar")
             if legacy_radar is None:

@@ -74,6 +74,10 @@ def test_versioned_manifest_declares_every_archived_dataset_asset() -> None:
     } == {
         "utfpr": 10,
         "utfpr_official_set03_geometry": 2,
+        "utfpr_official_set02a_geometry": 2,
+        "utfpr_official_set02b_geometry": 2,
+        "utfpr_official_set04_geometry": 2,
+        "utfpr_official_set05_geometry": 2,
         "tumtraf": 11,
         "infra_3drc": 2,
     }
@@ -127,6 +131,65 @@ def test_versioned_manifest_keeps_official_set03_geometry_separate() -> None:
         ),
     }
     assert dataset.assets.keys().isdisjoint(manifest.datasets["utfpr"].assets)
+
+
+def test_versioned_manifest_binds_test_set_geometry_to_shared_official_bytes() -> None:
+    manifest = fetch_drive_asset.load_manifest(Path("data/tests/thesis_datasets.yaml"))
+    expected = {
+        "utfpr_official_set02a_geometry": (
+            "1rTwiAhgfm27g8eOqU6XiCkL-2tdE1YIA",
+            "Set02a",
+            "1GW9thaIH9eiqjw_9F52kflNxtpSgpmMf",
+            "1dL9aC3QoeByd-I5UadINhZRJeFifOeOZ",
+        ),
+        "utfpr_official_set02b_geometry": (
+            "1GoU0EPvKLmw9ZF0pq2kd8VJFH6Vf2_yt",
+            "Set02b",
+            "17KMbaDXTkSWQvLPmuJM270KoXEjppVw0",
+            "10hBCs8RSWiJKqzjfqCSnoQPRVirMQA5m",
+        ),
+        "utfpr_official_set04_geometry": (
+            "1usfZI1Qy33jQ52ubHYlUp9nCosd9rfe8",
+            "Set04",
+            "1S8JtjhkVgoUCuejzizzfMxFJGQX9Yx5B",
+            "1rpirRrzbK16d-zAlLnFFlTfmIc3ohdZW",
+        ),
+        "utfpr_official_set05_geometry": (
+            "1x1uywz1B-iqydLgt0Yj8aFHRTYQ7eWvr",
+            "Set05",
+            "1cBLR3vTg_Cxpw3a7QeRrqOYjiIMJhPcV",
+            "1y_wYhQLVLkLobHg21DiDIzMmFrPiHUZ5",
+        ),
+    }
+    canonical_lanes = manifest.asset(
+        "utfpr_official_set03_geometry", "Set03_lanes.xml"
+    )
+    canonical_matrix = manifest.asset(
+        "utfpr_official_set03_geometry", "Set03_matrix.txt"
+    )
+
+    for dataset_id, (folder_id, set_id, lanes_id, matrix_id) in expected.items():
+        dataset = manifest.datasets[dataset_id]
+        lanes = manifest.asset(dataset_id, f"{set_id}_lanes.xml")
+        matrix = manifest.asset(dataset_id, f"{set_id}_matrix.txt")
+
+        assert dataset.root_folder_id == folder_id
+        assert dataset.source_url == f"https://drive.google.com/drive/folders/{folder_id}"
+        assert lanes.file_id == lanes_id
+        assert matrix.file_id == matrix_id
+        assert lanes.split == matrix.split == "geometry_audit"
+        assert (lanes.size_bytes, lanes.drive_md5, lanes.sha256, lanes.role) == (
+            canonical_lanes.size_bytes,
+            canonical_lanes.drive_md5,
+            canonical_lanes.sha256,
+            canonical_lanes.role,
+        )
+        assert (matrix.size_bytes, matrix.drive_md5, matrix.sha256, matrix.role) == (
+            canonical_matrix.size_bytes,
+            canonical_matrix.drive_md5,
+            canonical_matrix.sha256,
+            canonical_matrix.role,
+        )
 
 
 def test_load_manifest_rejects_output_path_escape(tmp_path: Path) -> None:

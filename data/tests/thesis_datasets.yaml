@@ -108,6 +108,98 @@ datasets:
         sha256: ed184dc3c3cf13586e1f8bd17cdc2ee7b427f2e466c5d2c69e0f334127728986
         role: official_ipm_matrix
         split: validation
+  utfpr_official_set02a_geometry:
+    root_folder_id: 1rTwiAhgfm27g8eOqU6XiCkL-2tdE1YIA
+    source_url: https://drive.google.com/drive/folders/1rTwiAhgfm27g8eOqU6XiCkL-2tdE1YIA
+    license_status: research_use_only_redistribution_unconfirmed
+    assets:
+      Set02a_lanes.xml:
+        file_id: 1GW9thaIH9eiqjw_9F52kflNxtpSgpmMf
+        remote_name: lanes.xml
+        local_path: utfpr/Set02a/lanes.xml
+        size_bytes: 1128
+        drive_md5: 248c988ef4e6e9f0d594b0c8979c3b69
+        sha256: e7e6703458a154ce4f0d6aa89f9ea981e64ee881432aa71b5a5bdf3048046e0b
+        role: official_lane_geometry
+        split: geometry_audit
+      Set02a_matrix.txt:
+        file_id: 1dL9aC3QoeByd-I5UadINhZRJeFifOeOZ
+        remote_name: matrix.txt
+        local_path: utfpr/Set02a/matrix.txt
+        size_bytes: 312
+        drive_md5: 0fcc7d4d4dbda02a17d4aedbe0c8e410
+        sha256: ed184dc3c3cf13586e1f8bd17cdc2ee7b427f2e466c5d2c69e0f334127728986
+        role: official_ipm_matrix
+        split: geometry_audit
+  utfpr_official_set02b_geometry:
+    root_folder_id: 1GoU0EPvKLmw9ZF0pq2kd8VJFH6Vf2_yt
+    source_url: https://drive.google.com/drive/folders/1GoU0EPvKLmw9ZF0pq2kd8VJFH6Vf2_yt
+    license_status: research_use_only_redistribution_unconfirmed
+    assets:
+      Set02b_lanes.xml:
+        file_id: 17KMbaDXTkSWQvLPmuJM270KoXEjppVw0
+        remote_name: lanes.xml
+        local_path: utfpr/Set02b/lanes.xml
+        size_bytes: 1128
+        drive_md5: 248c988ef4e6e9f0d594b0c8979c3b69
+        sha256: e7e6703458a154ce4f0d6aa89f9ea981e64ee881432aa71b5a5bdf3048046e0b
+        role: official_lane_geometry
+        split: geometry_audit
+      Set02b_matrix.txt:
+        file_id: 10hBCs8RSWiJKqzjfqCSnoQPRVirMQA5m
+        remote_name: matrix.txt
+        local_path: utfpr/Set02b/matrix.txt
+        size_bytes: 312
+        drive_md5: 0fcc7d4d4dbda02a17d4aedbe0c8e410
+        sha256: ed184dc3c3cf13586e1f8bd17cdc2ee7b427f2e466c5d2c69e0f334127728986
+        role: official_ipm_matrix
+        split: geometry_audit
+  utfpr_official_set04_geometry:
+    root_folder_id: 1usfZI1Qy33jQ52ubHYlUp9nCosd9rfe8
+    source_url: https://drive.google.com/drive/folders/1usfZI1Qy33jQ52ubHYlUp9nCosd9rfe8
+    license_status: research_use_only_redistribution_unconfirmed
+    assets:
+      Set04_lanes.xml:
+        file_id: 1S8JtjhkVgoUCuejzizzfMxFJGQX9Yx5B
+        remote_name: lanes.xml
+        local_path: utfpr/Set04/lanes.xml
+        size_bytes: 1128
+        drive_md5: 248c988ef4e6e9f0d594b0c8979c3b69
+        sha256: e7e6703458a154ce4f0d6aa89f9ea981e64ee881432aa71b5a5bdf3048046e0b
+        role: official_lane_geometry
+        split: geometry_audit
+      Set04_matrix.txt:
+        file_id: 1rpirRrzbK16d-zAlLnFFlTfmIc3ohdZW
+        remote_name: matrix.txt
+        local_path: utfpr/Set04/matrix.txt
+        size_bytes: 312
+        drive_md5: 0fcc7d4d4dbda02a17d4aedbe0c8e410
+        sha256: ed184dc3c3cf13586e1f8bd17cdc2ee7b427f2e466c5d2c69e0f334127728986
+        role: official_ipm_matrix
+        split: geometry_audit
+  utfpr_official_set05_geometry:
+    root_folder_id: 1x1uywz1B-iqydLgt0Yj8aFHRTYQ7eWvr
+    source_url: https://drive.google.com/drive/folders/1x1uywz1B-iqydLgt0Yj8aFHRTYQ7eWvr
+    license_status: research_use_only_redistribution_unconfirmed
+    assets:
+      Set05_lanes.xml:
+        file_id: 1cBLR3vTg_Cxpw3a7QeRrqOYjiIMJhPcV
+        remote_name: lanes.xml
+        local_path: utfpr/Set05/lanes.xml
+        size_bytes: 1128
+        drive_md5: 248c988ef4e6e9f0d594b0c8979c3b69
+        sha256: e7e6703458a154ce4f0d6aa89f9ea981e64ee881432aa71b5a5bdf3048046e0b
+        role: official_lane_geometry
+        split: geometry_audit
+      Set05_matrix.txt:
+        file_id: 1y_wYhQLVLkLobHg21DiDIzMmFrPiHUZ5
+        remote_name: matrix.txt
+        local_path: utfpr/Set05/matrix.txt
+        size_bytes: 312
+        drive_md5: 0fcc7d4d4dbda02a17d4aedbe0c8e410
+        sha256: ed184dc3c3cf13586e1f8bd17cdc2ee7b427f2e466c5d2c69e0f334127728986
+        role: official_ipm_matrix
+        split: geometry_audit
   tumtraf:
     root_folder_id: 1tUGV7SerUYJ-KKW5r0InVOC7vMNfGh-P
     source_url: https://drive.google.com/drive/folders/1tUGV7SerUYJ-KKW5r0InVOC7vMNfGh-P

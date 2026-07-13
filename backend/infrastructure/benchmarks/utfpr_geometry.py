@@ -33,7 +33,7 @@ def load_utfpr_geometry(
     lanes_path: Path,
     matrix_path: Path,
 ) -> tuple[UTFPRLaneGeometry, ...]:
-    """Load official UTFPR Set03 lane polygons and image-to-IPM transforms."""
+    """Load UTFPR fixed-camera lane polygons and image-to-IPM transforms."""
     try:
         root = ET.parse(lanes_path).getroot()
     except ET.ParseError as exc:

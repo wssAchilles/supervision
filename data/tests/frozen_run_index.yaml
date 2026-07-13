@@ -1,0 +1,107 @@
+frozen_contract:
+  schema_version: 1
+  dataset_id: utfpr
+  validation_set: Set03
+  validation_block_seconds: 60
+  authorized_test_sets:
+  - Set02
+  - Set04
+  - Set05
+  profiles:
+    baseline_regression:
+      calibration:
+        p50_radius: 0.47961241989090264
+        p90_radius: 0.7329424612541211
+      validation_block_ids:
+      - Set03:000000-000060
+      - Set03:000060-000120
+      - Set03:000120-000180
+      - Set03:000180-000240
+      - Set03:000240-000300
+      - Set03:000300-000360
+      - Set03:000360-000420
+      - Set03:000420-000480
+      - Set03:000480-000540
+      - Set03:000540-000600
+      - Set03:000600-000660
+      - Set03:000660-000720
+      - Set03:000720-000780
+      - Set03:000780-000840
+      input_sha256: 7964f5be370898ee6f59ec56cd1108ef579b580c8145667ae26d65afbd580f43
+      sample_count: 249
+      cluster_bootstrap:
+        iterations: 10000
+        seed: 0
+    kalman:
+      calibration:
+        p50_radius: 0.9545981173213908
+        p90_radius: 1.607360092783804
+      validation_block_ids:
+      - Set03:000000-000060
+      - Set03:000060-000120
+      - Set03:000120-000180
+      - Set03:000180-000240
+      - Set03:000240-000300
+      - Set03:000300-000360
+      - Set03:000360-000420
+      - Set03:000420-000480
+      - Set03:000480-000540
+      - Set03:000540-000600
+      - Set03:000600-000660
+      - Set03:000660-000720
+      - Set03:000720-000780
+      - Set03:000780-000840
+      input_sha256: 925eba1b9b13d9839d245ff339c55f03408ff859e771f10307f579027b8fb3c9
+      sample_count: 249
+      cluster_bootstrap:
+        iterations: 10000
+        seed: 0
+    adaptive_fusion:
+      calibration:
+        p50_radius: 2.619283068024897
+        p90_radius: 4.633124681714576
+      validation_block_ids:
+      - Set03:000000-000060
+      - Set03:000060-000120
+      - Set03:000120-000180
+      - Set03:000180-000240
+      - Set03:000240-000300
+      - Set03:000300-000360
+      - Set03:000360-000420
+      - Set03:000420-000480
+      - Set03:000480-000540
+      - Set03:000540-000600
+      - Set03:000600-000660
+      - Set03:000660-000720
+      - Set03:000720-000780
+      - Set03:000780-000840
+      input_sha256: 4ffc6d65cf0ee932fdd51fb39e2d4b2d8c472ee40ce6893557e782c3169504d2
+      sample_count: 249
+      cluster_bootstrap:
+        iterations: 10000
+        seed: 0
+    full:
+      calibration:
+        p50_radius: 4.259553429639178
+        p90_radius: 6.0005527084132115
+      validation_block_ids:
+      - Set03:000000-000060
+      - Set03:000060-000120
+      - Set03:000120-000180
+      - Set03:000180-000240
+      - Set03:000240-000300
+      - Set03:000300-000360
+      - Set03:000360-000420
+      - Set03:000420-000480
+      - Set03:000480-000540
+      - Set03:000540-000600
+      - Set03:000600-000660
+      - Set03:000660-000720
+      - Set03:000720-000780
+      - Set03:000780-000840
+      input_sha256: e47de3e770489e6984f8336c83e2e73c22060adfeb8445a2f49e8ca210c00274
+      sample_count: 249
+      cluster_bootstrap:
+        iterations: 10000
+        seed: 0
+contract_sha256: 90b88915c23407fd7999068dd75c51d06dba2f2a586fe3dcff172d79195cf9a2

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+from dataclasses import fields, replace
 from pathlib import Path
 
 import pytest
@@ -14,6 +15,58 @@ _PROFILES = (
     "full",
 )
 _TEST_SETS = ("Set02", "Set04", "Set05")
+
+
+def test_test_access_policy_defaults_blocked_and_requires_every_frozen_binding() -> None:
+    from ops.evidence.locked_test_protocol import (
+        AlgorithmFreezeContract,
+        TestAccessPolicy,
+        validate_test_access,
+    )
+
+    freeze = AlgorithmFreezeContract(**_algorithm_freeze_payload())
+
+    assert TestAccessPolicy().state == "blocked"
+    assert not validate_test_access(TestAccessPolicy(), freeze)
+    with pytest.raises(ValueError, match="requires algorithm_freeze"):
+        TestAccessPolicy(state="released")
+
+    released = TestAccessPolicy(state="released", algorithm_freeze=freeze)
+    assert validate_test_access(released, freeze)
+    for binding in fields(freeze):
+        replacement = "b" * (40 if binding.name == "git_commit" else 64)
+        assert not validate_test_access(
+            released,
+            replace(freeze, **{binding.name: replacement}),
+        )
+
+
+def test_repository_policy_records_historical_set03_access_without_spending_gates() -> None:
+    from ops.evidence.locked_test_protocol import LockedTestProtocol
+
+    repo_root = Path(__file__).resolve().parents[5]
+    protocol = LockedTestProtocol.from_yaml(
+        repo_root / "data/tests/utfpr_locked_test_protocol_v1.yaml"
+    )
+    policy = protocol.test_access_policy
+
+    assert policy.state == "blocked"
+    assert policy.algorithm_freeze is None
+    assert policy.historical_frozen_run_index_status == "historical"
+    assert policy.historical_frozen_run_index_superseded_by == protocol.protocol_id
+    assert policy.historical_full_dataset_access is True
+    assert policy.exploratory_run_classification == "exploratory_pre_registration"
+    assert policy.exploratory_run_ids == (
+        "20260713T031525Z-59996c1ea606",
+        "20260713T032414Z-a55443ab2263",
+        "20260713T033229Z-e514e289a3a9",
+        "20260712T215434Z-adaptive_fusion",
+        "20260712T215435Z-baseline_regression",
+        "20260712T215435Z-kalman",
+        "20260712T215435Z-full",
+    )
+    assert (policy.g1, policy.g2, policy.c1) == (0, 0, 0)
+    assert policy.metric_read_rule == "each_read_consumes_one"
 
 
 def test_locked_test_protocol_loads_strict_versioned_contract(tmp_path: Path) -> None:
@@ -54,7 +107,7 @@ def test_locked_test_preflight_accepts_only_fully_bound_state(tmp_path: Path) ->
     [
         (("git_dirty",), True, "git_dirty=false"),
         (("parameters_frozen",), False, "frozen parameters"),
-        (("test_access_authorized",), False, "test access"),
+        (("algorithm_freeze",), None, "test access"),
         (("profiles",), list(reversed(_PROFILES)), "four fixed profiles"),
         (("sets", "Set04", "split"), "validation", "Set04 split"),
         (
@@ -253,6 +306,7 @@ def test_repository_locked_test_protocol_blocks_until_inputs_are_frozen() -> Non
         protocol.metric_admission_contract_hash
         == hashlib.sha256(admission_path.read_bytes()).hexdigest()
     )
+    assert "locked test preflight requires released matching test access policy" in errors
     for set_id in _TEST_SETS:
         assert f"locked test protocol is missing {set_id} eligible truth count" in errors
         assert f"locked test protocol is missing {set_id} eligible cohort hash" in errors
@@ -295,6 +349,24 @@ def _complete_contract() -> dict[str, object]:
         "profiles": list(_PROFILES),
         "test_sets": test_sets,
         "metric_admission_contract_hash": _hash("metric-admission"),
+        "test_access_policy": {
+            "state": "released",
+            "algorithm_freeze": _algorithm_freeze_payload(),
+            "historical_frozen_run_index": {
+                "path": "data/tests/frozen_run_index.yaml",
+                "status": "historical",
+                "superseded_by": "utfpr_locked_test_v1",
+            },
+            "set03_access_ledger": {
+                "historical_full_dataset_access": True,
+                "exploratory_run_classification": "exploratory_pre_registration",
+                "exploratory_run_ids": [],
+                "g1": 0,
+                "g2": 0,
+                "c1": 0,
+                "metric_read_rule": "each_read_consumes_one",
+            },
+        },
         "acceptance": {
             "minimum_matched_per_set": 50,
             "minimum_total_matched": 300,
@@ -333,6 +405,7 @@ def _matching_state(protocol: object) -> dict[str, object]:
         "git_dirty": False,
         "parameters_frozen": True,
         "test_access_authorized": True,
+        "algorithm_freeze": protocol.test_access_policy.algorithm_freeze,
         "contract_sha256": protocol.contract_sha256,
         "source_hash": protocol.source_hash,
         "profiles": list(_PROFILES),
@@ -349,3 +422,17 @@ def _replace(payload: dict[str, object], path: tuple[str, ...], value: object) -
 
 def _hash(label: str) -> str:
     return hashlib.sha256(label.encode("ascii")).hexdigest()
+
+
+def _algorithm_freeze_payload() -> dict[str, str]:
+    return {
+        "point_estimator_hash": _hash("point-estimator"),
+        "interval_calibration_hash": _hash("interval-calibration"),
+        "association_hash": _hash("association"),
+        "statistical_protocol_hash": _hash("statistics"),
+        "git_commit": "a" * 40,
+        "dependency_lock_hash": _hash("lock"),
+        "model_weights_hash": _hash("model"),
+        "geometry_hash": _hash("geometry"),
+        "observation_cache_hash": _hash("cache"),
+    }

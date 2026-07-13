@@ -39,6 +39,28 @@ locked_test_contract:
         association_hash: null
         configuration_hash: null
   metric_admission_contract_hash: ee8554328c11fa431520600a8a0853c69ad90a3ef15d671df5f276fcf9af566a
+  test_access_policy:
+    state: blocked
+    algorithm_freeze: null
+    historical_frozen_run_index:
+      path: data/tests/frozen_run_index.yaml
+      status: historical
+      superseded_by: utfpr_locked_test_v1
+    set03_access_ledger:
+      historical_full_dataset_access: true
+      exploratory_run_classification: exploratory_pre_registration
+      exploratory_run_ids:
+      - 20260713T031525Z-59996c1ea606
+      - 20260713T032414Z-a55443ab2263
+      - 20260713T033229Z-e514e289a3a9
+      - 20260712T215434Z-adaptive_fusion
+      - 20260712T215435Z-baseline_regression
+      - 20260712T215435Z-kalman
+      - 20260712T215435Z-full
+      g1: 0
+      g2: 0
+      c1: 0
+      metric_read_rule: each_read_consumes_one
   acceptance:
     minimum_matched_per_set: 50
     minimum_total_matched: 300
@@ -48,4 +70,4 @@ locked_test_contract:
     require_parameters_frozen: true
     require_eligible_cohort_frozen: true
     require_test_access_authorized: true
-contract_sha256: 744459f8bd0ba94ac114b6e66b6408445dcd8451a8efa103c50b8ea27b47b679
+contract_sha256: 2f4f3bd7978071aef36a64ac66388cd1fc9f6b8b0015c60419c4087a45b32ead

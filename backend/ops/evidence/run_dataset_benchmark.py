@@ -41,6 +41,11 @@ from ops.evidence.formal import (
     validate_formal_provenance,
 )
 from ops.evidence.frozen_run_index import FrozenRunIndex, authorize_frozen_test_set
+from ops.evidence.locked_test_protocol import (
+    AlgorithmFreezeContract,
+    TestAccessPolicy,
+    validate_test_access,
+)
 from ops.evidence.prepare_utfpr import (
     UTFPRDatasetSetConfig,
     load_utfpr_dataset_sets,
@@ -119,6 +124,8 @@ def run_dataset_benchmark(
     argv: Sequence[str] | None = None,
     *,
     authorize_test_access: Callable[[FormalRunProtocol], None] | None = None,
+    test_access_policy: TestAccessPolicy | None = None,
+    observed_algorithm_freeze: AlgorithmFreezeContract | None = None,
 ) -> Path:
     parser = argparse.ArgumentParser(description="Run one benchmark split across all bundles")
     parser.add_argument("--config", type=Path, required=True)
@@ -179,8 +186,11 @@ def run_dataset_benchmark(
             errors.append("formal dataset_split differs from requested split")
         if errors:
             raise SystemExit("\n".join(errors))
-        if authorize_test_access is not None and args.split == "test":
-            authorize_test_access(protocol)
+        if args.split == "test":
+            if not validate_test_access(test_access_policy, observed_algorithm_freeze):
+                raise PermissionError("test access policy is not released or bindings mismatch")
+            if authorize_test_access is not None:
+                authorize_test_access(protocol)
         formal_fields = _recheck_formal_anchors(
             protocol,
             args.formal_protocol,
@@ -194,13 +204,14 @@ def run_dataset_benchmark(
             if frozen_index_path is None:
                 raise SystemExit("formal test split requires a frozen run index")
             frozen_index = FrozenRunIndex.from_yaml(frozen_index_path)
-            for config in selected:
-                authorize_frozen_test_set(
-                    frozen_index_path,
-                    config.set_id,
-                    expected_contract_sha256=contract_hash,
-                    expected_source_hash=frozen_index.source_hash,
-                )
+            if frozen_index.lifecycle_status is None:
+                for config in selected:
+                    authorize_frozen_test_set(
+                        frozen_index_path,
+                        config.set_id,
+                        expected_contract_sha256=contract_hash,
+                        expected_source_hash=frozen_index.source_hash,
+                    )
 
     _recheck_frozen_run_index(frozen_index)
     attempt_id = _new_attempt_id()

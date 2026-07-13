@@ -412,6 +412,7 @@ def _patch_fixture_config_and_clean_repo(
         "repository_provenance",
         clean_repository_provenance,
     )
+    monkeypatch.setattr(run_dataset_benchmark, "validate_test_access", lambda *args: True)
 
 
 def test_formal_test_preflight_runs_before_bundle_or_attempt_access(
@@ -441,6 +442,41 @@ def test_formal_test_preflight_runs_before_bundle_or_attempt_access(
 
     with pytest.raises(SystemExit, match="git_dirty=false"):
         run_dataset_benchmark.run_dataset_benchmark(_argv(tmp_path, split="test", formal=True))
+
+    assert not (tmp_path / "output").exists()
+
+
+def test_legacy_test_flags_and_callback_cannot_bypass_access_policy(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        run_dataset_benchmark,
+        "load_utfpr_dataset_sets",
+        lambda path: (_set_config("Set02", "test"),),
+    )
+    monkeypatch.setattr(
+        run_dataset_benchmark.FormalRunProtocol,
+        "from_yaml",
+        classmethod(lambda cls, path: _protocol("test")),
+    )
+    monkeypatch.setattr(run_dataset_benchmark, "validate_formal_preflight", lambda *a, **k: [])
+    monkeypatch.setattr(
+        run_dataset_benchmark.FrozenRunIndex,
+        "from_yaml",
+        classmethod(lambda cls, path: pytest.fail("frozen index read preceded policy gate")),
+    )
+    monkeypatch.setattr(
+        run_dataset_benchmark,
+        "_admit_bundles",
+        lambda *a, **k: pytest.fail("bundle access preceded policy gate"),
+    )
+
+    with pytest.raises(PermissionError, match="test access policy"):
+        run_dataset_benchmark.run_dataset_benchmark(
+            _argv(tmp_path, split="test", formal=True),
+            authorize_test_access=lambda protocol: None,
+        )
 
     assert not (tmp_path / "output").exists()
 

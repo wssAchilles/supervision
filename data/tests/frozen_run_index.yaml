@@ -1,5 +1,7 @@
 frozen_contract:
-  schema_version: 1
+  schema_version: 2
+  lifecycle_status: historical
+  superseded_by: utfpr_locked_test_v1
   dataset_id: utfpr
   validation_set: Set03
   validation_block_seconds: 60
@@ -104,4 +106,4 @@ frozen_contract:
       cluster_bootstrap:
         iterations: 10000
         seed: 0
-contract_sha256: 90b88915c23407fd7999068dd75c51d06dba2f2a586fe3dcff172d79195cf9a2
+contract_sha256: e1ebd4841fbfa89601f638c9cebcc792db00a9b07aa167271aeb9a1b12349a73

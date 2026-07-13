@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -28,6 +29,7 @@ _CONTRACT_FIELDS = frozenset(
         "profiles",
         "test_sets",
         "metric_admission_contract_hash",
+        "test_access_policy",
         "acceptance",
         "preflight_gates",
     }
@@ -54,6 +56,42 @@ _GATE_FIELDS = frozenset(
 )
 _MINIMUM_MATCHED_PER_SET = 50
 _MINIMUM_TOTAL_MATCHED = 300
+_ALGORITHM_FREEZE_FIELDS = frozenset(
+    {
+        "point_estimator_hash",
+        "interval_calibration_hash",
+        "association_hash",
+        "statistical_protocol_hash",
+        "git_commit",
+        "dependency_lock_hash",
+        "model_weights_hash",
+        "geometry_hash",
+        "observation_cache_hash",
+    }
+)
+_TEST_ACCESS_POLICY_FIELDS = frozenset(
+    {
+        "state",
+        "algorithm_freeze",
+        "historical_frozen_run_index",
+        "set03_access_ledger",
+    }
+)
+_HISTORICAL_INDEX_FIELDS = frozenset({"path", "status", "superseded_by"})
+_ACCESS_LEDGER_FIELDS = frozenset(
+    {
+        "historical_full_dataset_access",
+        "exploratory_run_classification",
+        "exploratory_run_ids",
+        "g1",
+        "g2",
+        "c1",
+        "metric_read_rule",
+    }
+)
+_FROZEN_RUN_INDEX_PATH = "data/tests/frozen_run_index.yaml"
+_EXPLORATORY_RUN_CLASSIFICATION = "exploratory_pre_registration"
+_METRIC_READ_RULE = "each_read_consumes_one"
 
 
 class _UniqueKeyLoader(yaml.SafeLoader):
@@ -82,6 +120,98 @@ _UniqueKeyLoader.add_constructor(
     yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG,
     _construct_unique_mapping,
 )
+
+
+@dataclass(frozen=True)
+class AlgorithmFreezeContract:
+    point_estimator_hash: str
+    interval_calibration_hash: str
+    association_hash: str
+    statistical_protocol_hash: str
+    git_commit: str
+    dependency_lock_hash: str
+    model_weights_hash: str
+    geometry_hash: str
+    observation_cache_hash: str
+
+    def __post_init__(self) -> None:
+        for field_name in _ALGORITHM_FREEZE_FIELDS - {"git_commit"}:
+            _require_sha256(getattr(self, field_name), field_name)
+        if (
+            not isinstance(self.git_commit, str)
+            or re.fullmatch(
+                r"(?:[0-9a-f]{40}|[0-9a-f]{64})",
+                self.git_commit,
+            )
+            is None
+        ):
+            raise ValueError("git_commit must be a 40- or 64-character hex digest")
+
+
+@dataclass(frozen=True)
+class TestAccessPolicy:
+    state: str = "blocked"
+    algorithm_freeze: AlgorithmFreezeContract | None = None
+    historical_frozen_run_index_path: str = _FROZEN_RUN_INDEX_PATH
+    historical_frozen_run_index_status: str = "historical"
+    historical_frozen_run_index_superseded_by: str = "utfpr_locked_test_v1"
+    historical_full_dataset_access: bool = True
+    exploratory_run_classification: str = _EXPLORATORY_RUN_CLASSIFICATION
+    exploratory_run_ids: tuple[str, ...] = ()
+    g1: int = 0
+    g2: int = 0
+    c1: int = 0
+    metric_read_rule: str = _METRIC_READ_RULE
+
+    def __post_init__(self) -> None:
+        if self.state not in {"blocked", "released"}:
+            raise ValueError("test access policy state must be blocked or released")
+        if self.algorithm_freeze is not None and not isinstance(
+            self.algorithm_freeze,
+            AlgorithmFreezeContract,
+        ):
+            raise ValueError("algorithm_freeze must be AlgorithmFreezeContract")
+        if self.state == "released" and self.algorithm_freeze is None:
+            raise ValueError("released test access policy requires algorithm_freeze")
+        if self.historical_frozen_run_index_path != _FROZEN_RUN_INDEX_PATH:
+            raise ValueError("historical frozen run index path mismatch")
+        if self.historical_frozen_run_index_status != "historical":
+            raise ValueError("frozen run index status must be historical")
+        if (
+            not isinstance(self.historical_frozen_run_index_superseded_by, str)
+            or not self.historical_frozen_run_index_superseded_by
+        ):
+            raise ValueError("historical frozen run index requires superseded_by")
+        if self.historical_full_dataset_access is not True:
+            raise ValueError("Set03 historical full dataset access must be recorded")
+        if self.exploratory_run_classification != _EXPLORATORY_RUN_CLASSIFICATION:
+            raise ValueError(
+                f"exploratory_run_classification must be {_EXPLORATORY_RUN_CLASSIFICATION}"
+            )
+        if (
+            not isinstance(self.exploratory_run_ids, tuple)
+            or any(not isinstance(run_id, str) or not run_id for run_id in self.exploratory_run_ids)
+            or len(set(self.exploratory_run_ids)) != len(self.exploratory_run_ids)
+        ):
+            raise ValueError("exploratory_run_ids must contain unique non-empty strings")
+        for field_name in ("g1", "g2", "c1"):
+            value = getattr(self, field_name)
+            if type(value) is not int or value < 0:
+                raise ValueError(f"{field_name} must be a non-negative integer")
+        if self.metric_read_rule != _METRIC_READ_RULE:
+            raise ValueError(f"metric_read_rule must be {_METRIC_READ_RULE}")
+
+
+def validate_test_access(
+    policy: TestAccessPolicy | None,
+    observed: AlgorithmFreezeContract | None,
+) -> bool:
+    return (
+        type(policy) is TestAccessPolicy
+        and policy.state == "released"
+        and type(observed) is AlgorithmFreezeContract
+        and observed == policy.algorithm_freeze
+    )
 
 
 @dataclass(frozen=True)
@@ -119,6 +249,7 @@ class LockedTestProtocol:
     profiles: tuple[str, ...]
     test_sets: Mapping[str, LockedSetContract]
     metric_admission_contract_hash: str
+    test_access_policy: TestAccessPolicy
     minimum_matched_per_set: int
     minimum_total_matched: int
     require_clean_repository: bool
@@ -150,6 +281,10 @@ class LockedTestProtocol:
             self.metric_admission_contract_hash,
             "metric_admission_contract_hash",
         )
+        if not isinstance(self.test_access_policy, TestAccessPolicy):
+            raise ValueError("test_access_policy must be TestAccessPolicy")
+        if self.test_access_policy.historical_frozen_run_index_superseded_by != self.protocol_id:
+            raise ValueError("historical frozen run index superseded_by must match protocol_id")
         if self.minimum_matched_per_set != _MINIMUM_MATCHED_PER_SET:
             raise ValueError("minimum_matched_per_set must be integer 50")
         if self.minimum_total_matched != _MINIMUM_TOTAL_MATCHED:
@@ -249,6 +384,7 @@ class LockedTestProtocol:
                 contract["metric_admission_contract_hash"],
                 "metric_admission_contract_hash",
             ),
+            test_access_policy=_parse_test_access_policy(contract["test_access_policy"]),
             minimum_matched_per_set=_integer(
                 acceptance["minimum_matched_per_set"],
                 "minimum_matched_per_set",
@@ -290,6 +426,88 @@ class LockedTestProtocol:
         return protocol
 
 
+def _parse_test_access_policy(value: object) -> TestAccessPolicy:
+    payload = _mapping(value, "test access policy")
+    _require_exact_fields(payload, _TEST_ACCESS_POLICY_FIELDS, "test access policy")
+    freeze_payload = payload["algorithm_freeze"]
+    algorithm_freeze: AlgorithmFreezeContract | None = None
+    if freeze_payload is not None:
+        freeze = _mapping(freeze_payload, "algorithm freeze contract")
+        _require_exact_fields(freeze, _ALGORITHM_FREEZE_FIELDS, "algorithm freeze contract")
+        algorithm_freeze = AlgorithmFreezeContract(
+            point_estimator_hash=_sha256_text(
+                freeze["point_estimator_hash"],
+                "point_estimator_hash",
+            ),
+            interval_calibration_hash=_sha256_text(
+                freeze["interval_calibration_hash"],
+                "interval_calibration_hash",
+            ),
+            association_hash=_sha256_text(freeze["association_hash"], "association_hash"),
+            statistical_protocol_hash=_sha256_text(
+                freeze["statistical_protocol_hash"],
+                "statistical_protocol_hash",
+            ),
+            git_commit=_text(freeze["git_commit"], "git_commit"),
+            dependency_lock_hash=_sha256_text(
+                freeze["dependency_lock_hash"],
+                "dependency_lock_hash",
+            ),
+            model_weights_hash=_sha256_text(
+                freeze["model_weights_hash"],
+                "model_weights_hash",
+            ),
+            geometry_hash=_sha256_text(freeze["geometry_hash"], "geometry_hash"),
+            observation_cache_hash=_sha256_text(
+                freeze["observation_cache_hash"],
+                "observation_cache_hash",
+            ),
+        )
+    historical = _mapping(
+        payload["historical_frozen_run_index"],
+        "historical frozen run index",
+    )
+    _require_exact_fields(
+        historical,
+        _HISTORICAL_INDEX_FIELDS,
+        "historical frozen run index",
+    )
+    ledger = _mapping(payload["set03_access_ledger"], "Set03 access ledger")
+    _require_exact_fields(ledger, _ACCESS_LEDGER_FIELDS, "Set03 access ledger")
+    return TestAccessPolicy(
+        state=_text(payload["state"], "test access policy state"),
+        algorithm_freeze=algorithm_freeze,
+        historical_frozen_run_index_path=_text(
+            historical["path"],
+            "historical frozen run index path",
+        ),
+        historical_frozen_run_index_status=_text(
+            historical["status"],
+            "historical frozen run index status",
+        ),
+        historical_frozen_run_index_superseded_by=_text(
+            historical["superseded_by"],
+            "historical frozen run index superseded_by",
+        ),
+        historical_full_dataset_access=_boolean(
+            ledger["historical_full_dataset_access"],
+            "historical_full_dataset_access",
+        ),
+        exploratory_run_classification=_text(
+            ledger["exploratory_run_classification"],
+            "exploratory_run_classification",
+        ),
+        exploratory_run_ids=_string_list(
+            ledger["exploratory_run_ids"],
+            "exploratory_run_ids",
+        ),
+        g1=_integer(ledger["g1"], "g1"),
+        g2=_integer(ledger["g2"], "g2"),
+        c1=_integer(ledger["c1"], "c1"),
+        metric_read_rule=_text(ledger["metric_read_rule"], "metric_read_rule"),
+    )
+
+
 def validate_locked_test_preflight(
     protocol: LockedTestProtocol,
     state: Mapping[str, object],
@@ -299,8 +517,12 @@ def validate_locked_test_preflight(
         errors.append("locked test preflight requires git_dirty=false")
     if state.get("parameters_frozen") is not True:
         errors.append("locked test preflight requires frozen parameters")
-    if state.get("test_access_authorized") is not True:
-        errors.append("locked test preflight requires test access authorization")
+    observed_freeze = state.get("algorithm_freeze")
+    if not isinstance(observed_freeze, AlgorithmFreezeContract) or not validate_test_access(
+        protocol.test_access_policy,
+        observed_freeze,
+    ):
+        errors.append("locked test preflight requires released matching test access policy")
     if state.get("contract_sha256") != protocol.contract_sha256:
         errors.append("locked test protocol contract hash mismatch")
     if state.get("source_hash") != protocol.source_hash:

@@ -25,7 +25,7 @@ _AUTHORIZED_TEST_SETS = ("Set02", "Set04", "Set05")
 _BOOTSTRAP_ITERATIONS = 10_000
 _BOOTSTRAP_SEED = 0
 _TOP_LEVEL_FIELDS = frozenset({"frozen_contract", "contract_sha256"})
-_CONTRACT_FIELDS = frozenset(
+_CONTRACT_FIELDS_V1 = frozenset(
     {
         "schema_version",
         "dataset_id",
@@ -35,6 +35,7 @@ _CONTRACT_FIELDS = frozenset(
         "profiles",
     }
 )
+_CONTRACT_FIELDS_V2 = _CONTRACT_FIELDS_V1 | {"lifecycle_status", "superseded_by"}
 _PROFILE_FIELDS = frozenset(
     {
         "calibration",
@@ -116,13 +117,24 @@ class FrozenRunIndex:
     validation_block_seconds: int
     authorized_test_sets: tuple[str, ...]
     profiles: Mapping[str, FrozenProfileCalibration]
+    lifecycle_status: str | None
+    superseded_by: str | None
     contract_sha256: str
     source_path: Path = field(compare=False, repr=False)
     source_hash: str = field(compare=False, repr=False)
 
     def __post_init__(self) -> None:
-        if type(self.schema_version) is not int or self.schema_version != 1:
-            raise ValueError("schema_version must be integer 1")
+        if type(self.schema_version) is not int or self.schema_version not in {1, 2}:
+            raise ValueError("schema_version must be integer 1 or 2")
+        if self.schema_version == 1:
+            if self.lifecycle_status is not None or self.superseded_by is not None:
+                raise ValueError("schema_version 1 must not define lifecycle metadata")
+        elif (
+            self.lifecycle_status != "historical"
+            or not isinstance(self.superseded_by, str)
+            or not self.superseded_by
+        ):
+            raise ValueError("schema_version 2 must be historical and superseded")
         if self.dataset_id != "utfpr":
             raise ValueError("dataset_id must be utfpr")
         if self.validation_set != "Set03":
@@ -158,7 +170,11 @@ class FrozenRunIndex:
             raise ValueError(f"invalid frozen run index YAML: {path}") from exc
         _require_exact_fields(payload, _TOP_LEVEL_FIELDS, "frozen run index")
         contract = _mapping(payload["frozen_contract"], "frozen contract")
-        _require_exact_fields(contract, _CONTRACT_FIELDS, "frozen contract")
+        schema_version = contract.get("schema_version")
+        if type(schema_version) is not int or schema_version not in {1, 2}:
+            raise ValueError("schema_version must be integer 1 or 2")
+        expected_fields = _CONTRACT_FIELDS_V1 if schema_version == 1 else _CONTRACT_FIELDS_V2
+        _require_exact_fields(contract, expected_fields, "frozen contract")
         contract_sha256 = payload["contract_sha256"]
         _require_sha256(contract_sha256, "contract_sha256")
         profiles = _mapping(contract["profiles"], "frozen profiles")
@@ -209,6 +225,8 @@ class FrozenRunIndex:
                 "authorized_test_sets",
             ),
             profiles=MappingProxyType(profile_records),
+            lifecycle_status=contract.get("lifecycle_status"),
+            superseded_by=contract.get("superseded_by"),
             contract_sha256=contract_sha256,
             source_path=source_path,
             source_hash=hashlib.sha256(source).hexdigest(),
@@ -236,6 +254,8 @@ def authorize_frozen_test_set(
         raise ValueError("frozen run index changed after loading")
     if index.contract_sha256 != expected_contract_sha256:
         raise ValueError("frozen run index differs from external contract anchor")
+    if index.lifecycle_status == "historical" or index.superseded_by is not None:
+        raise ValueError("historical/superseded frozen run index cannot authorize test access")
     if set_id not in index.authorized_test_sets:
         raise ValueError(f"test set is not authorized: {set_id}")
     return index

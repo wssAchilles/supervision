@@ -20,6 +20,7 @@ from domain.speed.evidence import (
     SpeedGroundTruthMatch,
 )
 from ops.evidence import run_dataset_benchmark
+from ops.evidence import verify_run as verify_run_command
 from ops.evidence.core import (
     EvidenceAcceptancePolicy,
     association_artifact_hash,
@@ -980,6 +981,67 @@ def test_formal_runner_loads_each_bundle_once_and_writes_four_cross_bundle_runs(
         )
         assert manifest["formal_finalized"] is True
         assert manifest["formal_status"] == "verified"
+
+
+def test_verify_cli_accepts_all_dataset_bundle_associations(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fixture = _dataset_fixture(tmp_path)
+    _patch_fixture_config_and_clean_repo(monkeypatch, fixture)
+
+    def aggregate_fixture(_run_dirs: Iterable[Path], output_dir: Path) -> None:
+        output_dir.mkdir()
+        (output_dir / "ablation.json").write_text("{}", encoding="utf-8")
+
+    monkeypatch.setattr(
+        run_dataset_benchmark,
+        "aggregate_ablation_runs",
+        aggregate_fixture,
+    )
+    attempt = run_dataset_benchmark.run_dataset_benchmark(_fixture_argv(fixture))
+    association_args = [
+        value
+        for set_id in _TEST_SETS
+        for value in (
+            "--association-file",
+            str(fixture.bundle_dirs[set_id] / "associations.csv"),
+        )
+    ]
+
+    for profile in _PROFILES:
+        verify_run_command.main(
+            [
+                "--run-dir",
+                str(attempt / "runs" / profile),
+                "--require-clean",
+                "--require-final",
+                "--require-formal",
+                "--formal-protocol",
+                str(fixture.protocol_path),
+                *association_args,
+                "--frozen-run-index",
+                str(fixture.frozen_index_path),
+                "--profile",
+                profile,
+            ]
+        )
+
+    common_args = [
+        "--run-dir",
+        str(attempt / "runs" / "baseline_regression"),
+        "--require-formal",
+        "--formal-protocol",
+        str(fixture.protocol_path),
+        "--frozen-run-index",
+        str(fixture.frozen_index_path),
+        "--profile",
+        "baseline_regression",
+    ]
+    with pytest.raises(SystemExit, match="do not cover association_hashes"):
+        verify_run_command.main([*common_args, *association_args[:-2]])
+    with pytest.raises(SystemExit, match="contain duplicate clips"):
+        verify_run_command.main([*common_args, *association_args, *association_args[:2]])
 
 
 @pytest.mark.parametrize("manifest_name", ["bundle_manifest.json", "cache_manifest.json"])

@@ -48,7 +48,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--require-final", action="store_true")
     parser.add_argument("--require-formal", action="store_true")
     parser.add_argument("--formal-protocol", type=Path)
-    parser.add_argument("--association-file", type=Path)
+    parser.add_argument("--association-file", type=Path, action="append")
     parser.add_argument("--statistical-protocol", type=Path)
     parser.add_argument("--frozen-run-index", type=Path)
     parser.add_argument("--profile")
@@ -61,17 +61,17 @@ def main(argv: Sequence[str] | None = None) -> None:
         manifest = {}
     formal_state = manifest_has_formal_state(manifest)
     frozen_anchor_requested = args.frozen_run_index is not None or args.profile is not None
+    association_files = tuple(args.association_file or ())
     anchor_paths = (
         args.formal_protocol,
-        args.association_file,
         args.statistical_protocol,
         args.frozen_run_index,
     )
     requires_formal_anchors = args.require_formal or formal_state or any(
         path is not None for path in anchor_paths
-    )
+    ) or bool(association_files)
     if requires_formal_anchors and (
-        args.formal_protocol is None or args.association_file is None
+        args.formal_protocol is None or not association_files
     ):
         raise SystemExit(_FORMAL_ANCHOR_ERROR)
     if frozen_anchor_requested:
@@ -136,26 +136,29 @@ def main(argv: Sequence[str] | None = None) -> None:
             errors.append("formal run has verification errors")
     if protocol is not None:
         errors.extend(validate_formal_provenance(manifest, protocol))
-        if not args.association_file.is_file():
+        if any(not path.is_file() for path in association_files):
             errors.append("formal run requires an existing association file")
         elif valid_formal_configuration and interval_association:
             errors.extend(
                 _verify_interval_association(
                     args.run_dir,
                     manifest,
-                    args.association_file,
+                    association_files,
                     protocol.association_hash,
                 )
             )
         elif valid_formal_configuration:
-            try:
-                load_ground_truth_association_manifest(args.association_file)
-                actual_association_hash = association_artifact_hash(args.association_file)
-            except (OSError, UnicodeError, ValueError) as exc:
-                errors.append(f"formal association artifact invalid: {exc}")
+            if len(association_files) != 1:
+                errors.append("formal point run requires exactly one association file")
             else:
-                if actual_association_hash != protocol.association_hash:
-                    errors.append("formal association_hash differs from frozen protocol")
+                try:
+                    load_ground_truth_association_manifest(association_files[0])
+                    actual_association_hash = association_artifact_hash(association_files[0])
+                except (OSError, UnicodeError, ValueError) as exc:
+                    errors.append(f"formal association artifact invalid: {exc}")
+                else:
+                    if actual_association_hash != protocol.association_hash:
+                        errors.append("formal association_hash differs from frozen protocol")
         if args.statistical_protocol is not None:
             if not args.statistical_protocol.is_file():
                 errors.append("formal run requires an existing statistical protocol file")
@@ -169,47 +172,114 @@ def main(argv: Sequence[str] | None = None) -> None:
 def _verify_interval_association(
     run_dir: Path,
     run_manifest: Mapping[str, object],
-    association_path: Path,
+    association_paths: Sequence[Path],
     expected_association_hash: str | None,
 ) -> list[str]:
-    sidecar_path = ground_truth_association_manifest_path(association_path)
-    if not sidecar_path.is_file():
-        return ["formal interval run requires association manifest"]
     try:
-        sidecar = load_ground_truth_association_manifest(association_path)
         truths = load_truth_events_csv(run_dir / "truth_events.csv")
-        associations = load_ground_truth_associations_csv(association_path)
         matches = load_match_results_csv(run_dir / "match_results.csv")
-        actual_association_hash = association_artifact_hash(association_path)
-    except (KeyError, OSError, UnicodeError, ValueError) as exc:
+    except (OSError, UnicodeError, ValueError) as exc:
         return [f"formal interval association validation failed: {exc}"]
 
     errors: list[str] = []
-    if actual_association_hash != expected_association_hash:
-        errors.append("formal association_hash differs from frozen protocol")
-    if sidecar["observation_cache_hash"] != run_manifest.get("observation_cache_hash"):
-        errors.append("formal interval association cache hash differs from run")
-    identities = {(truth.dataset_id, truth.clip, truth.camera_id) for truth in truths}
-    if len(identities) != 1:
-        errors.append("formal interval truth requires exactly one dataset, clip and camera")
-    elif next(iter(identities)) != (
-        sidecar["dataset_id"],
-        sidecar["clip"],
-        sidecar["camera_id"],
+    association_hashes = run_manifest.get("association_hashes")
+    cache_hashes = run_manifest.get("observation_cache_hashes")
+    for values, scalar_name, map_name in (
+        (association_hashes, "association_hash", "association_hashes"),
+        (cache_hashes, "observation_cache_hash", "observation_cache_hashes"),
     ):
-        errors.append("formal interval association identity differs from truth")
-    try:
-        association_by_key = validate_interval_association_coverage(truths, associations)
-    except ValueError as exc:
-        errors.append(f"formal interval association validation failed: {exc}")
+        if not isinstance(values, Mapping):
+            continue
+        try:
+            aggregate_hash = canonical_hash(dict(values))
+        except (TypeError, ValueError):
+            errors.append(f"formal {map_name} is invalid")
+        else:
+            if run_manifest.get(scalar_name) != aggregate_hash:
+                errors.append(f"formal {scalar_name} differs from {map_name}")
+
+    artifacts: dict[str, tuple[dict[str, object], list[GroundTruthAssociation], str]] = {}
+    for association_path in association_paths:
+        sidecar_path = ground_truth_association_manifest_path(association_path)
+        if not sidecar_path.is_file():
+            errors.append("formal interval run requires association manifest")
+            continue
+        try:
+            sidecar = load_ground_truth_association_manifest(association_path)
+            associations = load_ground_truth_associations_csv(association_path)
+            actual_hash = association_artifact_hash(association_path)
+            clip = str(sidecar["clip"])
+        except (KeyError, OSError, UnicodeError, ValueError) as exc:
+            errors.append(f"formal interval association validation failed: {exc}")
+            continue
+        if clip in artifacts:
+            errors.append("formal interval association files contain duplicate clips")
+            continue
+        artifacts[clip] = (sidecar, associations, actual_hash)
+
+    artifact_clips = set(artifacts)
+    if isinstance(association_hashes, Mapping):
+        if artifact_clips != set(association_hashes):
+            errors.append("formal association files do not cover association_hashes")
+        for clip, (_, _, actual_hash) in artifacts.items():
+            if actual_hash != association_hashes.get(clip):
+                errors.append("formal association_hash differs from frozen protocol")
+    elif len(artifacts) != 1:
+        errors.append("formal interval run requires exactly one association file")
+    elif next(iter(artifacts.values()))[2] != expected_association_hash:
+        errors.append("formal association_hash differs from frozen protocol")
+
+    if isinstance(cache_hashes, Mapping):
+        if artifact_clips != set(cache_hashes):
+            errors.append("formal association files do not cover observation_cache_hashes")
+        for clip, (sidecar, _, _) in artifacts.items():
+            if sidecar["observation_cache_hash"] != cache_hashes.get(clip):
+                errors.append("formal interval association cache hash differs from run")
     else:
-        errors.extend(
-            _verify_interval_match_associations(
-                truths,
-                association_by_key,
-                matches,
-            )
+        for sidecar, _, _ in artifacts.values():
+            if sidecar["observation_cache_hash"] != run_manifest.get(
+                "observation_cache_hash"
+            ):
+                errors.append("formal interval association cache hash differs from run")
+
+    truth_identities = {(truth.dataset_id, truth.clip, truth.camera_id) for truth in truths}
+    sidecar_identities = {
+        (str(sidecar["dataset_id"]), str(sidecar["clip"]), str(sidecar["camera_id"]))
+        for sidecar, _, _ in artifacts.values()
+    }
+    if truth_identities != sidecar_identities:
+        errors.append("formal interval association identity differs from truth")
+    for sidecar, associations, _ in artifacts.values():
+        identity = (
+            str(sidecar["dataset_id"]),
+            str(sidecar["clip"]),
+            str(sidecar["camera_id"]),
         )
+        identity_truths = [
+            truth
+            for truth in truths
+            if (truth.dataset_id, truth.clip, truth.camera_id) == identity
+        ]
+        identity_matches = [
+            match
+            for match in matches
+            if (match.clip, match.camera_id) == identity[1:]
+        ]
+        try:
+            association_by_key = validate_interval_association_coverage(
+                identity_truths,
+                associations,
+            )
+        except ValueError as exc:
+            errors.append(f"formal interval association validation failed: {exc}")
+        else:
+            errors.extend(
+                _verify_interval_match_associations(
+                    identity_truths,
+                    association_by_key,
+                    identity_matches,
+                )
+            )
     return errors
 
 
@@ -222,7 +292,6 @@ def _verify_interval_match_associations(
     match_keys = [(match.clip, match.camera_id, match.measurement_id) for match in matches]
     match_counts = Counter(match_keys)
     expected_status = {
-        AssociationStatus.ASSOCIATED: MatchStatus.MATCHED,
         AssociationStatus.AMBIGUOUS: MatchStatus.AMBIGUOUS,
         AssociationStatus.UNMATCHED: MatchStatus.UNMATCHED_TRUTH,
     }
@@ -245,7 +314,25 @@ def _verify_interval_match_associations(
         association = association_by_key[
             (truth.dataset_id, truth.clip, truth.camera_id, truth.measurement_id)
         ]
-        if match.status is not expected_status[association.status]:
+        profile_rejection = (
+            association.status is AssociationStatus.ASSOCIATED
+            and match.status is MatchStatus.UNMATCHED_TRUTH
+            and match.exclusion_reason == "no_valid_speed_in_window"
+        )
+        if profile_rejection and any(
+            value is not None
+            for value in (
+                match.predicted_speed_kmh,
+                match.speed_uncertainty_kmh,
+                match.speed_confidence,
+            )
+        ):
+            errors.append("formal interval profile rejection contains a prediction")
+        if association.status is AssociationStatus.ASSOCIATED:
+            status_matches = match.status is MatchStatus.MATCHED or profile_rejection
+        else:
+            status_matches = match.status is expected_status[association.status]
+        if not status_matches:
             errors.append("formal interval match status differs from frozen association")
         if match.tracker_id != association.tracker_id:
             errors.append("formal interval match tracker differs from frozen association")

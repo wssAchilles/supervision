@@ -5,12 +5,15 @@ import hashlib
 import json
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 from domain.speed.evidence import (
     AssociationStatus,
     GroundTruthAssociation,
+    MatchStatus,
     SpeedGroundTruthEvent,
+    SpeedGroundTruthMatch,
 )
 from ops.evidence import core as core_module
 from ops.evidence import run_speed_benchmark
@@ -767,6 +770,221 @@ def test_verify_cli_rejects_reanchored_interval_association_tampering(
         verify_run_command.main(verify_argv)
 
 
+def test_verify_cli_accepts_dataset_runner_hash_maps_for_one_clip(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    argv, _, association_path, protocol_path, statistics_path = _formal_interval_inputs(
+        tmp_path,
+        monkeypatch,
+        dataset_split="validation",
+    )
+    run_dir = run_speed_benchmark._run(argv)
+    _promote_to_dataset_hash_maps(run_dir, protocol_path)
+
+    verify_run_command.main(
+        _formal_verify_argv(
+            run_dir,
+            protocol_path,
+            association_path,
+            statistics_path,
+            require_final=False,
+        )
+    )
+
+
+def test_verify_cli_rejects_per_clip_association_hash_reanchored_behind_scalar(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    argv, _, association_path, protocol_path, statistics_path = _formal_interval_inputs(
+        tmp_path,
+        monkeypatch,
+        dataset_split="validation",
+    )
+    run_dir = run_speed_benchmark._run(argv)
+    manifest = _promote_to_dataset_hash_maps(run_dir, protocol_path)
+    sidecar_path = association_path.with_name(f"{association_path.name}.manifest.json")
+    sidecar = json.loads(sidecar_path.read_text(encoding="utf-8"))
+    sidecar_path.write_text(json.dumps(sidecar, indent=2), encoding="utf-8")
+    _reseal_association_artifact(association_path)
+    manifest["association_hashes"]["set01.mp4"] = association_artifact_hash(
+        association_path
+    )
+    (run_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+    with pytest.raises(SystemExit, match="association_hash differs from association_hashes"):
+        verify_run_command.main(
+            _formal_verify_argv(
+                run_dir,
+                protocol_path,
+                association_path,
+                statistics_path,
+                require_final=False,
+            )
+        )
+
+
+def test_verify_cli_rejects_per_clip_cache_hash_reanchored_behind_scalar(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    argv, _, association_path, protocol_path, statistics_path = _formal_interval_inputs(
+        tmp_path,
+        monkeypatch,
+        dataset_split="validation",
+    )
+    run_dir = run_speed_benchmark._run(argv)
+    manifest = _promote_to_dataset_hash_maps(run_dir, protocol_path)
+    sidecar_path = association_path.with_name(f"{association_path.name}.manifest.json")
+    sidecar = json.loads(sidecar_path.read_text(encoding="utf-8"))
+    sidecar["observation_cache_hash"] = "f" * 64
+    sidecar_path.write_text(json.dumps(sidecar), encoding="utf-8")
+    _reseal_association_artifact(association_path)
+    old_association_hash = manifest["association_hash"]
+    manifest["association_hashes"]["set01.mp4"] = association_artifact_hash(
+        association_path
+    )
+    manifest["association_hash"] = canonical_hash(manifest["association_hashes"])
+    manifest["observation_cache_hashes"]["set01.mp4"] = "f" * 64
+    protocol_path.write_text(
+        protocol_path.read_text(encoding="utf-8").replace(
+            f"association_hash: {old_association_hash}",
+            f"association_hash: {manifest['association_hash']}",
+        ),
+        encoding="utf-8",
+    )
+    manifest["formal_protocol_hash"] = sha256_file(protocol_path)
+    (run_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+    with pytest.raises(SystemExit, match="observation_cache_hash differs from"):
+        verify_run_command.main(
+            _formal_verify_argv(
+                run_dir,
+                protocol_path,
+                association_path,
+                statistics_path,
+                require_final=False,
+            )
+        )
+
+
+def test_frozen_association_allows_profile_speed_rejection() -> None:
+    truth = SpeedGroundTruthEvent(
+        dataset_id="utfpr",
+        clip="set03.mp4",
+        camera_id="utfpr_set03",
+        measurement_id="truth-1",
+        measurement_line="utfpr_annotation_window",
+        frame_index=5,
+        frame_start=0,
+        frame_end=10,
+        anchor_bbox_xyxy=(0.0, 0.0, 10.0, 10.0),
+        class_name="vehicle",
+        lane_id="1",
+        gt_speed_kmh=36.0,
+        source="utfpr_inductive_loop",
+        eligible_group="Set03",
+    )
+    association = GroundTruthAssociation(
+        dataset_id=truth.dataset_id,
+        clip=truth.clip,
+        camera_id=truth.camera_id,
+        measurement_id=truth.measurement_id,
+        status=AssociationStatus.ASSOCIATED,
+        tracker_id=7,
+        spatial_compatible=True,
+        temporal_overlap_frames=11,
+    )
+    match = SpeedGroundTruthMatch(
+        run_id="fixture",
+        status=MatchStatus.UNMATCHED_TRUTH,
+        clip=truth.clip,
+        camera_id=truth.camera_id,
+        measurement_line=truth.measurement_line,
+        measurement_id=truth.measurement_id,
+        tracker_id=7,
+        gt_speed_kmh=truth.gt_speed_kmh,
+        class_name=truth.class_name,
+        lane_id=truth.lane_id,
+        truth_frame_index=truth.frame_index,
+        exclusion_reason="no_valid_speed_in_window",
+        eligible_group=truth.eligible_group,
+    )
+
+    assert verify_run_command._verify_interval_match_associations(
+        [truth],
+        {
+            (truth.dataset_id, truth.clip, truth.camera_id, truth.measurement_id): association,
+        },
+        [match],
+    ) == []
+
+
+@pytest.mark.parametrize(
+    ("field_name", "value"),
+    [
+        ("predicted_speed_kmh", 99.0),
+        ("speed_uncertainty_kmh", 1.0),
+        ("speed_confidence", 0.9),
+    ],
+)
+def test_frozen_association_rejects_profile_rejection_with_prediction(
+    field_name: str,
+    value: float,
+) -> None:
+    truth = SpeedGroundTruthEvent(
+        dataset_id="utfpr",
+        clip="set03.mp4",
+        camera_id="utfpr_set03",
+        measurement_id="truth-1",
+        measurement_line="utfpr_annotation_window",
+        frame_index=5,
+        frame_start=0,
+        frame_end=10,
+        anchor_bbox_xyxy=(0.0, 0.0, 10.0, 10.0),
+        class_name="vehicle",
+        lane_id="1",
+        gt_speed_kmh=36.0,
+        source="utfpr_inductive_loop",
+        eligible_group="Set03",
+    )
+    association = GroundTruthAssociation(
+        dataset_id=truth.dataset_id,
+        clip=truth.clip,
+        camera_id=truth.camera_id,
+        measurement_id=truth.measurement_id,
+        status=AssociationStatus.ASSOCIATED,
+        tracker_id=7,
+        spatial_compatible=True,
+        temporal_overlap_frames=11,
+    )
+    match = SpeedGroundTruthMatch(
+        run_id="fixture",
+        status=MatchStatus.UNMATCHED_TRUTH,
+        clip=truth.clip,
+        camera_id=truth.camera_id,
+        measurement_line=truth.measurement_line,
+        measurement_id=truth.measurement_id,
+        tracker_id=7,
+        gt_speed_kmh=truth.gt_speed_kmh,
+        class_name=truth.class_name,
+        lane_id=truth.lane_id,
+        truth_frame_index=truth.frame_index,
+        exclusion_reason="no_valid_speed_in_window",
+        eligible_group=truth.eligible_group,
+        **{field_name: value},
+    )
+
+    assert verify_run_command._verify_interval_match_associations(
+        [truth],
+        {
+            (truth.dataset_id, truth.clip, truth.camera_id, truth.measurement_id): association,
+        },
+        [match],
+    ) == ["formal interval profile rejection contains a prediction"]
+
+
 def _interval_inputs(
     tmp_path: Path,
     *,
@@ -937,6 +1155,29 @@ def _reseal_association_artifact(path: Path) -> None:
         ),
         encoding="utf-8",
     )
+
+
+def _promote_to_dataset_hash_maps(run_dir: Path, protocol_path: Path) -> dict[str, Any]:
+    manifest_path = run_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    clip = "set01.mp4"
+    association_hashes = {clip: manifest["association_hash"]}
+    cache_hashes = {clip: manifest["observation_cache_hash"]}
+    manifest["dataset_file_hashes"] = {clip: next(iter(manifest["dataset_file_hashes"].values()))}
+    manifest["association_hashes"] = association_hashes
+    manifest["association_hash"] = canonical_hash(association_hashes)
+    manifest["observation_cache_hashes"] = cache_hashes
+    manifest["observation_cache_hash"] = canonical_hash(cache_hashes)
+    protocol_path.write_text(
+        protocol_path.read_text(encoding="utf-8").replace(
+            f"association_hash: {association_hashes[clip]}",
+            f"association_hash: {manifest['association_hash']}",
+        ),
+        encoding="utf-8",
+    )
+    manifest["formal_protocol_hash"] = sha256_file(protocol_path)
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    return manifest
 
 
 def _reanchor_formal_association(

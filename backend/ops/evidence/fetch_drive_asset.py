@@ -15,6 +15,7 @@ from ops.evidence.upload_to_drive import DRIVE_API, _request, _token, download
 from ops.evidence.upload_tumtraf import safe_extract_zip
 
 _SCHEMA_VERSION = 1
+_MAX_WORKING_BYTES = 50 * 1024**3
 _DRIVE_ID = re.compile(r"[A-Za-z0-9_-]{10,}")
 _MD5 = re.compile(r"[0-9a-f]{32}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
@@ -204,6 +205,20 @@ def fetch_asset(
     manifest = _parse_manifest(config_bytes)
     config_sha256 = hashlib.sha256(config_bytes).hexdigest()
     asset = manifest.asset(dataset_id, asset_id)
+    if asset.sha256 is None:
+        raise ValueError("asset does not declare sha256")
+    extraction_budget = 0
+    if extract:
+        if asset.max_uncompressed_bytes is None:
+            raise ValueError("asset does not declare max_uncompressed_bytes")
+        extraction_budget = asset.max_uncompressed_bytes
+    working_root = output_root.resolve().parent
+    expected_working_bytes = (
+        _directory_size_bytes(working_root) + asset.size_bytes + extraction_budget
+    )
+    if expected_working_bytes >= _MAX_WORKING_BYTES:
+        raise ValueError("restore would reach or exceed the 50 GB working-directory budget")
+
     metadata = _drive_file_metadata(asset.file_id)
     _verify_remote_metadata(asset, metadata)
 
@@ -216,13 +231,11 @@ def fetch_asset(
         expected_md5=asset.drive_md5,
     )
     local_sha256 = sha256_file(fetched)
-    if asset.sha256 is not None and local_sha256.lower() != asset.sha256:
+    if local_sha256.lower() != asset.sha256:
         raise RuntimeError("downloaded asset SHA256 does not match the manifest")
 
     extracted_path: Path | None = None
     if extract:
-        if asset.max_uncompressed_bytes is None:
-            raise ValueError("asset does not declare max_uncompressed_bytes")
         extracted_root = output_root.resolve().parent / "extracted"
         extracted_path = _destination(
             extracted_root,
@@ -231,7 +244,7 @@ def fetch_asset(
         safe_extract_zip(
             fetched,
             extracted_path,
-            max_uncompressed_bytes=asset.max_uncompressed_bytes,
+            max_uncompressed_bytes=extraction_budget,
         )
 
     return FetchedAsset(
@@ -309,6 +322,16 @@ def _destination(output_root: Path, local_path: str) -> Path:
     if not destination.is_relative_to(root):
         raise ValueError("local_path escapes output root")
     return destination
+
+
+def _directory_size_bytes(root: Path) -> int:
+    if not root.exists():
+        return 0
+    return sum(
+        path.stat().st_size
+        for path in root.rglob("*")
+        if not path.is_symlink() and path.is_file()
+    )
 
 
 def _safe_relative_path(value: str) -> str:

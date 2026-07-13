@@ -239,6 +239,85 @@ def test_fetch_rejects_remote_metadata_mismatch_without_downloading(
         )
 
 
+def test_fetch_rejects_unknown_sha256_before_drive_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = _write_manifest(
+        tmp_path / "assets.yaml",
+        extra_asset={"sha256": None},
+    )
+    monkeypatch.setattr(
+        fetch_drive_asset,
+        "_drive_file_metadata",
+        lambda _file_id: pytest.fail("unknown SHA256 must fail before Drive metadata"),
+    )
+
+    with pytest.raises(ValueError, match="sha256"):
+        fetch_drive_asset.fetch_asset(
+            config_path=config,
+            dataset_id="utfpr",
+            asset_id="Set01_video01.h264",
+            output_root=tmp_path / "raw",
+        )
+
+
+def test_fetch_rejects_unknown_extraction_size_before_drive_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = _write_manifest(tmp_path / "assets.yaml")
+    monkeypatch.setattr(
+        fetch_drive_asset,
+        "_drive_file_metadata",
+        lambda _file_id: pytest.fail("unknown extraction size must fail before Drive metadata"),
+    )
+
+    with pytest.raises(ValueError, match="max_uncompressed_bytes"):
+        fetch_drive_asset.fetch_asset(
+            config_path=config,
+            dataset_id="utfpr",
+            asset_id="Set01_video01.h264",
+            output_root=tmp_path / "raw",
+            extract=True,
+        )
+
+
+def test_fetch_rejects_restore_reaching_50_gb_before_drive_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = _write_manifest(
+        tmp_path / "assets.yaml",
+        extra_asset={"max_uncompressed_bytes": 10},
+    )
+    measured_roots: list[Path] = []
+
+    def directory_size(root: Path) -> int:
+        measured_roots.append(root)
+        return 50 * 1024**3 - 17
+
+    monkeypatch.setattr(
+        fetch_drive_asset,
+        "_directory_size_bytes",
+        directory_size,
+        raising=False,
+    )
+    monkeypatch.setattr(
+        fetch_drive_asset,
+        "_drive_file_metadata",
+        lambda _file_id: pytest.fail("over-budget restore must fail before Drive metadata"),
+    )
+
+    with pytest.raises(ValueError, match="50 GB"):
+        fetch_drive_asset.fetch_asset(
+            config_path=config,
+            dataset_id="utfpr",
+            asset_id="Set01_video01.h264",
+            output_root=tmp_path / "raw",
+            extract=True,
+        )
+
+    assert measured_roots == [tmp_path.resolve()]
+
+
 def test_fetch_hashes_the_same_config_bytes_it_parsed(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

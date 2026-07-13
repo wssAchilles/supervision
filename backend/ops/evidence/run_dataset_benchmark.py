@@ -83,6 +83,7 @@ _BUNDLE_MANIFEST_FIELDS = {
     "metric_speed_admitted",
     "metric_units",
 }
+_BUNDLE_MANIFEST_OPTIONAL_FIELDS = {"metric_admission_contract_hash"}
 _INTERVAL_AGGREGATION = {
     "window": "inclusive_frame_start_frame_end",
     "validity": "physics_valid",
@@ -103,6 +104,7 @@ class _BundleAdmission:
     truth_events_hash: str
     association_path: Path
     association_hash: str
+    metric_admission_contract_hash: str | None
 
 
 @dataclass(frozen=True)
@@ -219,6 +221,7 @@ def run_dataset_benchmark(
             config_source_hash=config_source_hash,
             model_name=args.model.name,
             model_hash=model_hash,
+            protocol=protocol,
         )
         if protocol is not None:
             _recheck_formal_anchors(
@@ -232,6 +235,14 @@ def run_dataset_benchmark(
         association_hash = canonical_hash(association_hashes)
         if protocol is not None and association_hash != protocol.association_hash:
             raise SystemExit("formal association_hash differs from admitted bundle associations")
+        metric_admission_contract_hash = _common_metric_admission_contract_hash(admissions)
+        if (
+            protocol is not None
+            and metric_admission_contract_hash != protocol.metric_admission_contract_hash
+        ):
+            raise SystemExit(
+                "formal metric admission contract differs from admitted bundles"
+            )
 
         loaded = _load_bundle_inputs(admissions)
         observation_cache_hashes = _ordered_map(
@@ -273,6 +284,9 @@ def run_dataset_benchmark(
                 "association_hash": association_hash,
                 **formal_fields,
             }
+        )
+        base_provenance["metric_admission_contract_hash"] = (
+            metric_admission_contract_hash
         )
         if protocol is not None:
             errors = validate_formal_provenance(base_provenance, protocol)
@@ -447,6 +461,7 @@ def _admit_bundles(
     config_source_hash: str,
     model_name: str,
     model_hash: str,
+    protocol: FormalRunProtocol | None,
 ) -> tuple[_BundleAdmission, ...]:
     if bundle_root.is_symlink():
         raise ValueError("bundle root must not be a symlink")
@@ -473,7 +488,10 @@ def _admit_bundles(
         manifest_path = bundle_dir / "bundle_manifest.json"
         manifest, manifest_hash = _load_json_object(manifest_path, "bundle manifest")
         missing_fields = sorted(_BUNDLE_MANIFEST_FIELDS - manifest.keys())
-        extra_fields = sorted(manifest.keys() - _BUNDLE_MANIFEST_FIELDS)
+        extra_fields = sorted(
+            manifest.keys()
+            - (_BUNDLE_MANIFEST_FIELDS | _BUNDLE_MANIFEST_OPTIONAL_FIELDS)
+        )
         if missing_fields or extra_fields:
             raise ValueError(
                 f"bundle manifest key mismatch: missing={missing_fields}, extra={extra_fields}"
@@ -515,7 +533,13 @@ def _admit_bundles(
             },
             "observation cache manifest",
         )
-        cache_errors = validate_formal_observation_cache_manifest(cache_manifest)
+        expected_admission_hash = (
+            protocol.metric_admission_contract_hash if protocol is not None else None
+        )
+        cache_errors = validate_formal_observation_cache_manifest(
+            cache_manifest,
+            expected_metric_admission_contract_hash=expected_admission_hash,
+        )
         cache_errors.extend(
             validate_formal_observation_cache_model_binding(
                 cache_manifest,
@@ -525,6 +549,20 @@ def _admit_bundles(
         )
         if cache_errors:
             raise SystemExit("\n".join(cache_errors))
+        bundle_admission_hash = _optional_sha256_value(
+            manifest.get("metric_admission_contract_hash"),
+            "bundle metric_admission_contract_hash",
+        )
+        cache_admission_hash = _optional_sha256_value(
+            cache_manifest.get("metric_admission_contract_hash"),
+            "cache metric_admission_contract_hash",
+        )
+        if bundle_admission_hash != cache_admission_hash:
+            raise ValueError("bundle and cache metric admission contract mismatch")
+        if bundle_admission_hash != expected_admission_hash:
+            raise SystemExit(
+                "formal metric admission contract differs from admitted bundle"
+            )
         cache_hash = _sha256_value(
             cache_manifest.get("observation_cache_hash"),
             "observation_cache_hash",
@@ -534,7 +572,10 @@ def _admit_bundles(
         for field_name in ("video_hash", "truth_hash"):
             if manifest.get(field_name) != cache_manifest.get(field_name):
                 raise ValueError(f"bundle {field_name} differs from cache manifest")
-        if cache_manifest.get("calibration_config_hash") != config_source_hash:
+        if (
+            bundle_admission_hash is None
+            and cache_manifest.get("calibration_config_hash") != config_source_hash
+        ):
             raise ValueError("cache calibration_config_hash differs from dataset config")
 
         truth_path = _bundle_path(
@@ -589,6 +630,7 @@ def _admit_bundles(
                 truth_events_hash=truth_events_hash,
                 association_path=association_path,
                 association_hash=association_hash,
+                metric_admission_contract_hash=bundle_admission_hash,
             )
         )
     return tuple(admissions)
@@ -715,6 +757,27 @@ def _sha256_value(value: object, field_name: str) -> str:
     ):
         raise ValueError(f"{field_name} must be a SHA256 hex digest")
     return value.casefold()
+
+
+def _optional_sha256_value(value: object, field_name: str) -> str | None:
+    if value is None:
+        return None
+    return _sha256_value(value, field_name)
+
+
+def _common_metric_admission_contract_hash(
+    admissions: Sequence[_BundleAdmission],
+) -> str | None:
+    if not admissions:
+        return None
+    values = {item.metric_admission_contract_hash for item in admissions}
+    if values == {None}:
+        return None
+    if None in values or len(values) != 1:
+        raise ValueError("dataset bundles disagree on metric admission contract")
+    value = values.pop()
+    assert value is not None
+    return value
 
 
 def _invalidate_formal_runs(run_dirs: Sequence[Path], error: str) -> None:

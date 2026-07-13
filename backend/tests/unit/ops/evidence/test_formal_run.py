@@ -28,6 +28,7 @@ from ops.evidence.core import (
 from ops.evidence.formal import (
     FormalRunProtocol,
     finalize_evidence_run,
+    validate_formal_observation_cache_manifest,
     validate_formal_provenance,
 )
 
@@ -38,6 +39,7 @@ _LOCK_HASH = "d" * 64
 _MODEL_HASH = "e" * 64
 _STATISTICS_HASH = hashlib.sha256(b"statistics").hexdigest()
 _TRUTH_HASH = "1" * 64
+_ADMISSION_HASH = "a" * 64
 _SCHEMA_VERSION = 1
 _FORMAL_CACHE_FIELDS: dict[str, object] = {
     "model_hash": _MODEL_HASH,
@@ -177,10 +179,10 @@ def test_formal_protocol_rejects_unsupported_schema_and_unknown_fields(tmp_path:
     source = protocol_path.read_text(encoding="utf-8")
 
     protocol_path.write_text(
-        source.replace("schema_version: 1", "schema_version: 2"),
+        source.replace("schema_version: 1", "schema_version: 3"),
         encoding="utf-8",
     )
-    with pytest.raises(ValueError, match="unsupported formal protocol schema_version: 2"):
+    with pytest.raises(ValueError, match="unsupported formal protocol schema_version: 3"):
         FormalRunProtocol.from_yaml(protocol_path)
 
     protocol_path.write_text(
@@ -193,6 +195,59 @@ def test_formal_protocol_rejects_unsupported_schema_and_unknown_fields(tmp_path:
     protocol_path.write_text(source + "\nunexpected: true\n", encoding="utf-8")
     with pytest.raises(ValueError, match="formal protocol has unexpected fields: unexpected"):
         FormalRunProtocol.from_yaml(protocol_path)
+
+
+def test_formal_protocol_v2_requires_metric_admission_contract_hash() -> None:
+    protocol = _protocol(
+        schema_version=2,
+        metric_admission_contract_hash=_ADMISSION_HASH,
+    )
+
+    assert protocol.metric_admission_contract_hash == _ADMISSION_HASH
+    with pytest.raises(ValueError, match="metric_admission_contract_hash"):
+        _protocol(schema_version=2)
+    with pytest.raises(ValueError, match="schema_version 1"):
+        _protocol(metric_admission_contract_hash=_ADMISSION_HASH)
+
+
+def test_formal_provenance_rejects_metric_admission_contract_mismatch() -> None:
+    protocol = _protocol(
+        schema_version=2,
+        metric_admission_contract_hash=_ADMISSION_HASH,
+    )
+
+    assert validate_formal_provenance(
+        _provenance(metric_admission_contract_hash=_ADMISSION_HASH),
+        protocol,
+    ) == []
+    errors = validate_formal_provenance(
+        _provenance(metric_admission_contract_hash="f" * 64),
+        protocol,
+    )
+
+    assert "formal metric admission contract differs from frozen protocol" in errors
+
+
+def test_formal_cache_requires_matching_admission_contract_for_admitted_source() -> None:
+    manifest = {
+        **_FORMAL_CACHE_FIELDS,
+        "calibration_source": "utfpr_official_ipm_60px_per_m_lane_speed_admitted_v1",
+        "metric_admission_contract_hash": _ADMISSION_HASH,
+    }
+
+    assert validate_formal_observation_cache_manifest(
+        manifest,
+        expected_metric_admission_contract_hash=_ADMISSION_HASH,
+    ) == []
+    assert "formal observation cache requires metric admission contract" in (
+        validate_formal_observation_cache_manifest(manifest)
+    )
+    assert "formal observation cache metric admission contract mismatch" in (
+        validate_formal_observation_cache_manifest(
+            manifest,
+            expected_metric_admission_contract_hash="f" * 64,
+        )
+    )
 
 
 def test_repository_provenance_records_model_name(tmp_path: Path) -> None:

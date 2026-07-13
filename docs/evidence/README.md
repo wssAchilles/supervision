@@ -156,6 +156,33 @@ PYTHONPATH=backend uv run --locked --all-extras python \
 `bundle_manifest.json`；四个 profile 的候选验证直接复用其中相同的 truth、association
 artifact 和 observation cache。
 
+真实哈希写入 `data/tests/utfpr_set03_metric_admission.yaml` 后，promotion 只复制已验证
+observations，并生成新的 trusted cache 和正式 `bundle_manifest.json`；candidate 不原地修改：
+
+```bash
+PYTHONPATH=backend uv run --locked --all-extras python \
+  -m ops.evidence.promote_utfpr_set03_metric \
+  --contract data/tests/utfpr_set03_metric_admission.yaml \
+  --candidate-cache data/cache/evidence/utfpr/Set03/metric_candidate_full_v2 \
+  --validation-bundle data/cache/evidence/utfpr/Set03/validation_candidate_bundle_v2 \
+  --output-dir data/cache/evidence/utfpr/formal_validation_v2/Set03
+```
+
+正式 validation 必须在干净 worktree 上运行 schema v2 protocol；protocol、bundle、cache
+和 run provenance 的 `metric_admission_contract_hash` 必须完全相同：
+
+```bash
+PYTHONPATH=backend uv run --locked --all-extras python \
+  -m ops.evidence.run_dataset_benchmark \
+  --config data/tests/utfpr_evidence.yaml \
+  --bundle-root data/cache/evidence/utfpr/formal_validation_v2 \
+  --split validation \
+  --model yolo11n.pt \
+  --output-root data/outputs/evidence/utfpr-set03-validation \
+  --formal-protocol data/tests/utfpr_set03_formal_protocol.yaml \
+  --statistical-protocol data/tests/utfpr_set03_statistical_protocol.yaml
+```
+
 ### 历史 BrnoCompSpeed 适配器
 
 公开数据不纳入 Git。版本化配置 `data/tests/brnocompspeed_evidence.yaml` 固定 session1/2/3 为 dev/validation/test，每个地点包含 left/center/right 三个视角和官方 SHA1。准备阶段会额外生成 SHA256，原始长视频与缓存目录均受 `.gitignore` 保护。

@@ -20,7 +20,8 @@ from ops.evidence.core import (
 _ALLOWED_SPLITS = {"dev", "validation", "test", "external_test"}
 _FORMAL_CALIBRATION_MODES = frozenset({"metric_homography"})
 _FORMAL_CALIBRATION_SOURCES = frozenset({"video_manual_preset"})
-_SCHEMA_VERSION = 1
+_ADMITTED_CALIBRATION_SOURCE = "utfpr_official_ipm_60px_per_m_lane_speed_admitted_v1"
+_SCHEMA_VERSIONS = frozenset({1, 2})
 
 
 @dataclass(frozen=True)
@@ -34,10 +35,11 @@ class FormalRunProtocol:
     parameters_frozen: bool
     test_access_authorized: bool
     acceptance_policy: EvidenceAcceptancePolicy
+    metric_admission_contract_hash: str | None = None
     source_hash: str | None = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
-        if type(self.schema_version) is not int or self.schema_version != _SCHEMA_VERSION:
+        if type(self.schema_version) is not int or self.schema_version not in _SCHEMA_VERSIONS:
             raise ValueError(f"unsupported formal protocol schema_version: {self.schema_version}")
         object.__setattr__(self, "protocol_id", _nonempty(self.protocol_id, "protocol_id"))
         split = _nonempty(self.dataset_split, "dataset_split")
@@ -56,6 +58,22 @@ class FormalRunProtocol:
             raise ValueError("parameters_frozen must be a boolean")
         if not isinstance(self.test_access_authorized, bool):
             raise ValueError("test_access_authorized must be a boolean")
+        if self.schema_version == 1:
+            if self.metric_admission_contract_hash is not None:
+                raise ValueError(
+                    "formal protocol schema_version 1 must not set "
+                    "metric_admission_contract_hash"
+                )
+        elif self.metric_admission_contract_hash is None:
+            raise ValueError(
+                "formal protocol schema_version 2 requires "
+                "metric_admission_contract_hash"
+            )
+        else:
+            _require_sha256(
+                self.metric_admission_contract_hash,
+                "metric_admission_contract_hash",
+            )
         if self.source_hash is not None:
             _require_sha256(self.source_hash, "source_hash")
 
@@ -68,6 +86,9 @@ class FormalRunProtocol:
             raise ValueError(f"invalid formal protocol YAML: {path}") from exc
         if not isinstance(payload, dict):
             raise ValueError("formal protocol must be a YAML object")
+        schema_version = payload.get("schema_version")
+        if type(schema_version) is not int or schema_version not in _SCHEMA_VERSIONS:
+            raise ValueError(f"unsupported formal protocol schema_version: {schema_version}")
         required = {
             "schema_version",
             "protocol_id",
@@ -79,6 +100,8 @@ class FormalRunProtocol:
             "test_access_authorized",
             "acceptance_policy",
         }
+        if schema_version == 2:
+            required.add("metric_admission_contract_hash")
         missing = sorted(required - payload.keys())
         unexpected = sorted(payload.keys() - required)
         if missing:
@@ -95,6 +118,9 @@ class FormalRunProtocol:
             parameters_frozen=payload["parameters_frozen"],
             test_access_authorized=payload["test_access_authorized"],
             acceptance_policy=EvidenceAcceptancePolicy.from_manifest(payload["acceptance_policy"]),
+            metric_admission_contract_hash=_optional_text(
+                payload.get("metric_admission_contract_hash")
+            ),
             source_hash=hashlib.sha256(source).hexdigest(),
         )
 
@@ -113,6 +139,7 @@ class FormalRunProtocol:
             "parameters_frozen": self.parameters_frozen,
             "test_access_authorized": self.test_access_authorized,
             "acceptance_policy_hash": canonical_hash(policy_payload),
+            "metric_admission_contract_hash": self.metric_admission_contract_hash,
         }
 
 
@@ -169,6 +196,11 @@ def validate_formal_provenance(
         errors.append("formal association_hash differs from frozen protocol")
     if provenance.get("statistical_protocol_hash") != protocol.statistical_protocol_hash:
         errors.append("formal statistical_protocol_hash differs from frozen protocol")
+    if (
+        provenance.get("metric_admission_contract_hash")
+        != protocol.metric_admission_contract_hash
+    ):
+        errors.append("formal metric admission contract differs from frozen protocol")
     if provenance.get("parameters_frozen") is not True or not protocol.parameters_frozen:
         errors.append("formal run requires frozen parameters")
     if provenance.get("acceptance_policy_hash") != canonical_hash(
@@ -210,6 +242,8 @@ def validate_formal_preflight(
 
 def validate_formal_observation_cache_manifest(
     manifest: Mapping[str, object],
+    *,
+    expected_metric_admission_contract_hash: str | None = None,
 ) -> list[str]:
     errors: list[str] = []
     if manifest.get("pilot_only") is not False:
@@ -217,16 +251,26 @@ def validate_formal_observation_cache_manifest(
     for field_name in ("metric_speed_admitted", "calibration_trusted"):
         if manifest.get(field_name) is not True:
             errors.append(f"formal observation cache requires {field_name}=true")
-    calibration_allowlists = {
-        "calibration_mode": _FORMAL_CALIBRATION_MODES,
-        "calibration_source": _FORMAL_CALIBRATION_SOURCES,
-    }
-    for field_name, allowed_values in calibration_allowlists.items():
-        value = manifest.get(field_name)
-        if not isinstance(value, str) or not value.strip():
-            errors.append(f"formal observation cache requires non-empty {field_name}")
-        elif value.strip().casefold() not in allowed_values:
-            errors.append(f"formal observation cache rejects untrusted {field_name}")
+    calibration_mode = manifest.get("calibration_mode")
+    if not isinstance(calibration_mode, str) or not calibration_mode.strip():
+        errors.append("formal observation cache requires non-empty calibration_mode")
+    elif calibration_mode.strip().casefold() not in _FORMAL_CALIBRATION_MODES:
+        errors.append("formal observation cache rejects untrusted calibration_mode")
+    calibration_source = manifest.get("calibration_source")
+    if not isinstance(calibration_source, str) or not calibration_source.strip():
+        errors.append("formal observation cache requires non-empty calibration_source")
+    else:
+        normalized_source = calibration_source.strip().casefold()
+        if normalized_source == _ADMITTED_CALIBRATION_SOURCE:
+            actual_hash = manifest.get("metric_admission_contract_hash")
+            if expected_metric_admission_contract_hash is None:
+                errors.append("formal observation cache requires metric admission contract")
+            elif actual_hash != expected_metric_admission_contract_hash:
+                errors.append("formal observation cache metric admission contract mismatch")
+        elif normalized_source not in _FORMAL_CALIBRATION_SOURCES:
+            errors.append("formal observation cache rejects untrusted calibration_source")
+        elif expected_metric_admission_contract_hash is not None:
+            errors.append("formal observation cache requires admitted calibration source")
     return errors
 
 

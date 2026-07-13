@@ -82,7 +82,7 @@ def project_utfpr_metric_observations_v2(
     lanes: Iterable[UTFPRLaneGeometry],
     config: MetricObservationProjectionConfig,
 ) -> MetricObservationProjection:
-    """Project pre-speed V1 observations without applying a speed scale."""
+    """Project strict V1 rows unscaled, with a bbox-sized heuristic covariance prior."""
     lane_rows = tuple(lanes)
     lane_ids = [lane.lane_id for lane in lane_rows]
     if not lane_rows or len(set(lane_ids)) != len(lane_ids):
@@ -94,17 +94,7 @@ def project_utfpr_metric_observations_v2(
     ambiguous_lane_count = 0
     for row in observations:
         total_count += 1
-        if set(row) != _V1_OBSERVATION_FIELDS:
-            raise ValueError("v1 observation fields differ from schema")
-        bbox_values = _finite_vector(row["bbox"], 4, "bbox")
-        bbox = (
-            bbox_values[0],
-            bbox_values[1],
-            bbox_values[2],
-            bbox_values[3],
-        )
-        if bbox[2] <= bbox[0] or bbox[3] <= bbox[1]:
-            raise ValueError("bbox must have positive area")
+        bbox = _validate_v1_observation(row)
         contact_point, contact_source = _contact_point(row, bbox, config)
         matches = [
             lane for lane in lane_rows if _point_in_polygon(contact_point, lane.lane_polygon_px)
@@ -152,6 +142,40 @@ def project_utfpr_metric_observations_v2(
         outside_lane_count=outside_lane_count,
         ambiguous_lane_count=ambiguous_lane_count,
     )
+
+
+def _validate_v1_observation(
+    row: Mapping[str, object],
+) -> tuple[float, float, float, float]:
+    if set(row) != _V1_OBSERVATION_FIELDS:
+        raise ValueError("v1 observation fields differ from schema")
+    for field_name in ("frame_index", "tracker_id", "class_id"):
+        value = row[field_name]
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise ValueError(f"{field_name} must be a non-negative integer")
+    _finite_in_range(
+        row["timestamp_s"],
+        "timestamp_s",
+        minimum=0.0,
+        maximum=math.inf,
+    )
+    class_name = row["class_name"]
+    if not isinstance(class_name, str) or not class_name.strip():
+        raise ValueError("class_name must be a non-empty string")
+    bbox_values = _finite_vector(row["bbox"], 4, "bbox")
+    bbox = (bbox_values[0], bbox_values[1], bbox_values[2], bbox_values[3])
+    if bbox[2] <= bbox[0] or bbox[3] <= bbox[1]:
+        raise ValueError("bbox must have positive area")
+    _finite_vector(row["ground_contact_point"], 2, "ground_contact_point")
+    _finite_vector(row["world_point"], 2, "world_point")
+    for field_name in ("detection_confidence", "calibration_quality"):
+        _finite_in_range(
+            row[field_name],
+            field_name,
+            minimum=0.0,
+            maximum=1.0,
+        )
+    return bbox
 
 
 def _contact_point(
@@ -224,7 +248,7 @@ def _finite_vector(
     length: int,
     label: str,
 ) -> tuple[float, ...]:
-    if not isinstance(value, (list, tuple)) or len(value) != length:
+    if not isinstance(value, list) or len(value) != length:
         raise ValueError(f"{label} must contain {length} finite numbers")
     converted: list[float] = []
     for item in value:

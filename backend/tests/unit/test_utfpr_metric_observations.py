@@ -112,6 +112,31 @@ def test_projection_uses_homography_jacobian_for_world_covariance() -> None:
     )
 
 
+def test_projection_uses_projective_homography_jacobian() -> None:
+    matrix = np.array(
+        [[1.7, 0.2, 3.0], [-0.1, 2.3, 4.0], [0.002, -0.003, 1.0]],
+        dtype=np.float64,
+    )
+    lane = _lane(
+        1,
+        ((0.0, 0.0), (40.0, 0.0), (40.0, 120.0), (0.0, 120.0)),
+        matrix,
+    )
+
+    metric = project_utfpr_metric_observations_v2(
+        [_observation()],
+        [lane],
+        MetricObservationProjectionConfig(contact_point_mode=ContactPointMode.CACHED),
+    ).observations[0]
+
+    assert metric.world_point_m == pytest.approx((80.60941828, 340.44321330))
+    np.testing.assert_allclose(
+        metric.world_covariance_m2,
+        ((18.30967390, 9.49038556), (9.49038556, 136.37280564)),
+        rtol=1e-8,
+    )
+
+
 def test_projection_rejects_v1_schema_drift_and_derived_speed_fields() -> None:
     lane = _lane(1, ((0.0, 0.0), (40.0, 0.0), (40.0, 120.0), (0.0, 120.0)))
 
@@ -120,6 +145,29 @@ def test_projection_rejects_v1_schema_drift_and_derived_speed_fields() -> None:
             [_observation(predicted_speed_kmh=42.0)],
             [lane],
             MetricObservationProjectionConfig(),
+        )
+
+
+@pytest.mark.parametrize(
+    ("updates", "field"),
+    [
+        ({"ground_contact_point": "invalid"}, "ground_contact_point"),
+        ({"class_name": ""}, "class_name"),
+        ({"world_point": [float("nan"), 0.0]}, "world_point"),
+        ({"calibration_quality": 9.0}, "calibration_quality"),
+    ],
+)
+def test_bbox_contact_mode_still_validates_all_v1_fields(
+    updates: dict[str, object],
+    field: str,
+) -> None:
+    lane = _lane(1, ((0.0, 0.0), (40.0, 0.0), (40.0, 120.0), (0.0, 120.0)))
+
+    with pytest.raises(ValueError, match=field):
+        project_utfpr_metric_observations_v2(
+            [_observation(**updates)],
+            [lane],
+            MetricObservationProjectionConfig(contact_point_mode=ContactPointMode.BBOX_INSET),
         )
 
 

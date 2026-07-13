@@ -1,0 +1,51 @@
+locked_test_contract:
+  schema_version: 1
+  protocol_id: utfpr_locked_test_v1
+  dataset_id: utfpr
+  profiles:
+  - baseline_regression
+  - kalman
+  - adaptive_fusion
+  - full
+  test_sets:
+    Set02:
+      split: test
+      eligible_cohort:
+        truth_count: null
+        sha256: null
+      bindings:
+        formal_protocol_hash: null
+        statistical_protocol_hash: null
+        association_hash: null
+        configuration_hash: null
+    Set04:
+      split: test
+      eligible_cohort:
+        truth_count: null
+        sha256: null
+      bindings:
+        formal_protocol_hash: null
+        statistical_protocol_hash: null
+        association_hash: null
+        configuration_hash: null
+    Set05:
+      split: test
+      eligible_cohort:
+        truth_count: null
+        sha256: null
+      bindings:
+        formal_protocol_hash: null
+        statistical_protocol_hash: null
+        association_hash: null
+        configuration_hash: null
+  metric_admission_contract_hash: ee8554328c11fa431520600a8a0853c69ad90a3ef15d671df5f276fcf9af566a
+  acceptance:
+    minimum_matched_per_set: 50
+    minimum_total_matched: 300
+  preflight_gates:
+    require_clean_repository: true
+    require_hash_match: true
+    require_parameters_frozen: true
+    require_eligible_cohort_frozen: true
+    require_test_access_authorized: true
+contract_sha256: 744459f8bd0ba94ac114b6e66b6408445dcd8451a8efa103c50b8ea27b47b679

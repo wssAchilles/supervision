@@ -109,28 +109,16 @@ def run_set01_tuning(
             "artifact_hash": canonical_hash(manifest_without_hash),
         }
         (temporary / "manifest.json").write_bytes(_json_bytes(manifest))
+        for candidate in candidates:
+            load_base_trial_artifact(
+                temporary / "candidates" / candidate.candidate_id,
+                expected_artifact_hash=candidate_artifact_hashes[candidate.candidate_id],
+            )
         rename_directory_noreplace(temporary, output_dir)
         return output_dir
     finally:
         if temporary.exists():
             shutil.rmtree(temporary)
-
-
-def run_set01_stage_one(
-    run_config: Set01TuningRunConfig,
-    output_dir: Path,
-    *,
-    repo_root: Path,
-    command: str = "",
-    repository_state: Mapping[str, object] | None = None,
-) -> Path:
-    return run_set01_tuning(
-        run_config,
-        output_dir,
-        repo_root=repo_root,
-        command=command,
-        repository_state=repository_state,
-    )
 
 
 def _candidate_artifact_hashes(ledger: Mapping[str, object]) -> dict[str, str]:

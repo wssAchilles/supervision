@@ -354,6 +354,10 @@ def _validate_candidate_artifact(
     without_hash.pop("artifact_hash", None)
     if canonical_hash(_plain_json(without_hash)) != artifact_hash:
         raise ValueError(f"candidate {candidate.candidate_id} artifact hash drift")
+    records_hash = manifest.get("records_hash")
+    _require_sha256(records_hash, f"candidate {candidate.candidate_id} records hash")
+    if canonical_hash([record.to_mapping() for record in artifact.records]) != records_hash:
+        raise ValueError(f"candidate {candidate.candidate_id} records hash drift")
 
     configuration_hash = manifest.get("configuration_hash")
     if configuration_hash != candidate.config.configuration_hash:

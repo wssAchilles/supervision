@@ -9,6 +9,7 @@ import yaml
 from domain.speed.interval_estimation import IntervalSpeedMethod
 from domain.speed.lane_scale_calibration import LaneScaleCalibrationMode
 
+from ops.evidence.core import _read_regular_file_bytes
 from ops.evidence.utfpr.trial_core import (
     UTFPRBaseTrialConfig,
     UTFPRGroundContactMode,
@@ -285,9 +286,7 @@ def _selection_scalar_config(config: UTFPRBaseTrialConfig) -> dict[str, object]:
 
 
 def _read_config_file(path: Path, label: str) -> bytes:
-    if path.is_symlink() or not path.is_file():
-        raise ValueError(f"{label} must be a regular file")
-    return path.read_bytes()
+    return _read_regular_file_bytes(path, label)
 
 
 def _repo_path(repo_root: Path, value: str) -> Path:

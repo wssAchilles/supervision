@@ -4,6 +4,7 @@ import hashlib
 from pathlib import Path
 
 import pytest
+from ops.evidence.utfpr.tuning_run import contracts as tuning_contracts
 from ops.evidence.utfpr.tuning_run import load_set01_tuning_run_config
 
 
@@ -62,3 +63,22 @@ def test_set01_tuning_run_config_rejects_protocol_hash_drift(tmp_path) -> None:
 
     with pytest.raises(ValueError, match="protocol SHA256"):
         load_set01_tuning_run_config(config_path, repo_root=repo_root)
+
+
+def test_tuning_config_read_is_bound_to_single_descriptor(tmp_path, monkeypatch) -> None:
+    config_path = tmp_path / "config.yaml"
+    replacement_path = tmp_path / "replacement.yaml"
+    config_path.write_bytes(b"original\n")
+    replacement_path.write_bytes(b"replacement\n")
+    original_is_file = Path.is_file
+
+    def swap_after_check(path: Path) -> bool:
+        result = original_is_file(path)
+        if path == config_path:
+            config_path.unlink()
+            config_path.symlink_to(replacement_path)
+        return result
+
+    monkeypatch.setattr(Path, "is_file", swap_after_check)
+
+    assert tuning_contracts._read_config_file(config_path, "config") == b"original\n"

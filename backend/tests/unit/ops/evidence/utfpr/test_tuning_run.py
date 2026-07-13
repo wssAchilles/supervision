@@ -23,6 +23,10 @@ build_stage_one_ledger = tuning_run.build_stage_one_ledger
 stage_one_candidates = tuning_run.stage_one_candidates
 
 
+def test_tuning_run_api_does_not_expose_stage_one_alias() -> None:
+    assert not hasattr(tuning_run, "run_set01_stage_one")
+
+
 def test_stage_one_candidate_space_is_exact_and_bounded() -> None:
     candidates = stage_one_candidates()
 
@@ -239,6 +243,26 @@ def test_stage_one_ledger_rejects_candidate_source_hash_drift() -> None:
         )
 
 
+def test_stage_one_ledger_rejects_records_not_bound_to_manifest_hash() -> None:
+    truths = tuple(_truths())
+    artifacts = _candidate_artifacts(_candidate_records(truths))
+    candidate_id = "bbox_bottom-ols-gap20"
+    artifact = artifacts[candidate_id]
+    changed = list(artifact.records)
+    assert changed[0].predicted_speed_kmh is not None
+    changed[0] = replace(
+        changed[0],
+        predicted_speed_kmh=changed[0].predicted_speed_kmh + 100.0,
+    )
+    artifacts[candidate_id] = UTFPRBaseTrialArtifact(
+        records=tuple(changed),
+        manifest=artifact.manifest,
+    )
+
+    with pytest.raises(ValueError, match="records hash"):
+        build_stage_one_ledger(artifacts, truths)
+
+
 def test_stage_one_ledger_rejects_usable_prediction_without_lane() -> None:
     truths = tuple(_truths())
     records = _candidate_records(truths)
@@ -251,7 +275,7 @@ def test_stage_one_ledger_rejects_usable_prediction_without_lane() -> None:
         build_stage_one_ledger(_candidate_artifacts(records), truths)
 
 
-def test_runner_reloads_all_candidate_artifacts_before_evaluation(
+def test_runner_reloads_all_candidate_artifacts_before_evaluation_and_publish(
     tmp_path,
     monkeypatch,
 ) -> None:
@@ -261,6 +285,7 @@ def test_runner_reloads_all_candidate_artifacts_before_evaluation(
     inputs = SimpleNamespace(truths=(object(),), source_hashes=source_hashes)
     loaded: dict[str, UTFPRBaseTrialArtifact] = {}
     reload_calls: list[tuple[str, str]] = []
+    ledger_built = False
 
     monkeypatch.setattr(tuning_runner, "load_set01_trial_inputs", lambda _spec: inputs)
     monkeypatch.setattr(
@@ -273,6 +298,8 @@ def test_runner_reloads_all_candidate_artifacts_before_evaluation(
         return hashlib.sha256(candidate_dir.name.encode("ascii")).hexdigest()
 
     def fake_load(candidate_dir, *, expected_artifact_hash):
+        if candidate_dir.name in loaded:
+            assert ledger_built
         reload_calls.append((candidate_dir.name, expected_artifact_hash))
         artifact = UTFPRBaseTrialArtifact(
             records=(),
@@ -282,7 +309,9 @@ def test_runner_reloads_all_candidate_artifacts_before_evaluation(
         return artifact
 
     def fake_ledger(candidate_artifacts, _truths):
+        nonlocal ledger_built
         assert candidate_artifacts == loaded
+        ledger_built = True
         artifact_hashes = {
             candidate_id: artifact.manifest["artifact_hash"]
             for candidate_id, artifact in candidate_artifacts.items()
@@ -312,9 +341,8 @@ def test_runner_reloads_all_candidate_artifacts_before_evaluation(
         repo_root=tmp_path,
     )
 
-    assert [candidate_id for candidate_id, _ in reload_calls] == [
-        candidate.candidate_id for candidate in stage_one_candidates()
-    ]
+    expected_ids = [candidate.candidate_id for candidate in stage_one_candidates()]
+    assert [candidate_id for candidate_id, _ in reload_calls] == expected_ids * 2
     assert all(
         artifact_hash == hashlib.sha256(candidate_id.encode("ascii")).hexdigest()
         for candidate_id, artifact_hash in reload_calls

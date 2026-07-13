@@ -152,6 +152,11 @@ def run_dataset_benchmark(
             parser.error("formal dev/validation requires --statistical-protocol")
         if args.frozen_run_index is not None:
             parser.error("--frozen-run-index is only valid for --split test")
+    if args.split == "test" and not validate_test_access(
+        test_access_policy,
+        observed_algorithm_freeze,
+    ):
+        raise PermissionError("test access policy is not released or bindings mismatch")
 
     selected = tuple(
         sorted(
@@ -186,11 +191,8 @@ def run_dataset_benchmark(
             errors.append("formal dataset_split differs from requested split")
         if errors:
             raise SystemExit("\n".join(errors))
-        if args.split == "test":
-            if not validate_test_access(test_access_policy, observed_algorithm_freeze):
-                raise PermissionError("test access policy is not released or bindings mismatch")
-            if authorize_test_access is not None:
-                authorize_test_access(protocol)
+        if args.split == "test" and authorize_test_access is not None:
+            authorize_test_access(protocol)
         formal_fields = _recheck_formal_anchors(
             protocol,
             args.formal_protocol,

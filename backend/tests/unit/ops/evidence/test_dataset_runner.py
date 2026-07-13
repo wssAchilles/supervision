@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import shutil
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -19,7 +19,7 @@ from domain.speed.evidence import (
     SpeedGroundTruthEvent,
     SpeedGroundTruthMatch,
 )
-from ops.evidence import run_dataset_benchmark
+from ops.evidence import locked_test_protocol, run_dataset_benchmark
 from ops.evidence.core import (
     EvidenceAcceptancePolicy,
     association_artifact_hash,
@@ -77,6 +77,21 @@ def _protocol(split: str) -> FormalRunProtocol:
         parameters_frozen=True,
         test_access_authorized=True,
         acceptance_policy=EvidenceAcceptancePolicy(policy_id="fixture", minimum_matches=0),
+    )
+
+
+def _algorithm_freeze() -> locked_test_protocol.AlgorithmFreezeContract:
+    digest = "a" * 64
+    return locked_test_protocol.AlgorithmFreezeContract(
+        point_estimator_hash=digest,
+        interval_calibration_hash=digest,
+        association_hash=digest,
+        statistical_protocol_hash=digest,
+        git_commit="a" * 40,
+        dependency_lock_hash=digest,
+        model_weights_hash=digest,
+        geometry_hash=digest,
+        observation_cache_hash=digest,
     )
 
 
@@ -419,6 +434,7 @@ def test_formal_test_preflight_runs_before_bundle_or_attempt_access(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    freeze = _algorithm_freeze()
     monkeypatch.setattr(
         run_dataset_benchmark,
         "load_utfpr_dataset_sets",
@@ -441,7 +457,14 @@ def test_formal_test_preflight_runs_before_bundle_or_attempt_access(
     )
 
     with pytest.raises(SystemExit, match="git_dirty=false"):
-        run_dataset_benchmark.run_dataset_benchmark(_argv(tmp_path, split="test", formal=True))
+        run_dataset_benchmark.run_dataset_benchmark(
+            _argv(tmp_path, split="test", formal=True),
+            test_access_policy=locked_test_protocol.TestAccessPolicy(
+                state="released",
+                algorithm_freeze=freeze,
+            ),
+            observed_algorithm_freeze=freeze,
+        )
 
     assert not (tmp_path / "output").exists()
 
@@ -476,6 +499,44 @@ def test_legacy_test_flags_and_callback_cannot_bypass_access_policy(
         run_dataset_benchmark.run_dataset_benchmark(
             _argv(tmp_path, split="test", formal=True),
             authorize_test_access=lambda protocol: None,
+        )
+
+    assert not (tmp_path / "output").exists()
+
+
+@pytest.mark.parametrize("access_case", ("none", "mapping", "blocked", "hash_drift"))
+def test_invalid_test_access_policy_precedes_utfpr_config_loader(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    access_case: str,
+) -> None:
+    freeze = _algorithm_freeze()
+    policy: Any
+    observed: Any = freeze
+    if access_case == "none":
+        policy = None
+    elif access_case == "mapping":
+        policy = {"state": "released", "algorithm_freeze": freeze}
+    elif access_case == "blocked":
+        policy = locked_test_protocol.TestAccessPolicy()
+    else:
+        policy = locked_test_protocol.TestAccessPolicy(
+            state="released",
+            algorithm_freeze=freeze,
+        )
+        observed = replace(freeze, geometry_hash="b" * 64)
+
+    monkeypatch.setattr(
+        run_dataset_benchmark,
+        "load_utfpr_dataset_sets",
+        lambda path: pytest.fail(f"{access_case} reached UTFPR config loader"),
+    )
+
+    with pytest.raises(PermissionError, match="test access policy"):
+        run_dataset_benchmark.run_dataset_benchmark(
+            _argv(tmp_path, split="test", formal=True),
+            test_access_policy=policy,
+            observed_algorithm_freeze=observed,
         )
 
     assert not (tmp_path / "output").exists()

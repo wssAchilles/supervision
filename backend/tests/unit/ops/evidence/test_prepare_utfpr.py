@@ -463,12 +463,12 @@ def test_load_utfpr_pilot_config_rejects_legacy_radar_truth_role(
         (source_dir / "utfpr_evidence.yaml").read_bytes()
     )
     manifest = yaml.safe_load(
-        (source_dir / "thesis_datasets.yaml").read_text(encoding="utf-8")
+        (source_dir / "utfpr_public_assets.yaml").read_text(encoding="utf-8")
     )
     manifest["datasets"]["utfpr"]["assets"]["Set01_video01.xml"]["role"] = (
         "official_radar_annotation"
     )
-    (tmp_path / "thesis_datasets.yaml").write_text(
+    (tmp_path / "utfpr_public_assets.yaml").write_text(
         yaml.safe_dump(manifest, sort_keys=False),
         encoding="utf-8",
     )
@@ -584,8 +584,8 @@ def test_load_utfpr_pilot_config_rejects_manifest_path_drift(
     (tmp_path / "utfpr_evidence.yaml").write_bytes(
         (source_dir / "utfpr_evidence.yaml").read_bytes()
     )
-    manifest_text = (source_dir / "thesis_datasets.yaml").read_text(encoding="utf-8")
-    (tmp_path / "thesis_datasets.yaml").write_text(
+    manifest_text = (source_dir / "utfpr_public_assets.yaml").read_text(encoding="utf-8")
+    (tmp_path / "utfpr_public_assets.yaml").write_text(
         manifest_text.replace(source, replacement, 1),
         encoding="utf-8",
     )
@@ -697,8 +697,8 @@ def test_cli_prepares_single_frame_set01_pilot_cache(
     config_source = Path("data/tests/utfpr_evidence.yaml").read_bytes()
     config_path = config_dir / "utfpr_evidence.yaml"
     config_path.write_bytes(config_source)
-    (config_dir / "thesis_datasets.yaml").write_bytes(
-        Path("data/tests/thesis_datasets.yaml").read_bytes()
+    (config_dir / "utfpr_public_assets.yaml").write_bytes(
+        Path("data/tests/utfpr_public_assets.yaml").read_bytes()
     )
     expected_config_hash = hashlib.sha256(config_source).hexdigest()
     data_root = tmp_path / "data"
@@ -797,8 +797,8 @@ def test_cli_prepares_set01_truth_association_bundle(
     config_dir.mkdir()
     config_path = config_dir / "utfpr_evidence.yaml"
     config_path.write_bytes(Path("data/tests/utfpr_evidence.yaml").read_bytes())
-    (config_dir / "thesis_datasets.yaml").write_bytes(
-        Path("data/tests/thesis_datasets.yaml").read_bytes()
+    (config_dir / "utfpr_public_assets.yaml").write_bytes(
+        Path("data/tests/utfpr_public_assets.yaml").read_bytes()
     )
     data_root = tmp_path / "data"
     video_path = data_root / "utfpr/Set01/Set01_video01.h264"

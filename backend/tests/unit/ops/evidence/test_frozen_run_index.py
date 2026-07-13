@@ -45,6 +45,60 @@ def test_frozen_run_index_loads_strict_utfpr_calibration_contract(tmp_path: Path
     assert index.source_path == path.resolve()
 
 
+def test_repository_frozen_run_index_is_historical_and_cannot_authorize() -> None:
+    from ops.evidence.frozen_run_index import FrozenRunIndex, authorize_frozen_test_set
+
+    path = Path(__file__).resolve().parents[5] / "data/tests/frozen_run_index.yaml"
+    index = FrozenRunIndex.from_yaml(path)
+
+    assert index.schema_version == 2
+    assert index.lifecycle_status == "historical"
+    assert index.superseded_by == "utfpr_locked_test_v1"
+    with pytest.raises(ValueError, match="historical/superseded"):
+        authorize_frozen_test_set(
+            path,
+            "Set02",
+            expected_contract_sha256=index.contract_sha256,
+            expected_source_hash=index.source_hash,
+        )
+
+
+def test_historical_index_requires_external_contract_and_superseding_protocol(
+    tmp_path: Path,
+) -> None:
+    from ops.evidence.frozen_run_index import (
+        FrozenRunIndex,
+        authorize_frozen_test_set,
+    )
+
+    contract = _valid_contract()
+    contract["schema_version"] = 2
+    contract["lifecycle_status"] = "historical"
+    contract["superseded_by"] = "utfpr_locked_test_v1"
+    path = _write_index(tmp_path, contract=contract)
+    index = FrozenRunIndex.from_yaml(path)
+
+    with pytest.raises(ValueError, match="external contract anchor"):
+        authorize_frozen_test_set(
+            path,
+            "Set02",
+            expected_contract_sha256="f" * 64,
+            expected_source_hash=index.source_hash,
+            expected_superseded_by="utfpr_locked_test_v1",
+        )
+
+    assert (
+        authorize_frozen_test_set(
+            path,
+            "Set02",
+            expected_contract_sha256=index.contract_sha256,
+            expected_source_hash=index.source_hash,
+            expected_superseded_by="utfpr_locked_test_v1",
+        )
+        == index
+    )
+
+
 @pytest.mark.skipif(os.name != "posix", reason="requires POSIX directory permissions")
 def test_frozen_run_index_traverses_execute_only_parent(tmp_path: Path) -> None:
     from ops.evidence.frozen_run_index import FrozenRunIndex
@@ -250,7 +304,7 @@ def test_frozen_run_index_rejects_unhashable_yaml_keys(tmp_path: Path) -> None:
     [
         ("schema_version", True, "schema_version"),
         ("schema_version", 1.0, "schema_version"),
-        ("schema_version", 2, "schema_version"),
+        ("schema_version", 3, "schema_version"),
         ("schema_version", date(2026, 7, 12), "schema_version"),
         ("dataset_id", "other", "dataset_id"),
         ("validation_set", "Set01", "validation_set"),

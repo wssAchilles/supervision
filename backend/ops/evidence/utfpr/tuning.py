@@ -548,7 +548,17 @@ def select_inner_candidate(
 
 def tuning_protocol_payload() -> dict[str, object]:
     return {
-        "protocol_version": 2,
+        "protocol_version": 3,
+        "eligible_cohort": {
+            "plate": True,
+            "radar": True,
+            "sema": False,
+            "loop_speed": {
+                "source_schema": "legacy_xml_radar_element_speed_attribute",
+                "physical_meaning": "inductive_loop_scalar_speed",
+                "validity": "present_numeric_finite_non_negative",
+            },
+        },
         "dataset_access": {
             "development": ["Set01"],
             "validation": ["Set03"],
@@ -601,6 +611,16 @@ def tuning_protocol_payload() -> dict[str, object]:
             "max_tuned_scalars_per_stage": MAX_TUNED_SCALARS_PER_STAGE,
         },
     }
+
+
+def validate_tuning_protocol(payload: Mapping[str, object]) -> None:
+    message = "UTFPR tuning protocol payload differs from the v3 contract"
+    try:
+        matches = canonical_hash(payload) == canonical_hash(tuning_protocol_payload())
+    except (TypeError, ValueError) as exc:
+        raise ValueError(message) from exc
+    if not matches:
+        raise ValueError(message)
 
 
 def _non_negative_int(value: object, label: str) -> int:

@@ -157,20 +157,40 @@ def _validate_utfpr_config_schema(payload: Mapping[str, Any]) -> None:
 
 def _validate_utfpr_protocol(payload: Mapping[str, Any]) -> float:
     protocol = _mapping(payload.get("protocol"), "UTFPR protocol")
+    eligible_cohort = protocol.get("eligible_cohort")
+    loop_speed = (
+        eligible_cohort.get("loop_speed")
+        if isinstance(eligible_cohort, Mapping)
+        else None
+    )
     if (
         set(protocol)
         != {
+            "protocol_version",
             "fps_override",
             "iframe_role",
             "truth_speed_definition",
             "annotation_window_role",
             "annotation_window_endpoint_policy",
+            "eligible_cohort",
         }
+        or type(protocol.get("protocol_version")) is not int
+        or protocol.get("protocol_version") != 3
         or protocol.get("iframe_role") != "association_anchor_only"
         or protocol.get("truth_speed_definition") != "inductive_loop_scalar"
-        or protocol.get("annotation_window_role")
-        != "association_and_local_prediction_aggregation"
+        or protocol.get("annotation_window_role") != "association_and_local_prediction_aggregation"
         or protocol.get("annotation_window_endpoint_policy") != "local_inclusive"
+        or not isinstance(eligible_cohort, Mapping)
+        or set(eligible_cohort) != {"plate", "radar", "sema", "loop_speed"}
+        or eligible_cohort.get("plate") is not True
+        or eligible_cohort.get("radar") is not True
+        or eligible_cohort.get("sema") is not False
+        or not isinstance(loop_speed, Mapping)
+        or set(loop_speed) != {"source_schema", "physical_meaning", "validity"}
+        or loop_speed.get("source_schema")
+        != "legacy_xml_radar_element_speed_attribute"
+        or loop_speed.get("physical_meaning") != "inductive_loop_scalar_speed"
+        or loop_speed.get("validity") != "present_numeric_finite_non_negative"
     ):
         raise ValueError("UTFPR protocol semantics differ from the frozen contract")
     fps_override = protocol["fps_override"]

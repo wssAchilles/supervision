@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pytest
 import yaml
+from ops.evidence.core import canonical_hash
+from ops.evidence.utfpr import tuning
 from ops.evidence.utfpr.tuning import (
     SET01_BLOCKS,
     CandidateDefinition,
@@ -485,6 +487,17 @@ def test_selection_ties_use_coverage_then_rmse_then_config_hash() -> None:
 def test_protocol_payload_freezes_leakage_and_search_limits() -> None:
     payload = tuning_protocol_payload()
 
+    assert payload["protocol_version"] == 3
+    assert payload["eligible_cohort"] == {
+        "plate": True,
+        "radar": True,
+        "sema": False,
+        "loop_speed": {
+            "source_schema": "legacy_xml_radar_element_speed_attribute",
+            "physical_meaning": "inductive_loop_scalar_speed",
+            "validity": "present_numeric_finite_non_negative",
+        },
+    }
     assert payload["dataset_access"]["development"] == ["Set01"]
     assert payload["dataset_access"]["validation"] == ["Set03"]
     assert payload["dataset_access"]["locked_test"] == ["Set02", "Set04", "Set05"]
@@ -504,8 +517,46 @@ def test_protocol_payload_freezes_leakage_and_search_limits() -> None:
     assert payload["search_budget"]["max_candidates_per_stage"] == 8
     assert payload["search_budget"]["max_tuned_scalars_per_stage"] == 3
 
-    protocol_path = Path(__file__).parents[6] / "data/tests/utfpr_tuning_protocol_v2.yaml"
+    protocol_path = Path(__file__).parents[6] / "data/tests/utfpr_tuning_protocol_v3.yaml"
     assert yaml.safe_load(protocol_path.read_text(encoding="utf-8")) == payload
+
+
+def test_protocol_v2_cannot_masquerade_as_v3() -> None:
+    protocol_root = Path(__file__).parents[6] / "data/tests"
+    legacy_payload = yaml.safe_load(
+        (protocol_root / "utfpr_tuning_protocol_v2.yaml").read_text(encoding="utf-8")
+    )
+    legacy_payload["protocol_version"] = 3
+
+    with pytest.raises(ValueError, match="v3 contract"):
+        tuning.validate_tuning_protocol(legacy_payload)
+
+    assert canonical_hash(legacy_payload) != canonical_hash(tuning_protocol_payload())
+
+    version_type_drift = tuning_protocol_payload()
+    version_type_drift["protocol_version"] = 3.0
+    with pytest.raises(ValueError, match="v3 contract"):
+        tuning.validate_tuning_protocol(version_type_drift)
+
+
+@pytest.mark.parametrize(
+    ("field_name", "numeric_value"),
+    [("plate", 1), ("radar", 1), ("sema", 0)],
+)
+def test_protocol_validator_rejects_numeric_boolean_confusion(
+    field_name: str,
+    numeric_value: int,
+) -> None:
+    expected = tuning_protocol_payload()
+    payload = tuning_protocol_payload()
+    eligible_cohort = payload["eligible_cohort"]
+    assert isinstance(eligible_cohort, dict)
+    eligible_cohort[field_name] = numeric_value
+
+    assert payload == expected
+    assert canonical_hash(payload) != canonical_hash(expected)
+    with pytest.raises(ValueError, match="v3 contract"):
+        tuning.validate_tuning_protocol(payload)
 
 
 def test_inner_selection_rejects_result_bound_to_another_outer_fold() -> None:

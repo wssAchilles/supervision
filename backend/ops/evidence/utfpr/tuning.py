@@ -9,6 +9,8 @@ UTFPR_FPS = 30.15
 PURGE_SECONDS = 5.0
 MIN_COMMON_COHORT_PER_BLOCK = 10
 MAX_ONE_SE_MARGIN_KMH = 0.5
+MAX_CANDIDATES_PER_STAGE = 8
+MAX_TUNED_SCALARS_PER_STAGE = 3
 
 
 @dataclass(frozen=True)
@@ -58,12 +60,18 @@ class TrialFoldResult:
     bias_kmh: float
     conditional_coverage: float
     end_to_end_coverage: float
+    tuned_scalar_keys: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
-        if not self.candidate_id or not self.config_hash:
+        if (
+            not isinstance(self.candidate_id, str)
+            or not self.candidate_id.strip()
+            or not isinstance(self.config_hash, str)
+            or not self.config_hash.strip()
+        ):
             raise ValueError("candidate_id and config_hash are required")
-        if self.complexity < 0:
-            raise ValueError("complexity must be non-negative")
+        _non_negative_int(self.complexity, "complexity")
+        _non_negative_int(self.n_common, "n_common")
         if self.validation_block not in _BLOCK_BY_ID:
             raise ValueError(f"unknown Set01 block: {self.validation_block}")
         metrics = (self.mae_kmh, self.rmse_kmh, self.bias_kmh)
@@ -74,6 +82,70 @@ class TrialFoldResult:
         for coverage in (self.conditional_coverage, self.end_to_end_coverage):
             if not math.isfinite(coverage) or not 0.0 <= coverage <= 1.0:
                 raise ValueError("coverage must be finite and in [0, 1]")
+        if not isinstance(self.tuned_scalar_keys, (list, tuple)):
+            raise ValueError("tuned_scalar_keys must be a sequence of non-empty strings")
+        scalar_keys: list[str] = []
+        for key in self.tuned_scalar_keys:
+            if not isinstance(key, str) or not key.strip():
+                raise ValueError("tuned_scalar_keys must contain non-empty strings")
+            scalar_keys.append(key.strip())
+        if len(scalar_keys) != len(set(scalar_keys)):
+            raise ValueError("tuned_scalar_keys must not contain duplicates")
+        object.__setattr__(self, "candidate_id", self.candidate_id.strip())
+        object.__setattr__(self, "config_hash", self.config_hash.strip())
+        object.__setattr__(self, "tuned_scalar_keys", tuple(sorted(scalar_keys)))
+
+
+@dataclass(frozen=True)
+class TrialSearchSpace:
+    candidate_ids: tuple[str, ...]
+    tuned_scalar_keys: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        candidate_ids = tuple(self.candidate_ids)
+        scalar_keys = tuple(self.tuned_scalar_keys)
+        if not candidate_ids:
+            raise ValueError("trial search space requires at least one candidate")
+        if any(not isinstance(value, str) or not value.strip() for value in candidate_ids):
+            raise ValueError("candidate_ids must contain non-empty strings")
+        candidate_ids = tuple(value.strip() for value in candidate_ids)
+        if len(candidate_ids) != len(set(candidate_ids)):
+            raise ValueError("candidate_ids must not contain duplicates")
+        if len(candidate_ids) > MAX_CANDIDATES_PER_STAGE:
+            raise ValueError(
+                f"trial search space allows at most {MAX_CANDIDATES_PER_STAGE} candidates"
+            )
+        if any(not isinstance(value, str) or not value.strip() for value in scalar_keys):
+            raise ValueError("tuned_scalar_keys must contain non-empty strings")
+        scalar_keys = tuple(value.strip() for value in scalar_keys)
+        if len(scalar_keys) != len(set(scalar_keys)):
+            raise ValueError("tuned_scalar_keys must not contain duplicates")
+        if len(scalar_keys) > MAX_TUNED_SCALARS_PER_STAGE:
+            raise ValueError(
+                "trial search space allows at most "
+                f"{MAX_TUNED_SCALARS_PER_STAGE} tuned scalar keys"
+            )
+        object.__setattr__(self, "candidate_ids", tuple(sorted(candidate_ids)))
+        object.__setattr__(self, "tuned_scalar_keys", tuple(sorted(scalar_keys)))
+
+    @classmethod
+    def from_results(cls, results: Iterable[TrialFoldResult]) -> TrialSearchSpace:
+        rows = tuple(results)
+        if not rows:
+            raise ValueError("candidate results cannot be empty")
+        candidate_ids = {row.candidate_id for row in rows}
+        scalar_keys = {key for row in rows for key in row.tuned_scalar_keys}
+        hash_owners: dict[str, str] = {}
+        for row in rows:
+            owner = hash_owners.setdefault(row.config_hash, row.candidate_id)
+            if owner != row.candidate_id:
+                raise ValueError(
+                    f"config_hash {row.config_hash} maps to multiple candidate IDs"
+                )
+        return cls(
+            candidate_ids=tuple(sorted(candidate_ids)),
+            tuned_scalar_keys=tuple(sorted(scalar_keys)),
+        )
 
 
 @dataclass(frozen=True)
@@ -106,11 +178,13 @@ def measurement_midpoint_s(
     *,
     fps: float = UTFPR_FPS,
 ) -> float:
-    if frame_start < 0 or frame_end < frame_start:
+    start = _non_negative_int(frame_start, "frame_start")
+    end = _non_negative_int(frame_end, "frame_end")
+    if end < start:
         raise ValueError("frame interval must be ordered and non-negative")
     if not math.isfinite(fps) or fps <= 0:
         raise ValueError("fps must be finite and positive")
-    return (frame_start + frame_end) / (2.0 * fps)
+    return (start + end) / (2.0 * fps)
 
 
 def assign_set01_block(timestamp_s: float) -> str:
@@ -141,6 +215,18 @@ def should_purge_training_event(
     before = block.start_s - purge_seconds <= timestamp_s < block.start_s
     after = block.end_s <= timestamp_s < block.end_s + purge_seconds
     return before or after
+
+
+def is_training_event_for_fold(
+    timestamp_s: float,
+    fold: OuterFold | InnerFold,
+) -> bool:
+    """Return whether an event belongs to a fold's purged training cohort."""
+    event_block = assign_set01_block(timestamp_s)
+    return event_block in fold.training_blocks and not should_purge_training_event(
+        timestamp_s,
+        fold.validation_block,
+    )
 
 
 def build_nested_folds() -> tuple[OuterFold, ...]:
@@ -188,7 +274,12 @@ def _score_candidates(results: Iterable[TrialFoldResult]) -> list[_CandidateScor
             )
         config_hashes = {row.config_hash for row in rows}
         complexities = {row.complexity for row in rows}
-        if len(config_hashes) != 1 or len(complexities) != 1:
+        tuned_scalar_keys = {row.tuned_scalar_keys for row in rows}
+        if (
+            len(config_hashes) != 1
+            or len(complexities) != 1
+            or len(tuned_scalar_keys) != 1
+        ):
             raise ValueError(f"candidate {candidate_id} metadata differs across folds")
         if any(row.n_common < MIN_COMMON_COHORT_PER_BLOCK for row in rows):
             raise ValueError(
@@ -215,7 +306,9 @@ def _score_candidates(results: Iterable[TrialFoldResult]) -> list[_CandidateScor
 
 
 def select_candidate(results: Iterable[TrialFoldResult]) -> CandidateSelection:
-    scores = _score_candidates(results)
+    rows = tuple(results)
+    TrialSearchSpace.from_results(rows)
+    scores = _score_candidates(rows)
     best = min(
         scores,
         key=lambda score: (
@@ -289,7 +382,13 @@ def tuning_protocol_payload() -> dict[str, object]:
             ],
         },
         "search_budget": {
-            "max_candidates_per_stage": 8,
-            "max_tuned_scalars_per_stage": 3,
+            "max_candidates_per_stage": MAX_CANDIDATES_PER_STAGE,
+            "max_tuned_scalars_per_stage": MAX_TUNED_SCALARS_PER_STAGE,
         },
     }
+
+
+def _non_negative_int(value: object, label: str) -> int:
+    if type(value) is not int or value < 0:
+        raise ValueError(f"{label} must be a non-negative integer")
+    return value

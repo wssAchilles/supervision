@@ -7,8 +7,10 @@ import yaml
 from ops.evidence.utfpr.tuning import (
     SET01_BLOCKS,
     TrialFoldResult,
+    TrialSearchSpace,
     assign_set01_block,
     build_nested_folds,
+    is_training_event_for_fold,
     measurement_midpoint_s,
     select_candidate,
     should_purge_training_event,
@@ -27,6 +29,7 @@ def _result(
     conditional_coverage: float = 0.97,
     end_to_end_coverage: float = 0.90,
     n_common: int = 20,
+    tuned_scalar_keys: tuple[str, ...] = (),
 ) -> TrialFoldResult:
     return TrialFoldResult(
         candidate_id=candidate_id,
@@ -39,6 +42,7 @@ def _result(
         bias_kmh=0.0,
         conditional_coverage=conditional_coverage,
         end_to_end_coverage=end_to_end_coverage,
+        tuned_scalar_keys=tuned_scalar_keys,
     )
 
 
@@ -58,6 +62,14 @@ def test_measurement_midpoint_and_block_boundaries_are_fixed() -> None:
         assign_set01_block(229.451)
 
 
+@pytest.mark.parametrize("invalid_frame", [True, -1, 1.5, float("nan"), float("inf")])
+def test_measurement_midpoint_rejects_non_integer_frames(invalid_frame: object) -> None:
+    with pytest.raises(ValueError, match="non-negative integer"):
+        measurement_midpoint_s(invalid_frame, 1)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="non-negative integer"):
+        measurement_midpoint_s(0, invalid_frame)  # type: ignore[arg-type]
+
+
 def test_outer_and_inner_folds_are_deterministic_and_blocked() -> None:
     folds = build_nested_folds()
 
@@ -69,6 +81,22 @@ def test_outer_and_inner_folds_are_deterministic_and_blocked() -> None:
         "D3",
     ]
     assert all("D1" not in inner.training_blocks for inner in folds[1].inner_folds)
+
+
+def test_composite_fold_filter_excludes_validation_block_and_purge_neighbours() -> None:
+    outer_fold = build_nested_folds()[1]
+
+    assert not is_training_event_for_fold(60.0, outer_fold)
+    assert not is_training_event_for_fold(119.999, outer_fold)
+    assert not is_training_event_for_fold(55.0, outer_fold)
+    assert not is_training_event_for_fold(124.999, outer_fold)
+    assert is_training_event_for_fold(54.999, outer_fold)
+    assert is_training_event_for_fold(125.0, outer_fold)
+
+    inner_fold = outer_fold.inner_folds[0]
+    assert not is_training_event_for_fold(0.0, inner_fold)
+    assert not is_training_event_for_fold(60.0, inner_fold)
+    assert is_training_event_for_fold(120.0, inner_fold)
 
 
 @pytest.mark.parametrize(
@@ -101,6 +129,99 @@ def test_candidate_selection_fails_closed_for_missing_or_small_blocks() -> None:
     too_small[-1] = _result("candidate", "D3", n_common=9)
     with pytest.raises(ValueError, match="at least 10 common-cohort samples"):
         select_candidate(too_small)
+
+
+@pytest.mark.parametrize(
+    ("field_name", "invalid_value"),
+    [
+        ("complexity", True),
+        ("complexity", -1),
+        ("complexity", 1.0),
+        ("complexity", float("nan")),
+        ("n_common", True),
+        ("n_common", -1),
+        ("n_common", 10.0),
+        ("n_common", float("nan")),
+    ],
+)
+def test_trial_fold_result_rejects_invalid_integer_metadata(
+    field_name: str,
+    invalid_value: object,
+) -> None:
+    values: dict[str, object] = {
+        "candidate_id": "candidate",
+        "config_hash": "hash-candidate",
+        "complexity": 1,
+        "validation_block": "D0",
+        "n_common": 20,
+        "mae_kmh": 5.0,
+        "rmse_kmh": 6.0,
+        "bias_kmh": 0.0,
+        "conditional_coverage": 0.97,
+        "end_to_end_coverage": 0.90,
+    }
+    values[field_name] = invalid_value
+
+    with pytest.raises(ValueError, match=f"{field_name} must be a non-negative integer"):
+        TrialFoldResult(**values)  # type: ignore[arg-type]
+
+
+def test_search_space_rejects_duplicate_hash_independent_of_input_order() -> None:
+    first = _four_block_results("first", config_hash="same-hash")
+    second = _four_block_results("second", config_hash="same-hash")
+
+    for results in (first + second, second + first):
+        with pytest.raises(ValueError, match="same-hash maps to multiple candidate IDs"):
+            select_candidate(results)
+
+
+def test_candidate_scalar_metadata_must_match_across_folds() -> None:
+    results = _four_block_results("candidate", tuned_scalar_keys=("huber_delta_m",))
+    results[-1] = _result("candidate", "D3", tuned_scalar_keys=("min_span_s",))
+
+    with pytest.raises(ValueError, match="metadata differs across folds"):
+        select_candidate(results)
+
+
+def test_search_space_enforces_candidate_and_scalar_budgets() -> None:
+    with pytest.raises(ValueError, match="at most 8 candidates"):
+        TrialSearchSpace(
+            candidate_ids=tuple(f"candidate-{index}" for index in range(9)),
+            tuned_scalar_keys=(),
+        )
+    with pytest.raises(ValueError, match="at most 3 tuned scalar keys"):
+        TrialSearchSpace(
+            candidate_ids=("candidate",),
+            tuned_scalar_keys=("a", "b", "c", "d"),
+        )
+
+    nine_candidates = [
+        result
+        for index in range(9)
+        for result in _four_block_results(
+            f"candidate-{index}",
+            tuned_scalar_keys=("huber_delta_m",),
+        )
+    ]
+    with pytest.raises(ValueError, match="at most 8 candidates"):
+        select_candidate(nine_candidates)
+
+    four_scalars = [
+        result
+        for index in range(4)
+        for result in _four_block_results(
+            f"candidate-{index}",
+            tuned_scalar_keys=(f"scalar-{index}",),
+        )
+    ]
+    with pytest.raises(ValueError, match="at most 3 tuned scalar keys"):
+        select_candidate(four_scalars)
+
+    search_space = TrialSearchSpace.from_results(
+        _four_block_results("valid", tuned_scalar_keys=("huber_delta_m",))
+    )
+    assert search_space.candidate_ids == ("valid",)
+    assert search_space.tuned_scalar_keys == ("huber_delta_m",)
 
 
 def test_one_standard_error_rule_prefers_simpler_candidate() -> None:
@@ -161,6 +282,7 @@ def test_selection_ties_use_coverage_then_rmse_then_config_hash() -> None:
     )
 
     assert select_candidate(results).candidate_id == "lexical-winner"
+    assert select_candidate(reversed(results)).candidate_id == "lexical-winner"
 
 
 def test_protocol_payload_freezes_leakage_and_search_limits() -> None:

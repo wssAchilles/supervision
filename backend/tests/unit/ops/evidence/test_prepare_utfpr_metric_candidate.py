@@ -8,7 +8,12 @@ import numpy as np
 import pytest
 from infrastructure.benchmarks.utfpr_geometry import UTFPRLaneGeometry
 from infrastructure.cv.video_processor import VideoFrame
-from ops.evidence.core import load_observation_cache, load_observation_cache_manifest, sha256_file
+from ops.evidence.core import (
+    canonical_hash,
+    load_observation_cache,
+    load_observation_cache_manifest,
+    sha256_file,
+)
 
 
 def test_prepare_set03_metric_candidate_cache_writes_untrusted_metric_observations(
@@ -236,6 +241,32 @@ def test_prepare_set03_metric_candidate_cache_writes_untrusted_metric_observatio
     assert manifest["lanes_sha256"] == sha256_file(lanes_path)
     assert manifest["matrix_sha256"] == sha256_file(matrix_path)
     assert manifest["candidate_parameters_sha256"] == sha256_file(parameters_path)
+    assert manifest["calibration_config_hash"] == canonical_hash(
+        {
+            "utfpr_config_sha256": sha256_file(config_path),
+            "asset_manifest_sha256": sha256_file(manifest_path),
+            "candidate_parameters_sha256": sha256_file(parameters_path),
+            "lanes_sha256": sha256_file(lanes_path),
+            "matrix_sha256": sha256_file(matrix_path),
+            "candidate_schema_version": 2,
+            "calibration_source": "utfpr_official_ipm_60px_per_m_lane_speed_candidate_v2",
+            "calibration_mode": "utfpr_official_ipm_60px_per_m_lane_speed_candidate_v2",
+            "pilot_only": False,
+            "calibration_trusted": False,
+            "metric_speed_admitted": False,
+            "metric_units": "meters_candidate_untrusted",
+            "candidate_only": True,
+            "lane_speed_corrections": {"1": 0.972, "2": 0.933, "3": 0.901},
+            "speed_correction_application": "isotropic_world_scale",
+            "official_speed_reference": {
+                "repository": "https://github.com/dluvizon/vehicle-dsm",
+                "commit": "7f1ac866d06c6b51dc55c16546d25f0e00c7b037",
+                "path": "gst-plugin/src/speed/speed.cpp",
+                "function": "metric_calc_velocity_ipm",
+                "source_lines": "14-20,136-150",
+            },
+        }
+    )
     assert manifest["utfpr_config_sha256"] == sha256_file(config_path)
     assert manifest["asset_manifest_sha256"] == sha256_file(manifest_path)
     original_paths = {

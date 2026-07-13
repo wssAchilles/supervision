@@ -111,6 +111,44 @@ class UTFPRMetricCandidateParameters:
             raise ValueError("metric candidate calibration_quality must be 0.0")
 
 
+def metric_candidate_v2_metadata(
+    parameters: UTFPRMetricCandidateParameters,
+) -> dict[str, object]:
+    return {
+        "candidate_schema_version": METRIC_CANDIDATE_SCHEMA_VERSION,
+        "calibration_source": parameters.calibration_source,
+        "calibration_mode": parameters.calibration_source,
+        "pilot_only": False,
+        "calibration_trusted": parameters.calibration_trusted,
+        "metric_speed_admitted": parameters.metric_speed_admitted,
+        "metric_units": "meters_candidate_untrusted",
+        "candidate_only": True,
+        "lane_speed_corrections": {
+            str(key): value for key, value in parameters.lane_speed_corrections.items()
+        },
+        "speed_correction_application": METRIC_CANDIDATE_SPEED_CORRECTION_APPLICATION,
+        "official_speed_reference": dict(METRIC_CANDIDATE_OFFICIAL_SPEED_REFERENCE),
+    }
+
+
+def metric_candidate_calibration_config_payload(
+    parameters: UTFPRMetricCandidateParameters,
+    *,
+    utfpr_config_sha256: str,
+    asset_manifest_sha256: str,
+    lanes_sha256: str,
+    matrix_sha256: str,
+) -> dict[str, object]:
+    return {
+        "utfpr_config_sha256": utfpr_config_sha256,
+        "asset_manifest_sha256": asset_manifest_sha256,
+        "candidate_parameters_sha256": parameters.source_sha256,
+        "lanes_sha256": lanes_sha256,
+        "matrix_sha256": matrix_sha256,
+        **metric_candidate_v2_metadata(parameters),
+    }
+
+
 @dataclass(frozen=True)
 class MetricCandidateProjection:
     observations: tuple[dict[str, object], ...]

@@ -145,6 +145,7 @@ PYTHONPATH=backend uv run --locked --all-extras python \
 PYTHONPATH=backend uv run --locked --all-extras python \
   -m ops.evidence.prepare_utfpr_set03_validation \
   --config data/tests/utfpr_evidence.yaml \
+  --parameters data/tests/utfpr_set03_metric_candidate.yaml \
   --cache-dir data/cache/evidence/utfpr/Set03/metric_candidate_full_v2 \
   --truth data/cache/evidence/raw/utfpr/Set03/Set03_video01.xml \
   --output-dir data/cache/evidence/utfpr/Set03/validation_candidate_bundle_v2

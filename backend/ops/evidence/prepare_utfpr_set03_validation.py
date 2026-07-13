@@ -16,11 +16,10 @@ from domain.speed.evidence import (
 )
 from infrastructure.benchmarks.utfpr import UTFPRSpeedAdapter, build_utfpr_associations
 from infrastructure.benchmarks.utfpr_metric_candidate import (
-    METRIC_CANDIDATE_CALIBRATION_SOURCE,
-    METRIC_CANDIDATE_LANE_SPEED_CORRECTIONS,
-    METRIC_CANDIDATE_OFFICIAL_SPEED_REFERENCE,
-    METRIC_CANDIDATE_SCHEMA_VERSION,
-    METRIC_CANDIDATE_SPEED_CORRECTION_APPLICATION,
+    UTFPRMetricCandidateParameters,
+    load_utfpr_metric_candidate_parameters,
+    metric_candidate_calibration_config_payload,
+    metric_candidate_v2_metadata,
 )
 
 from ops.evidence.core import (
@@ -59,13 +58,13 @@ _AUDIT_FIELDS = (
     "temporal_overlap_frames",
     "exclusion_reason",
 )
-_CANDIDATE_SOURCE = METRIC_CANDIDATE_CALIBRATION_SOURCE
 _WINDOW_EXCLUSION_REASON = "truth_window_outside_decoded_range"
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Build UTFPR Set03 validation bundle")
     parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument("--parameters", type=Path, required=True)
     parser.add_argument("--cache-dir", type=Path, required=True)
     parser.add_argument("--truth", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
@@ -73,6 +72,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(
         prepare_set03_validation_bundle(
             args.config,
+            parameters_path=args.parameters,
             cache_dir=args.cache_dir,
             truth_path=args.truth,
             output_dir=args.output_dir,
@@ -84,6 +84,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 def prepare_set03_validation_bundle(
     config_path: Path,
     *,
+    parameters_path: Path,
     cache_dir: Path,
     truth_path: Path,
     output_dir: Path,
@@ -91,9 +92,14 @@ def prepare_set03_validation_bundle(
     if output_dir.exists() or output_dir.is_symlink():
         raise ValueError(f"output already exists: {output_dir}")
     _require_regular_file(config_path, "UTFPR config")
+    _require_regular_file(parameters_path, "UTFPR metric candidate parameters")
     _require_regular_file(truth_path, "UTFPR Set03 truth")
     _require_cache_directory(cache_dir)
     config_hash = sha256_file(config_path)
+    parameters_hash = sha256_file(parameters_path)
+    parameters = load_utfpr_metric_candidate_parameters(parameters_path)
+    if parameters.source_sha256 != parameters_hash:
+        raise ValueError("UTFPR metric candidate parameters changed while loading")
     truth_hash = sha256_file(truth_path)
     cache_manifest_hash = sha256_file(cache_dir / "cache_manifest.json")
     output_dir.parent.mkdir(parents=True, exist_ok=True)
@@ -125,6 +131,7 @@ def prepare_set03_validation_bundle(
         frame_start, frame_end = _validate_candidate_cache_manifest(
             cache_manifest,
             config_hash=config_hash,
+            parameters=parameters,
             truth_hash=truth_hash,
         )
         truths = UTFPRSpeedAdapter().load_ground_truth(
@@ -224,8 +231,8 @@ def prepare_set03_validation_bundle(
             ),
             "candidate_only": True,
             "pilot_only": False,
-            "calibration_source": _CANDIDATE_SOURCE,
-            "calibration_mode": _CANDIDATE_SOURCE,
+            "calibration_source": parameters.calibration_source,
+            "calibration_mode": parameters.calibration_source,
             "calibration_trusted": False,
             "metric_speed_admitted": False,
             "metric_units": "meters_candidate_untrusted",
@@ -261,6 +268,7 @@ def _validate_candidate_cache_manifest(
     manifest: Mapping[str, object],
     *,
     config_hash: str,
+    parameters: UTFPRMetricCandidateParameters,
     truth_hash: str,
 ) -> tuple[int, int]:
     expected = {
@@ -269,19 +277,7 @@ def _validate_candidate_cache_manifest(
         "split": "validation",
         "clip": "Set03_video01.h264",
         "camera_id": "utfpr_set03",
-        "candidate_only": True,
-        "pilot_only": False,
-        "calibration_trusted": False,
-        "metric_speed_admitted": False,
-        "calibration_source": _CANDIDATE_SOURCE,
-        "calibration_mode": _CANDIDATE_SOURCE,
-        "candidate_schema_version": METRIC_CANDIDATE_SCHEMA_VERSION,
-        "lane_speed_corrections": {
-            str(key): value for key, value in METRIC_CANDIDATE_LANE_SPEED_CORRECTIONS.items()
-        },
-        "speed_correction_application": METRIC_CANDIDATE_SPEED_CORRECTION_APPLICATION,
-        "official_speed_reference": dict(METRIC_CANDIDATE_OFFICIAL_SPEED_REFERENCE),
-        "metric_units": "meters_candidate_untrusted",
+        **metric_candidate_v2_metadata(parameters),
         "full_video_coverage": True,
         "utfpr_config_sha256": config_hash,
         "truth_hash": truth_hash,
@@ -307,18 +303,35 @@ def _validate_candidate_cache_manifest(
         or expected_count != 24301
     ):
         raise ValueError("candidate cache decoded frame contract is invalid")
-    for field_name in (
-        "observation_cache_hash",
-        "model_hash",
-        "video_hash",
-        "asset_manifest_sha256",
-        "lanes_sha256",
-        "matrix_sha256",
-        "candidate_parameters_sha256",
-        "calibration_config_hash",
-        "uncovered_truth_window_ids_hash",
-    ):
-        _require_sha256(manifest.get(field_name), f"candidate cache {field_name}")
+    hashes = {
+        field_name: _require_sha256(manifest.get(field_name), f"candidate cache {field_name}")
+        for field_name in (
+            "observation_cache_hash",
+            "model_hash",
+            "video_hash",
+            "asset_manifest_sha256",
+            "lanes_sha256",
+            "matrix_sha256",
+            "candidate_parameters_sha256",
+            "calibration_config_hash",
+            "uncovered_truth_window_ids_hash",
+        )
+    }
+    if hashes["candidate_parameters_sha256"] != parameters.source_sha256:
+        raise ValueError(
+            "candidate cache candidate_parameters_sha256 differs from supplied parameters"
+        )
+    expected_calibration_config_hash = canonical_hash(
+        metric_candidate_calibration_config_payload(
+            parameters,
+            utfpr_config_sha256=config_hash,
+            asset_manifest_sha256=hashes["asset_manifest_sha256"],
+            lanes_sha256=hashes["lanes_sha256"],
+            matrix_sha256=hashes["matrix_sha256"],
+        )
+    )
+    if hashes["calibration_config_hash"] != expected_calibration_config_hash:
+        raise ValueError("candidate cache calibration_config_hash differs from v2 contract")
     return frame_range[0], frame_range[1]
 
 
@@ -426,13 +439,14 @@ def _require_cache_directory(path: Path) -> None:
         _require_regular_file(path / name, f"candidate cache {name}")
 
 
-def _require_sha256(value: object, label: str) -> None:
+def _require_sha256(value: object, label: str) -> str:
     if (
         not isinstance(value, str)
         or len(value) != 64
         or any(character not in "0123456789abcdef" for character in value)
     ):
         raise ValueError(f"{label} must be a lowercase SHA256 digest")
+    return value
 
 
 if __name__ == "__main__":

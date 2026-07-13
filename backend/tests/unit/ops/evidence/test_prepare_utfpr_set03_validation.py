@@ -8,6 +8,10 @@ from types import SimpleNamespace
 
 import pytest
 from domain.speed.evidence import AssociationStatus
+from infrastructure.benchmarks.utfpr_metric_candidate import (
+    load_utfpr_metric_candidate_parameters,
+    metric_candidate_calibration_config_payload,
+)
 from ops.evidence.core import (
     association_artifact_hash,
     canonical_hash,
@@ -40,6 +44,7 @@ def test_prepare_set03_validation_bundle_preserves_denominator_and_excludes_tail
 
     bundle_hash = command.prepare_set03_validation_bundle(
         fixture.config_path,
+        parameters_path=fixture.parameters_path,
         cache_dir=fixture.cache_dir,
         truth_path=fixture.truth_path,
         output_dir=fixture.output_dir,
@@ -139,6 +144,7 @@ def test_prepare_set03_validation_bundle_pins_provenance_to_copied_cache(
 
     command.prepare_set03_validation_bundle(
         fixture.config_path,
+        parameters_path=fixture.parameters_path,
         cache_dir=fixture.cache_dir,
         truth_path=fixture.truth_path,
         output_dir=fixture.output_dir,
@@ -194,6 +200,7 @@ def test_prepare_set03_validation_bundle_rejects_source_manifest_whitespace_drif
     with pytest.raises(ValueError, match="cache manifest changed"):
         command.prepare_set03_validation_bundle(
             fixture.config_path,
+            parameters_path=fixture.parameters_path,
             cache_dir=fixture.cache_dir,
             truth_path=fixture.truth_path,
             output_dir=fixture.output_dir,
@@ -236,6 +243,7 @@ def test_prepare_set03_validation_bundle_rejects_copied_manifest_whitespace_drif
     with pytest.raises(ValueError, match="copied cache manifest"):
         command.prepare_set03_validation_bundle(
             fixture.config_path,
+            parameters_path=fixture.parameters_path,
             cache_dir=fixture.cache_dir,
             truth_path=fixture.truth_path,
             output_dir=fixture.output_dir,
@@ -272,6 +280,7 @@ def test_prepare_set03_validation_bundle_rejects_file_added_before_cache_copy(
     with pytest.raises(ValueError, match="frozen cache schema"):
         command.prepare_set03_validation_bundle(
             fixture.config_path,
+            parameters_path=fixture.parameters_path,
             cache_dir=fixture.cache_dir,
             truth_path=fixture.truth_path,
             output_dir=fixture.output_dir,
@@ -309,6 +318,7 @@ def test_prepare_set03_validation_bundle_rejects_extra_file_in_copied_cache(
     with pytest.raises(ValueError, match="frozen cache schema"):
         command.prepare_set03_validation_bundle(
             fixture.config_path,
+            parameters_path=fixture.parameters_path,
             cache_dir=fixture.cache_dir,
             truth_path=fixture.truth_path,
             output_dir=fixture.output_dir,
@@ -342,6 +352,7 @@ def test_prepare_set03_validation_bundle_rejects_uncovered_truth_hash_drift(
     with pytest.raises(ValueError, match="uncovered truth window hash"):
         command.prepare_set03_validation_bundle(
             fixture.config_path,
+            parameters_path=fixture.parameters_path,
             cache_dir=fixture.cache_dir,
             truth_path=fixture.truth_path,
             output_dir=fixture.output_dir,
@@ -379,6 +390,75 @@ def test_prepare_set03_validation_bundle_rejects_truncated_candidate_cache(
     with pytest.raises(ValueError, match="frame_range"):
         command.prepare_set03_validation_bundle(
             fixture.config_path,
+            parameters_path=fixture.parameters_path,
+            cache_dir=fixture.cache_dir,
+            truth_path=fixture.truth_path,
+            output_dir=fixture.output_dir,
+        )
+
+
+@pytest.mark.parametrize(
+    "candidate_parameters_sha256",
+    [
+        "19279a30b53e0137105fec77cd9331fa4f32d7ee6900b518f1bf2ad6133e8a83",
+        "f" * 64,
+    ],
+    ids=["v1-parameters", "arbitrary-valid-sha256"],
+)
+def test_prepare_set03_validation_bundle_rejects_unbound_candidate_parameters_hash(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    candidate_parameters_sha256: str,
+) -> None:
+    from ops.evidence import prepare_utfpr_set03_validation as command
+
+    fixture = _write_fixture(tmp_path)
+    _rewrite_cache_manifest(
+        fixture.cache_dir,
+        {"candidate_parameters_sha256": candidate_parameters_sha256},
+    )
+    monkeypatch.setattr(
+        command,
+        "load_utfpr_pilot_config",
+        lambda path, *, set_id: SimpleNamespace(
+            source_hash=sha256_file(path),
+            min_anchor_coverage=0.90,
+            ambiguity_coverage_margin=0.05,
+        ),
+    )
+
+    with pytest.raises(ValueError, match="candidate_parameters_sha256"):
+        command.prepare_set03_validation_bundle(
+            fixture.config_path,
+            parameters_path=fixture.parameters_path,
+            cache_dir=fixture.cache_dir,
+            truth_path=fixture.truth_path,
+            output_dir=fixture.output_dir,
+        )
+
+
+def test_prepare_set03_validation_bundle_rejects_calibration_config_hash_drift(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ops.evidence import prepare_utfpr_set03_validation as command
+
+    fixture = _write_fixture(tmp_path)
+    _rewrite_cache_manifest(fixture.cache_dir, {"calibration_config_hash": "f" * 64})
+    monkeypatch.setattr(
+        command,
+        "load_utfpr_pilot_config",
+        lambda path, *, set_id: SimpleNamespace(
+            source_hash=sha256_file(path),
+            min_anchor_coverage=0.90,
+            ambiguity_coverage_margin=0.05,
+        ),
+    )
+
+    with pytest.raises(ValueError, match="calibration_config_hash"):
+        command.prepare_set03_validation_bundle(
+            fixture.config_path,
+            parameters_path=fixture.parameters_path,
             cache_dir=fixture.cache_dir,
             truth_path=fixture.truth_path,
             output_dir=fixture.output_dir,
@@ -426,6 +506,7 @@ def test_prepare_set03_validation_bundle_rejects_v2_semantic_drift(
     with pytest.raises(ValueError, match=field_name):
         command.prepare_set03_validation_bundle(
             fixture.config_path,
+            parameters_path=fixture.parameters_path,
             cache_dir=fixture.cache_dir,
             truth_path=fixture.truth_path,
             output_dir=fixture.output_dir,
@@ -452,6 +533,7 @@ def test_prepare_set03_validation_bundle_rejects_nonfrozen_ambiguity_margin(
     with pytest.raises(ValueError, match="ambiguity_coverage_margin"):
         command.prepare_set03_validation_bundle(
             fixture.config_path,
+            parameters_path=fixture.parameters_path,
             cache_dir=fixture.cache_dir,
             truth_path=fixture.truth_path,
             output_dir=fixture.output_dir,
@@ -488,6 +570,7 @@ def test_prepare_set03_validation_bundle_rejects_clip_drift(
     with pytest.raises(ValueError, match="candidate cache clip"):
         command.prepare_set03_validation_bundle(
             fixture.config_path,
+            parameters_path=fixture.parameters_path,
             cache_dir=fixture.cache_dir,
             truth_path=fixture.truth_path,
             output_dir=fixture.output_dir,
@@ -499,11 +582,13 @@ class _Fixture:
         self,
         *,
         config_path: Path,
+        parameters_path: Path,
         cache_dir: Path,
         truth_path: Path,
         output_dir: Path,
     ) -> None:
         self.config_path = config_path
+        self.parameters_path = parameters_path
         self.cache_dir = cache_dir
         self.truth_path = truth_path
         self.output_dir = output_dir
@@ -512,6 +597,11 @@ class _Fixture:
 def _write_fixture(tmp_path: Path, *, uncovered_tracker_id: int = 2) -> _Fixture:
     config_path = tmp_path / "utfpr_evidence.yaml"
     config_path.write_text("frozen-config\n", encoding="utf-8")
+    parameters_path = (
+        Path(__file__).resolve().parents[5]
+        / "data/tests/utfpr_set03_metric_candidate.yaml"
+    )
+    parameters = load_utfpr_metric_candidate_parameters(parameters_path)
     truth_path = tmp_path / "Set03_video01.xml"
     truth_path.write_text(
         """<GroundTruthRoot><gtruth>
@@ -581,8 +671,16 @@ def _write_fixture(tmp_path: Path, *, uncovered_tracker_id: int = 2) -> _Fixture
             "asset_manifest_sha256": "3" * 64,
             "lanes_sha256": "4" * 64,
             "matrix_sha256": "5" * 64,
-            "candidate_parameters_sha256": "6" * 64,
-            "calibration_config_hash": "7" * 64,
+            "candidate_parameters_sha256": parameters.source_sha256,
+            "calibration_config_hash": canonical_hash(
+                metric_candidate_calibration_config_payload(
+                    parameters,
+                    utfpr_config_sha256=sha256_file(config_path),
+                    asset_manifest_sha256="3" * 64,
+                    lanes_sha256="4" * 64,
+                    matrix_sha256="5" * 64,
+                )
+            ),
             "detector_config": {"model_name": "yolo11n.pt"},
             "tracker_config": {"type": "ByteTrack", "frame_rate": 30.15},
             "command": "fixture",
@@ -590,6 +688,7 @@ def _write_fixture(tmp_path: Path, *, uncovered_tracker_id: int = 2) -> _Fixture
     )
     return _Fixture(
         config_path=config_path,
+        parameters_path=parameters_path,
         cache_dir=cache_dir,
         truth_path=truth_path,
         output_dir=tmp_path / "validation-bundle",

@@ -10,6 +10,7 @@ locked_test_contract:
   test_sets:
     Set02:
       split: test
+      geometry_bindings: null
       eligible_cohort:
         truth_count: null
         sha256: null
@@ -20,6 +21,7 @@ locked_test_contract:
         configuration_hash: null
     Set04:
       split: test
+      geometry_bindings: null
       eligible_cohort:
         truth_count: null
         sha256: null
@@ -30,6 +32,7 @@ locked_test_contract:
         configuration_hash: null
     Set05:
       split: test
+      geometry_bindings: null
       eligible_cohort:
         truth_count: null
         sha256: null
@@ -70,4 +73,4 @@ locked_test_contract:
     require_parameters_frozen: true
     require_eligible_cohort_frozen: true
     require_test_access_authorized: true
-contract_sha256: 2f4f3bd7978071aef36a64ac66388cd1fc9f6b8b0015c60419c4087a45b32ead
+contract_sha256: d333ab66e133d42248c67238279a578c629f5bf7b8b387b4ee47f62f8fd7be36

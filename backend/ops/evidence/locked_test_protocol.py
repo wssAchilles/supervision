@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
@@ -34,7 +34,8 @@ _CONTRACT_FIELDS = frozenset(
         "preflight_gates",
     }
 )
-_SET_FIELDS = frozenset({"split", "eligible_cohort", "bindings"})
+_LEGACY_SET_FIELDS = frozenset({"split", "eligible_cohort", "bindings"})
+_SET_FIELDS = _LEGACY_SET_FIELDS | {"geometry_bindings"}
 _COHORT_FIELDS = frozenset({"truth_count", "sha256"})
 _BINDING_FIELDS = frozenset(
     {
@@ -69,6 +70,14 @@ _ALGORITHM_FREEZE_FIELDS = frozenset(
         "observation_cache_hash",
     }
 )
+_ALGORITHM_FREEZE_RECEIPT_FIELDS = frozenset(
+    {"schema_version", "algorithm_freeze", "algorithm_freeze_sha256"}
+)
+_GEOMETRY_PARTITIONS = {
+    "Set02": frozenset({"Set02a", "Set02b"}),
+    "Set04": frozenset({"Set04"}),
+    "Set05": frozenset({"Set05"}),
+}
 _TEST_ACCESS_POLICY_FIELDS = frozenset(
     {
         "state",
@@ -149,6 +158,61 @@ class AlgorithmFreezeContract:
 
 
 @dataclass(frozen=True)
+class AlgorithmFreezeReceipt:
+    schema_version: int
+    algorithm_freeze: AlgorithmFreezeContract
+    algorithm_freeze_sha256: str
+    source_path: Path = field(compare=False, repr=False)
+    source_hash: str = field(compare=False, repr=False)
+
+    @classmethod
+    def from_yaml(
+        cls,
+        path: Path,
+        *,
+        expected_source_hash: str | None = None,
+    ) -> AlgorithmFreezeReceipt:
+        if expected_source_hash is not None:
+            _require_sha256(expected_source_hash, "expected_source_hash")
+        try:
+            source_path, source = _read_regular_file_without_symlinks(path)
+        except OSError as exc:
+            raise ValueError(f"invalid algorithm freeze receipt YAML: {path}") from exc
+        source_hash = hashlib.sha256(source).hexdigest()
+        if expected_source_hash is not None and source_hash != expected_source_hash:
+            raise ValueError("algorithm freeze receipt source hash mismatch")
+        try:
+            payload = _mapping(
+                yaml.load(source.decode("utf-8"), Loader=_UniqueKeyLoader),
+                "algorithm freeze receipt",
+            )
+        except (UnicodeError, yaml.YAMLError) as exc:
+            raise ValueError(f"invalid algorithm freeze receipt YAML: {path}") from exc
+        _require_exact_fields(
+            payload,
+            _ALGORITHM_FREEZE_RECEIPT_FIELDS,
+            "algorithm freeze receipt",
+        )
+        schema_version = _integer(payload["schema_version"], "schema_version")
+        if schema_version != 1:
+            raise ValueError("algorithm freeze receipt schema_version must be 1")
+        algorithm_freeze = _parse_algorithm_freeze_contract(payload["algorithm_freeze"])
+        freeze_hash = _sha256_text(
+            payload["algorithm_freeze_sha256"],
+            "algorithm_freeze_sha256",
+        )
+        if freeze_hash != canonical_hash(asdict(algorithm_freeze)):
+            raise ValueError("algorithm_freeze_sha256 mismatch")
+        return cls(
+            schema_version=schema_version,
+            algorithm_freeze=algorithm_freeze,
+            algorithm_freeze_sha256=freeze_hash,
+            source_path=source_path,
+            source_hash=source_hash,
+        )
+
+
+@dataclass(frozen=True)
 class TestAccessPolicy:
     state: str = "blocked"
     algorithm_freeze: AlgorithmFreezeContract | None = None
@@ -217,6 +281,7 @@ def validate_test_access(
 @dataclass(frozen=True)
 class LockedSetContract:
     split: str
+    geometry_bindings: Mapping[str, str] | None
     eligible_truth_count: int | None
     eligible_cohort_sha256: str | None
     formal_protocol_hash: str | None
@@ -239,6 +304,18 @@ class LockedSetContract:
             "configuration_hash",
         ):
             _require_optional_sha256(getattr(self, field_name), field_name)
+        if self.geometry_bindings is not None:
+            if not isinstance(self.geometry_bindings, Mapping) or not all(
+                isinstance(key, str) for key in self.geometry_bindings
+            ):
+                raise ValueError("geometry_bindings must be null or a mapping")
+            for partition, digest in self.geometry_bindings.items():
+                _require_sha256(digest, f"{partition} geometry binding")
+            object.__setattr__(
+                self,
+                "geometry_bindings",
+                MappingProxyType(dict(self.geometry_bindings)),
+            )
 
 
 @dataclass(frozen=True)
@@ -277,12 +354,27 @@ class LockedTestProtocol:
             for set_contract in self.test_sets.values()
         ):
             raise ValueError("test_sets must contain LockedSetContract values")
+        if not isinstance(self.test_access_policy, TestAccessPolicy):
+            raise ValueError("test_access_policy must be TestAccessPolicy")
+        for set_id, set_contract in self.test_sets.items():
+            expected = _GEOMETRY_PARTITIONS[set_id]
+            actual = (
+                frozenset(set_contract.geometry_bindings)
+                if set_contract.geometry_bindings is not None
+                else frozenset()
+            )
+            if actual != expected and (
+                set_contract.geometry_bindings is not None
+                or self.test_access_policy.state == "released"
+            ):
+                expected_names = " and ".join(sorted(expected))
+                raise ValueError(
+                    f"{set_id} geometry bindings must declare {expected_names}"
+                )
         _require_sha256(
             self.metric_admission_contract_hash,
             "metric_admission_contract_hash",
         )
-        if not isinstance(self.test_access_policy, TestAccessPolicy):
-            raise ValueError("test_access_policy must be TestAccessPolicy")
         if self.test_access_policy.historical_frozen_run_index_superseded_by != self.protocol_id:
             raise ValueError("historical frozen run index superseded_by must match protocol_id")
         if self.minimum_matched_per_set != _MINIMUM_MATCHED_PER_SET:
@@ -336,7 +428,7 @@ class LockedTestProtocol:
         set_contracts: dict[str, LockedSetContract] = {}
         for set_id in _TEST_SETS:
             set_payload = _mapping(test_sets[set_id], f"locked test set {set_id}")
-            _require_exact_fields(set_payload, _SET_FIELDS, f"locked test set {set_id}")
+            _require_locked_set_fields(set_payload, f"locked test set {set_id}")
             cohort = _mapping(
                 set_payload["eligible_cohort"],
                 f"locked test set {set_id} eligible cohort",
@@ -357,6 +449,10 @@ class LockedTestProtocol:
             )
             set_contracts[set_id] = LockedSetContract(
                 split=_text(set_payload["split"], f"{set_id} split"),
+                geometry_bindings=_optional_geometry_bindings(
+                    set_payload.get("geometry_bindings"),
+                    set_id,
+                ),
                 eligible_truth_count=_optional_positive_integer(
                     cohort["truth_count"],
                     f"{set_id} eligible cohort truth_count",
@@ -444,37 +540,7 @@ def _parse_test_access_policy(value: object) -> TestAccessPolicy:
     freeze_payload = payload["algorithm_freeze"]
     algorithm_freeze: AlgorithmFreezeContract | None = None
     if freeze_payload is not None:
-        freeze = _mapping(freeze_payload, "algorithm freeze contract")
-        _require_exact_fields(freeze, _ALGORITHM_FREEZE_FIELDS, "algorithm freeze contract")
-        algorithm_freeze = AlgorithmFreezeContract(
-            point_estimator_hash=_sha256_text(
-                freeze["point_estimator_hash"],
-                "point_estimator_hash",
-            ),
-            interval_calibration_hash=_sha256_text(
-                freeze["interval_calibration_hash"],
-                "interval_calibration_hash",
-            ),
-            association_hash=_sha256_text(freeze["association_hash"], "association_hash"),
-            statistical_protocol_hash=_sha256_text(
-                freeze["statistical_protocol_hash"],
-                "statistical_protocol_hash",
-            ),
-            git_commit=_text(freeze["git_commit"], "git_commit"),
-            dependency_lock_hash=_sha256_text(
-                freeze["dependency_lock_hash"],
-                "dependency_lock_hash",
-            ),
-            model_weights_hash=_sha256_text(
-                freeze["model_weights_hash"],
-                "model_weights_hash",
-            ),
-            geometry_hash=_sha256_text(freeze["geometry_hash"], "geometry_hash"),
-            observation_cache_hash=_sha256_text(
-                freeze["observation_cache_hash"],
-                "observation_cache_hash",
-            ),
-        )
+        algorithm_freeze = _parse_algorithm_freeze_contract(freeze_payload)
     historical = _mapping(
         payload["historical_frozen_run_index"],
         "historical frozen run index",
@@ -589,6 +655,17 @@ def validate_locked_test_preflight(
             expected=protocol.metric_admission_contract_hash,
             actual=set_state.get("metric_admission_contract_hash"),
         )
+        _validate_optional_binding(
+            errors,
+            set_id,
+            label="geometry bindings",
+            expected=(
+                dict(set_contract.geometry_bindings)
+                if set_contract.geometry_bindings is not None
+                else None
+            ),
+            actual=set_state.get("geometry_bindings"),
+        )
         for label, field_name in (
             ("formal protocol hash", "formal_protocol_hash"),
             ("statistical protocol hash", "statistical_protocol_hash"),
@@ -669,6 +746,52 @@ def _mapping(value: object, label: str) -> dict[str, Any]:
     return value
 
 
+def _parse_algorithm_freeze_contract(value: object) -> AlgorithmFreezeContract:
+    freeze = _mapping(value, "algorithm freeze contract")
+    _require_exact_fields(freeze, _ALGORITHM_FREEZE_FIELDS, "algorithm freeze contract")
+    return AlgorithmFreezeContract(
+        point_estimator_hash=_sha256_text(
+            freeze["point_estimator_hash"],
+            "point_estimator_hash",
+        ),
+        interval_calibration_hash=_sha256_text(
+            freeze["interval_calibration_hash"],
+            "interval_calibration_hash",
+        ),
+        association_hash=_sha256_text(freeze["association_hash"], "association_hash"),
+        statistical_protocol_hash=_sha256_text(
+            freeze["statistical_protocol_hash"],
+            "statistical_protocol_hash",
+        ),
+        git_commit=_text(freeze["git_commit"], "git_commit"),
+        dependency_lock_hash=_sha256_text(
+            freeze["dependency_lock_hash"],
+            "dependency_lock_hash",
+        ),
+        model_weights_hash=_sha256_text(
+            freeze["model_weights_hash"],
+            "model_weights_hash",
+        ),
+        geometry_hash=_sha256_text(freeze["geometry_hash"], "geometry_hash"),
+        observation_cache_hash=_sha256_text(
+            freeze["observation_cache_hash"],
+            "observation_cache_hash",
+        ),
+    )
+
+
+def _optional_geometry_bindings(
+    value: object,
+    set_id: str,
+) -> Mapping[str, str] | None:
+    if value is None:
+        return None
+    bindings = _mapping(value, f"{set_id} geometry bindings")
+    for partition, digest in bindings.items():
+        _require_sha256(digest, f"{partition} geometry binding")
+    return MappingProxyType(dict(bindings))
+
+
 def _require_exact_fields(
     payload: Mapping[str, object],
     expected: frozenset[str],
@@ -680,6 +803,12 @@ def _require_exact_fields(
         raise ValueError(f"{label} has missing fields: {', '.join(missing)}")
     if unexpected:
         raise ValueError(f"{label} has unexpected fields: {', '.join(unexpected)}")
+
+
+def _require_locked_set_fields(payload: Mapping[str, object], label: str) -> None:
+    fields = frozenset(payload)
+    if fields not in {_LEGACY_SET_FIELDS, _SET_FIELDS}:
+        _require_exact_fields(payload, _SET_FIELDS, label)
 
 
 def _text(value: object, field_name: str) -> str:

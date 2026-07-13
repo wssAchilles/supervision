@@ -75,6 +75,33 @@ _FORMAL_STATE_FIELDS = {
     "finalized_at",
 }
 
+_LOCKED_TEST_PROTOCOL_PROVENANCE_FIELDS = frozenset(
+    {"protocol_id", "contract_sha256", "source_hash"}
+)
+_ALGORITHM_FREEZE_PROVENANCE_FIELDS = frozenset(
+    {"sha256", "receipt_schema_version", "receipt_source_hash", "actual_anchors"}
+)
+_ALGORITHM_FREEZE_ACTUAL_ANCHOR_FIELDS = frozenset(
+    {
+        "git_commit",
+        "dependency_lock_hash",
+        "model_weights_hash",
+        "geometry_hash",
+        "point_estimator_hash",
+        "association_hash",
+        "observation_cache_hash",
+    }
+)
+_TOP_LEVEL_FREEZE_ANCHORS = frozenset(
+    {
+        "git_commit",
+        "dependency_lock_hash",
+        "model_weights_hash",
+        "association_hash",
+        "observation_cache_hash",
+    }
+)
+
 
 @dataclass(frozen=True)
 class ExpectedIntervalCalibration:
@@ -697,6 +724,7 @@ def verify_run(
     require_formal: bool = False,
     expected_policy: EvidenceAcceptancePolicy | None = None,
     expected_interval_calibration: ExpectedIntervalCalibration | None = None,
+    expected_provenance: Mapping[str, object] | None = None,
 ) -> list[str]:
     manifest_path = run_dir / "manifest.json"
     if run_dir.is_symlink():
@@ -710,6 +738,12 @@ def verify_run(
     except ValueError as exc:
         return [str(exc)]
     errors: list[str] = []
+    if expected_provenance is not None:
+        for field_name, expected_value in sorted(expected_provenance.items()):
+            if manifest.get(field_name) != expected_value:
+                errors.append(
+                    f"provenance field differs from external anchor: {field_name}"
+                )
     manifest_formal_state = manifest_has_formal_state(manifest)
     formal_state = manifest_formal_state or require_formal
     if require_formal and manifest.get("formal") is not True:
@@ -749,6 +783,7 @@ def verify_run(
                 and configuration.get("dataset_split") == "test"
             )
             if formal_utfpr_test_interval:
+                errors.extend(_validate_locked_test_provenance(manifest))
                 if require_formal and expected_interval_calibration is None:
                     errors.append(
                         "formal UTFPR test interval run requires external calibration context",
@@ -1109,6 +1144,61 @@ def _is_lower_sha256(value: object) -> bool:
         and len(value) == 64
         and all(character in "0123456789abcdef" for character in value)
     )
+
+
+def _validate_locked_test_provenance(manifest: Mapping[str, object]) -> list[str]:
+    errors: list[str] = []
+    locked = manifest.get("locked_test_protocol")
+    if not isinstance(locked, Mapping):
+        errors.append(
+            "formal UTFPR test interval run requires locked_test_protocol provenance"
+        )
+    elif frozenset(locked) != _LOCKED_TEST_PROTOCOL_PROVENANCE_FIELDS:
+        errors.append("locked_test_protocol fields differ from schema version 1")
+    else:
+        protocol_id = locked.get("protocol_id")
+        if not isinstance(protocol_id, str) or not protocol_id:
+            errors.append("locked_test_protocol protocol_id must be a non-empty string")
+        for field_name in ("contract_sha256", "source_hash"):
+            if not _is_lower_sha256(locked.get(field_name)):
+                errors.append(f"locked_test_protocol {field_name} must be a lowercase SHA256")
+
+    freeze = manifest.get("algorithm_freeze")
+    if not isinstance(freeze, Mapping):
+        errors.append("formal UTFPR test interval run requires algorithm_freeze provenance")
+        return errors
+    if frozenset(freeze) != _ALGORITHM_FREEZE_PROVENANCE_FIELDS:
+        errors.append("algorithm_freeze fields differ from schema version 1")
+        return errors
+    if not _is_lower_sha256(freeze.get("sha256")):
+        errors.append("algorithm_freeze sha256 must be a lowercase SHA256")
+    if freeze.get("receipt_schema_version") != 1:
+        errors.append("algorithm_freeze receipt_schema_version must be integer 1")
+    if not _is_lower_sha256(freeze.get("receipt_source_hash")):
+        errors.append("algorithm_freeze receipt_source_hash must be a lowercase SHA256")
+
+    anchors = freeze.get("actual_anchors")
+    if not isinstance(anchors, Mapping) or frozenset(anchors) != (
+        _ALGORITHM_FREEZE_ACTUAL_ANCHOR_FIELDS
+    ):
+        errors.append("algorithm_freeze actual_anchors fields differ from schema version 1")
+        return errors
+    git_commit = anchors.get("git_commit")
+    if (
+        not isinstance(git_commit, str)
+        or len(git_commit) not in {40, 64}
+        or any(character not in "0123456789abcdef" for character in git_commit)
+    ):
+        errors.append("algorithm_freeze git_commit must be a lowercase Git digest")
+    for field_name in sorted(_ALGORITHM_FREEZE_ACTUAL_ANCHOR_FIELDS - {"git_commit"}):
+        if not _is_lower_sha256(anchors.get(field_name)):
+            errors.append(f"algorithm_freeze {field_name} must be a lowercase SHA256")
+    for field_name in sorted(_TOP_LEVEL_FREEZE_ANCHORS):
+        if anchors.get(field_name) != manifest.get(field_name):
+            errors.append(
+                f"algorithm_freeze {field_name} differs from manifest provenance"
+            )
+    return errors
 
 
 def aggregate_ablation_runs(run_dirs: Iterable[Path], output_dir: Path) -> None:

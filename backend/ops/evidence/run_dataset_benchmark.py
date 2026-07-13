@@ -32,6 +32,7 @@ from ops.evidence.core import (
     verify_run,
     write_evidence_run,
 )
+from ops.evidence.fetch_drive_asset import _parse_manifest
 from ops.evidence.formal import (
     FormalRunProtocol,
     finalize_evidence_run,
@@ -40,9 +41,15 @@ from ops.evidence.formal import (
     validate_formal_preflight,
     validate_formal_provenance,
 )
-from ops.evidence.frozen_run_index import FrozenRunIndex, authorize_frozen_test_set
+from ops.evidence.frozen_run_index import (
+    FrozenRunIndex,
+    _read_regular_file_without_symlinks,
+    authorize_frozen_test_set,
+)
 from ops.evidence.locked_test_protocol import (
+    _GEOMETRY_PARTITIONS,
     AlgorithmFreezeContract,
+    AlgorithmFreezeReceipt,
     LockedTestProtocol,
     validate_test_access,
 )
@@ -88,7 +95,10 @@ _BUNDLE_MANIFEST_FIELDS = {
     "metric_speed_admitted",
     "metric_units",
 }
-_BUNDLE_MANIFEST_OPTIONAL_FIELDS = {"metric_admission_contract_hash"}
+_BUNDLE_MANIFEST_OPTIONAL_FIELDS = {
+    "candidate_parameters_sha256",
+    "metric_admission_contract_hash",
+}
 _INTERVAL_AGGREGATION = {
     "window": "inclusive_frame_start_frame_end",
     "validity": "physics_valid",
@@ -96,6 +106,7 @@ _INTERVAL_AGGREGATION = {
     "window_statistic": "median_of_frame_medians",
     "tracklet_scope": "tracklet_parent_connected_component",
 }
+_GEOMETRY_MANIFEST_NAME = "utfpr_public_assets.yaml"
 
 
 @dataclass(frozen=True)
@@ -109,6 +120,7 @@ class _BundleAdmission:
     truth_events_hash: str
     association_path: Path
     association_hash: str
+    point_estimator_hash: str | None
     metric_admission_contract_hash: str | None
 
 
@@ -124,7 +136,6 @@ def run_dataset_benchmark(
     argv: Sequence[str] | None = None,
     *,
     authorize_test_access: Callable[[FormalRunProtocol], None] | None = None,
-    observed_algorithm_freeze: AlgorithmFreezeContract | None = None,
 ) -> Path:
     parser = argparse.ArgumentParser(description="Run one benchmark split across all bundles")
     parser.add_argument("--config", type=Path, required=True)
@@ -137,6 +148,8 @@ def run_dataset_benchmark(
     parser.add_argument("--frozen-run-index", type=Path)
     parser.add_argument("--locked-test-protocol", type=Path)
     parser.add_argument("--locked-test-protocol-source-hash")
+    parser.add_argument("--algorithm-freeze-receipt", type=Path)
+    parser.add_argument("--algorithm-freeze-receipt-source-hash")
     args = parser.parse_args(argv)
     if args.split == "test" and args.formal_protocol is None:
         parser.error("--split test requires --formal-protocol")
@@ -150,6 +163,10 @@ def run_dataset_benchmark(
             parser.error("--split test requires --locked-test-protocol")
         if args.locked_test_protocol_source_hash is None:
             parser.error("--split test requires --locked-test-protocol-source-hash")
+        if args.algorithm_freeze_receipt is None:
+            parser.error("--split test requires --algorithm-freeze-receipt")
+        if args.algorithm_freeze_receipt_source_hash is None:
+            parser.error("--split test requires --algorithm-freeze-receipt-source-hash")
         if args.statistical_protocol is not None:
             parser.error("--statistical-protocol is not valid for --split test")
     else:
@@ -160,23 +177,39 @@ def run_dataset_benchmark(
     if args.split != "test" and (
         args.locked_test_protocol is not None
         or args.locked_test_protocol_source_hash is not None
+        or args.algorithm_freeze_receipt is not None
+        or args.algorithm_freeze_receipt_source_hash is not None
     ):
-        parser.error("locked test protocol anchors are only valid for --split test")
+        parser.error("locked test anchors are only valid for --split test")
 
     repo_root = Path(__file__).resolve().parents[3]
     protocol: FormalRunProtocol | None = None
     locked_protocol: LockedTestProtocol | None = None
+    freeze_receipt: AlgorithmFreezeReceipt | None = None
+    freeze: AlgorithmFreezeContract | None = None
     frozen_index: FrozenRunIndex | None = None
+    repository_state: Mapping[str, Any] | None = None
+    geometry_bindings: dict[str, dict[str, str]] | None = None
+    expected_geometry: dict[str, dict[str, str]] | None = None
+    actual_freeze_anchors: dict[str, str] = {}
+    expected_locked_provenance: dict[str, object] | None = None
     if args.split == "test":
         assert args.locked_test_protocol is not None
         assert args.locked_test_protocol_source_hash is not None
+        assert args.algorithm_freeze_receipt is not None
+        assert args.algorithm_freeze_receipt_source_hash is not None
         locked_protocol = LockedTestProtocol.from_yaml(
             args.locked_test_protocol,
             expected_source_hash=args.locked_test_protocol_source_hash,
         )
+        freeze_receipt = AlgorithmFreezeReceipt.from_yaml(
+            args.algorithm_freeze_receipt,
+            expected_source_hash=args.algorithm_freeze_receipt_source_hash,
+        )
+        freeze = freeze_receipt.algorithm_freeze
         if not validate_test_access(
             locked_protocol.test_access_policy,
-            observed_algorithm_freeze,
+            freeze,
         ):
             raise PermissionError("test access policy is not released or bindings mismatch")
         assert args.formal_protocol is not None
@@ -188,9 +221,6 @@ def run_dataset_benchmark(
         ):
             raise ValueError("formal test protocol is not frozen and authorized")
         contract_hash = protocol.statistical_protocol_hash
-        freeze = locked_protocol.test_access_policy.algorithm_freeze
-        if freeze is None:
-            raise PermissionError("released test access policy requires algorithm freeze")
         if contract_hash is None or freeze.statistical_protocol_hash != contract_hash:
             raise ValueError(
                 "formal statistical protocol differs from algorithm freeze external contract anchor"
@@ -209,6 +239,40 @@ def run_dataset_benchmark(
             elif authorized_index.source_hash != frozen_index.source_hash:
                 raise ValueError("frozen run index changed during authorization")
 
+        if args.model.is_symlink() or not args.model.is_file():
+            raise ValueError(f"model must be a regular file: {args.model}")
+        repository_state = repository_provenance(
+            repo_root,
+            config={},
+            model_path=args.model,
+        )
+        if repository_state.get("git_dirty") is not False:
+            raise SystemExit("formal run requires git_dirty=false")
+        geometry_bindings = _load_locked_geometry_bindings(
+            args.config.parent / _GEOMETRY_MANIFEST_NAME
+        )
+        expected_geometry = {
+            set_id: dict(set_contract.geometry_bindings or {})
+            for set_id, set_contract in locked_protocol.test_sets.items()
+        }
+        if geometry_bindings != expected_geometry:
+            raise ValueError("geometry bindings differ from locked test protocol")
+        actual_freeze_anchors.update(
+            {
+                "git_commit": _required_text(repository_state.get("git_commit"), "git_commit"),
+                "dependency_lock_hash": _sha256_value(
+                    repository_state.get("dependency_lock_hash"),
+                    "dependency_lock_hash",
+                ),
+                "model_weights_hash": _sha256_value(
+                    repository_state.get("model_weights_hash"),
+                    "model_weights_hash",
+                ),
+                "geometry_hash": canonical_hash(geometry_bindings),
+            }
+        )
+        _validate_algorithm_freeze_bindings(freeze, actual_freeze_anchors)
+
     selected = tuple(
         sorted(
             load_utfpr_dataset_sets(args.config, split=args.split),
@@ -220,14 +284,14 @@ def run_dataset_benchmark(
     configuration = _dataset_configuration(args.split, selected)
     if protocol is None and args.formal_protocol is not None:
         protocol = FormalRunProtocol.from_yaml(args.formal_protocol)
-    repository_state: Mapping[str, Any] | None = None
     formal_fields: dict[str, Any] = {}
     if protocol is not None:
-        repository_state = repository_provenance(
-            repo_root,
-            config=configuration,
-            include_asset_hashes=False,
-        )
+        if repository_state is None:
+            repository_state = repository_provenance(
+                repo_root,
+                config=configuration,
+                include_asset_hashes=False,
+            )
         errors = validate_formal_preflight(
             repository_state,
             protocol,
@@ -258,9 +322,12 @@ def run_dataset_benchmark(
     run_dirs: list[Path] = []
     try:
         _recheck_frozen_run_index(frozen_index)
+        _recheck_locked_test_anchors(locked_protocol, freeze_receipt)
         if args.model.is_symlink() or not args.model.is_file():
             raise ValueError(f"model must be a regular file: {args.model}")
         model_hash = sha256_file(args.model)
+        if freeze is not None and model_hash != freeze.model_weights_hash:
+            raise ValueError("model_weights_hash differs from algorithm freeze")
         config_source_hash = sha256_file(args.config)
         _recheck_frozen_run_index(frozen_index)
         admissions = _admit_bundles(
@@ -280,7 +347,19 @@ def run_dataset_benchmark(
         association_hashes = _ordered_map(
             (item.canonical_clip, item.association_hash) for item in admissions
         )
+        observation_cache_hashes = _ordered_map(
+            (item.canonical_clip, item.cache_hash) for item in admissions
+        )
+        dataset_file_hashes = _ordered_map(
+            (item.canonical_clip, item.bundle_manifest_hash) for item in admissions
+        )
+        _require_same_map_keys(
+            observation_cache_hashes,
+            association_hashes,
+            dataset_file_hashes,
+        )
         association_hash = canonical_hash(association_hashes)
+        observation_cache_hash = canonical_hash(observation_cache_hashes)
         if protocol is not None and association_hash != protocol.association_hash:
             raise SystemExit("formal association_hash differs from admitted bundle associations")
         metric_admission_contract_hash = _common_metric_admission_contract_hash(admissions)
@@ -291,20 +370,12 @@ def run_dataset_benchmark(
             raise SystemExit(
                 "formal metric admission contract differs from admitted bundles"
             )
+        point_estimator_hash = (
+            _common_point_estimator_hash(admissions) if freeze is not None else None
+        )
 
-        loaded = _load_bundle_inputs(admissions)
-        observation_cache_hashes = _ordered_map(
-            (item.admission.canonical_clip, item.admission.cache_hash) for item in loaded
-        )
-        dataset_file_hashes = _ordered_map(
-            (item.canonical_clip, item.bundle_manifest_hash) for item in admissions
-        )
-        _require_same_map_keys(
-            observation_cache_hashes,
-            association_hashes,
-            dataset_file_hashes,
-        )
-        observation_cache_hash = canonical_hash(observation_cache_hashes)
+        _recheck_frozen_run_index(frozen_index)
+        _recheck_locked_test_anchors(locked_protocol, freeze_receipt)
         command_values = (
             sys.argv
             if argv is None
@@ -317,10 +388,42 @@ def run_dataset_benchmark(
             observation_cache_hash=observation_cache_hash,
             command=" ".join(shlex.quote(value) for value in command_values),
             random_seed=0,
-            repository_state=repository_state,
+            repository_state=(repository_state if freeze is None else None),
         )
         if base_provenance.get("model_weights_hash") != model_hash:
             raise ValueError("model changed after bundle admission")
+        if freeze is not None:
+            if base_provenance.get("git_dirty") is not False:
+                raise SystemExit("formal run requires git_dirty=false")
+            assert expected_geometry is not None
+            geometry_bindings = _load_locked_geometry_bindings(
+                args.config.parent / _GEOMETRY_MANIFEST_NAME
+            )
+            if geometry_bindings != expected_geometry:
+                raise ValueError("geometry bindings differ from locked test protocol")
+            actual_freeze_anchors = {
+                "git_commit": _required_text(
+                    base_provenance.get("git_commit"),
+                    "git_commit",
+                ),
+                "dependency_lock_hash": _sha256_value(
+                    base_provenance.get("dependency_lock_hash"),
+                    "dependency_lock_hash",
+                ),
+                "model_weights_hash": _sha256_value(
+                    base_provenance.get("model_weights_hash"),
+                    "model_weights_hash",
+                ),
+                "geometry_hash": canonical_hash(geometry_bindings),
+                "point_estimator_hash": _required_text(
+                    point_estimator_hash,
+                    "point_estimator_hash",
+                ),
+                "association_hash": association_hash,
+                "observation_cache_hash": observation_cache_hash,
+            }
+            _validate_algorithm_freeze_bindings(freeze, actual_freeze_anchors)
+        loaded = _load_bundle_inputs(admissions)
         base_provenance.update(
             {
                 "configuration": configuration,
@@ -336,6 +439,22 @@ def run_dataset_benchmark(
         base_provenance["metric_admission_contract_hash"] = (
             metric_admission_contract_hash
         )
+        if locked_protocol is not None:
+            assert freeze_receipt is not None
+            expected_locked_provenance = {
+                "locked_test_protocol": {
+                    "protocol_id": locked_protocol.protocol_id,
+                    "contract_sha256": locked_protocol.contract_sha256,
+                    "source_hash": locked_protocol.source_hash,
+                },
+                "algorithm_freeze": {
+                    "sha256": freeze_receipt.algorithm_freeze_sha256,
+                    "receipt_schema_version": freeze_receipt.schema_version,
+                    "receipt_source_hash": freeze_receipt.source_hash,
+                    "actual_anchors": dict(actual_freeze_anchors),
+                },
+            }
+            base_provenance.update(expected_locked_provenance)
         if protocol is not None:
             errors = validate_formal_provenance(base_provenance, protocol)
             if errors:
@@ -418,6 +537,7 @@ def run_dataset_benchmark(
                 require_formal=protocol is not None,
                 expected_policy=(protocol.acceptance_policy if protocol is not None else None),
                 expected_interval_calibration=expected_calibration,
+                expected_provenance=expected_locked_provenance,
             )
             verification_errors.extend(f"{run_dir.name}: {error}" for error in errors)
         if verification_errors:
@@ -473,6 +593,68 @@ def _dataset_configuration(
         "random_seed": 0,
         "interval_aggregation": dict(_INTERVAL_AGGREGATION),
     }
+
+
+def _load_locked_geometry_bindings(
+    manifest_path: Path,
+) -> dict[str, dict[str, str]]:
+    _, source = _read_regular_file_without_symlinks(manifest_path)
+    manifest = _parse_manifest(source)
+    bindings: dict[str, dict[str, str]] = {}
+    for set_id, partitions in _GEOMETRY_PARTITIONS.items():
+        bindings[set_id] = {}
+        for partition in sorted(partitions):
+            dataset_id = f"utfpr_official_{partition.lower()}_geometry"
+            binding_assets: dict[str, object] = {}
+            for suffix, role in (
+                ("lanes.xml", "official_lane_geometry"),
+                ("matrix.txt", "official_ipm_matrix"),
+            ):
+                asset_id = f"{partition}_{suffix}"
+                asset = manifest.asset(dataset_id, asset_id)
+                if asset.role != role or asset.split != "geometry_audit":
+                    raise ValueError(f"{asset_id} is not an official geometry audit asset")
+                expected_path = f"utfpr/{partition}/{suffix}"
+                if asset.local_path != expected_path:
+                    raise ValueError(f"{asset_id} geometry path differs from canonical mapping")
+                binding_assets[asset_id] = {
+                    "file_id": asset.file_id,
+                    "local_path": asset.local_path,
+                    "sha256": _sha256_value(asset.sha256, f"{asset_id} sha256"),
+                    "role": asset.role,
+                    "split": asset.split,
+                }
+            bindings[set_id][partition] = canonical_hash(
+                {"dataset_id": dataset_id, "assets": binding_assets}
+            )
+    return bindings
+
+
+def _validate_algorithm_freeze_bindings(
+    freeze: AlgorithmFreezeContract,
+    actual: Mapping[str, str],
+) -> None:
+    for field_name, actual_value in actual.items():
+        if actual_value != getattr(freeze, field_name):
+            raise ValueError(f"{field_name} differs from algorithm freeze")
+
+
+def _recheck_locked_test_anchors(
+    protocol: LockedTestProtocol | None,
+    receipt: AlgorithmFreezeReceipt | None,
+) -> None:
+    if protocol is None and receipt is None:
+        return
+    if protocol is None or receipt is None:
+        raise ValueError("locked test protocol and algorithm freeze receipt must be paired")
+    LockedTestProtocol.from_yaml(
+        protocol.source_path,
+        expected_source_hash=protocol.source_hash,
+    )
+    AlgorithmFreezeReceipt.from_yaml(
+        receipt.source_path,
+        expected_source_hash=receipt.source_hash,
+    )
 
 
 def _recheck_formal_anchors(
@@ -615,6 +797,21 @@ def _admit_bundles(
             cache_manifest.get("observation_cache_hash"),
             "observation_cache_hash",
         )
+        point_estimator_hash = _optional_sha256_value(
+            cache_manifest.get("candidate_parameters_sha256"),
+            "candidate_parameters_sha256",
+        )
+        bundle_point_estimator_hash = _optional_sha256_value(
+            manifest.get("candidate_parameters_sha256"),
+            "bundle candidate_parameters_sha256",
+        )
+        if (
+            bundle_point_estimator_hash is not None
+            and bundle_point_estimator_hash != point_estimator_hash
+        ):
+            raise ValueError(
+                "bundle candidate_parameters_sha256 differs from observation cache"
+            )
         if manifest.get("observation_cache_hash") != cache_hash:
             raise ValueError("bundle observation cache hash differs from cache manifest")
         for field_name in ("video_hash", "truth_hash"):
@@ -678,6 +875,7 @@ def _admit_bundles(
                 truth_events_hash=truth_events_hash,
                 association_path=association_path,
                 association_hash=association_hash,
+                point_estimator_hash=point_estimator_hash,
                 metric_admission_contract_hash=bundle_admission_hash,
             )
         )
@@ -825,6 +1023,23 @@ def _common_metric_admission_contract_hash(
         raise ValueError("dataset bundles disagree on metric admission contract")
     value = values.pop()
     assert value is not None
+    return value
+
+
+def _common_point_estimator_hash(admissions: Sequence[_BundleAdmission]) -> str:
+    values = {item.point_estimator_hash for item in admissions}
+    if None in values:
+        raise ValueError("formal test observation cache is missing candidate_parameters_sha256")
+    if len(values) != 1:
+        raise ValueError("formal test observation caches use different candidate parameters")
+    value = next(iter(values))
+    assert value is not None
+    return value
+
+
+def _required_text(value: object, field_name: str) -> str:
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"{field_name} must be a non-empty string")
     return value
 
 

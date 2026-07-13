@@ -38,6 +38,9 @@ nested_cv:
   purge_scope: all non-training block boundaries
   inner_candidate_selection_blocks: 3
   minimum_common_cohort_per_block: 10
+  candidate_admission_order:
+    - minimum usable measurements per candidate and block
+    - common cohort intersection across eligible candidates
 
 selection:
   primary: block_macro_mae_kmh

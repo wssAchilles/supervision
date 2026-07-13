@@ -264,6 +264,7 @@ class CandidateSelection:
     macro_end_to_end_coverage: float
     one_se_threshold_kmh: float
     common_measurement_ids_by_block: tuple[tuple[str, tuple[str, ...]], ...]
+    ineligible_candidate_ids: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -368,7 +369,11 @@ def _score_candidates(
     results: Iterable[TrialFoldResult],
     *,
     required_blocks: tuple[str, ...],
-) -> tuple[list[_CandidateScore], tuple[tuple[str, tuple[str, ...]], ...]]:
+) -> tuple[
+    list[_CandidateScore],
+    tuple[tuple[str, tuple[str, ...]], ...],
+    tuple[str, ...],
+]:
     grouped: dict[str, list[TrialFoldResult]] = {}
     for result in results:
         grouped.setdefault(result.candidate_id, []).append(result)
@@ -387,11 +392,28 @@ def _score_candidates(
                 f"candidate {candidate_id} requires exactly one result for each required block"
             )
 
+    ineligible_candidate_ids = tuple(
+        sorted(
+            candidate_id
+            for candidate_id, rows in grouped.items()
+            if any(row.n_measurements < MIN_COMMON_COHORT_PER_BLOCK for row in rows)
+        )
+    )
+    eligible_grouped = {
+        candidate_id: rows
+        for candidate_id, rows in grouped.items()
+        if candidate_id not in ineligible_candidate_ids
+    }
+    if not eligible_grouped:
+        raise ValueError(
+            "no candidate has at least 10 usable measurements in every required block"
+        )
+
     common_by_block: list[tuple[str, tuple[str, ...]]] = []
     for block_id in required_blocks:
         block_rows = [
             row
-            for candidate_rows in grouped.values()
+            for candidate_rows in eligible_grouped.values()
             for row in candidate_rows
             if row.validation_block == block_id
         ]
@@ -407,7 +429,7 @@ def _score_candidates(
 
     common_lookup = dict(common_by_block)
     scores: list[_CandidateScore] = []
-    for candidate_id, rows in grouped.items():
+    for candidate_id, rows in eligible_grouped.items():
         ordered_rows = sorted(rows, key=lambda row: required_blocks.index(row.validation_block))
         block_maes: list[float] = []
         block_rmses: list[float] = []
@@ -438,7 +460,7 @@ def _score_candidates(
                 / math.sqrt(len(block_maes)),
             )
         )
-    return scores, tuple(common_by_block)
+    return scores, tuple(common_by_block), ineligible_candidate_ids
 
 
 def _select_candidate(
@@ -448,7 +470,10 @@ def _select_candidate(
 ) -> CandidateSelection:
     rows = tuple(results)
     TrialSearchSpace.from_results(rows)
-    scores, common_by_block = _score_candidates(rows, required_blocks=required_blocks)
+    scores, common_by_block, ineligible_candidate_ids = _score_candidates(
+        rows,
+        required_blocks=required_blocks,
+    )
     best = min(
         scores,
         key=lambda score: (
@@ -482,6 +507,7 @@ def _select_candidate(
         macro_end_to_end_coverage=selected.macro_end_to_end_coverage,
         one_se_threshold_kmh=threshold,
         common_measurement_ids_by_block=common_by_block,
+        ineligible_candidate_ids=ineligible_candidate_ids,
     )
 
 
@@ -548,6 +574,10 @@ def tuning_protocol_payload() -> dict[str, object]:
             "purge_scope": "all non-training block boundaries",
             "inner_candidate_selection_blocks": 3,
             "minimum_common_cohort_per_block": MIN_COMMON_COHORT_PER_BLOCK,
+            "candidate_admission_order": [
+                "minimum usable measurements per candidate and block",
+                "common cohort intersection across eligible candidates",
+            ],
         },
         "selection": {
             "primary": "block_macro_mae_kmh",

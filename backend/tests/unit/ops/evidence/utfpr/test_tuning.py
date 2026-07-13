@@ -218,7 +218,7 @@ def test_candidate_selection_fails_closed_for_missing_or_small_blocks() -> None:
         "D3",
         measurement_ids=_measurement_ids("D3", 9),
     )
-    with pytest.raises(ValueError, match="at least 10 derived common-cohort samples"):
+    with pytest.raises(ValueError, match="no candidate has at least 10 usable measurements"):
         select_candidate(too_small)
 
 
@@ -370,10 +370,15 @@ def test_search_space_enforces_candidate_and_scalar_budgets() -> None:
 def test_candidate_selection_rejects_small_derived_common_cohort() -> None:
     first = _four_block_results("first")
     second = _four_block_results("second")
+    first[0] = _result(
+        "first",
+        "D0",
+        measurement_ids=_measurement_ids("D0", 10),
+    )
     second[0] = _result(
         "second",
         "D0",
-        measurement_ids=_measurement_ids("D0", 9),
+        measurement_ids=_measurement_ids("D0", 11)[1:],
     )
 
     with pytest.raises(ValueError, match="at least 10 derived common-cohort samples"):
@@ -486,6 +491,10 @@ def test_protocol_payload_freezes_leakage_and_search_limits() -> None:
     assert payload["nested_cv"]["purge_seconds"] == 5.0
     assert payload["nested_cv"]["purge_scope"] == "all non-training block boundaries"
     assert payload["nested_cv"]["inner_candidate_selection_blocks"] == 3
+    assert payload["nested_cv"]["candidate_admission_order"] == [
+        "minimum usable measurements per candidate and block",
+        "common cohort intersection across eligible candidates",
+    ]
     assert payload["selection"]["common_cohort"] == (
         "derived intersection of sorted measurement error IDs"
     )
@@ -560,6 +569,32 @@ def test_selection_derives_common_cohort_and_metrics_from_measurement_errors() -
     assert selected.candidate_id == "first"
     assert selected.macro_mae_kmh == pytest.approx(1.0)
     assert dict(selected.common_measurement_ids_by_block)["D0"] == common_d0
+
+
+def test_candidate_admission_precedes_common_cohort_intersection() -> None:
+    results: list[TrialFoldResult] = []
+    for prefix, counts, mae in (
+        ("gap15", (10, 23, 23, 6), 0.5),
+        ("gap20", (13, 29, 25, 10), 1.0),
+    ):
+        for candidate_index in range(4):
+            candidate_id = f"{prefix}-{candidate_index}"
+            for block, count in zip(SET01_BLOCKS, counts, strict=True):
+                results.append(
+                    _result(
+                        candidate_id,
+                        block.block_id,
+                        mae=mae + candidate_index,
+                        rmse=mae + candidate_index,
+                        measurement_ids=_measurement_ids(block.block_id, count),
+                    )
+                )
+
+    selected = select_candidate(results)
+
+    assert selected.candidate_id == "gap20-0"
+    assert selected.ineligible_candidate_ids == tuple(f"gap15-{index}" for index in range(4))
+    assert len(dict(selected.common_measurement_ids_by_block)["D3"]) == 10
 
 
 def test_candidate_definition_normalizes_signed_zero() -> None:

@@ -70,10 +70,18 @@ def test_per_lane_affine_fits_slope_and_offset() -> None:
             _sample("f", "2", 30.0, 25.0),
         ],
         mode=LaneScaleCalibrationMode.PER_LANE_AFFINE,
+        required_lane_ids=("missing", "2", "1"),
     )
 
-    assert dict(fit.lane_affines) == pytest.approx({"1": (2.0, 3.0), "2": (0.5, 10.0)})
-    assert fit.lane_affine_fallbacks == ()
+    assert dict(fit.lane_affines) == pytest.approx(
+        {
+            "1": (2.0, 3.0),
+            "2": (0.5, 10.0),
+            "missing": (fit.global_scale, 0.0),
+        }
+    )
+    assert fit.lane_affine_fallbacks == (("missing", "fewer_than_two_samples"),)
+    assert dict(fit.lane_sample_counts)["missing"] == 0
     assert fit.apply(4.0, "1") == pytest.approx(11.0)
     assert fit.apply(40.0, "2") == pytest.approx(30.0)
     assert fit.apply(4.0, "missing") == pytest.approx(4.0 * fit.global_scale)

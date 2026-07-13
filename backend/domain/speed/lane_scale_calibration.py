@@ -64,8 +64,9 @@ def fit_lane_speed_calibration(
     *,
     mode: LaneScaleCalibrationMode,
     shrinkage_strength: float = 0.0,
+    required_lane_ids: Iterable[str] = (),
 ) -> LaneSpeedCalibration:
-    """Fit scale only from the training cohort supplied by the caller."""
+    """Fit parameters only from the training cohort supplied by the caller."""
     if not isinstance(mode, LaneScaleCalibrationMode):
         raise ValueError("mode must be a LaneScaleCalibrationMode")
     shrinkage = _non_negative_finite(shrinkage_strength, "shrinkage_strength")
@@ -87,7 +88,13 @@ def fit_lane_speed_calibration(
     by_lane: dict[str, list[LaneScaleCalibrationSample]] = {}
     for row in rows:
         by_lane.setdefault(row.lane_id, []).append(row)
-    counts = tuple(sorted((lane_id, len(lane_rows)) for lane_id, lane_rows in by_lane.items()))
+    lane_ids = tuple(sorted(by_lane))
+    if mode is LaneScaleCalibrationMode.PER_LANE_AFFINE:
+        required_lanes = {
+            _non_empty_string(lane_id, "required_lane_id") for lane_id in required_lane_ids
+        }
+        lane_ids = tuple(sorted(set(lane_ids) | required_lanes))
+    counts = tuple((lane_id, len(by_lane.get(lane_id, []))) for lane_id in lane_ids)
 
     lane_scales: tuple[tuple[str, float], ...] = ()
     lane_affines: tuple[tuple[str, tuple[float, float]], ...] = ()
@@ -103,7 +110,8 @@ def fit_lane_speed_calibration(
     elif mode is LaneScaleCalibrationMode.PER_LANE_AFFINE:
         affines: list[tuple[str, tuple[float, float]]] = []
         fallbacks: list[tuple[str, str]] = []
-        for lane_id, lane_rows in sorted(by_lane.items()):
+        for lane_id in lane_ids:
+            lane_rows = by_lane.get(lane_id, [])
             fallback_reason: str | None = None
             if len(lane_rows) < 2:
                 fallback_reason = "fewer_than_two_samples"

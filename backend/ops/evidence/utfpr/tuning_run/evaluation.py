@@ -487,14 +487,16 @@ def _fit_calibration(
     fold: OuterFold | InnerFold | None,
 ) -> tuple[LaneSpeedCalibration, tuple[str, ...]]:
     samples: list[LaneScaleCalibrationSample] = []
+    required_lane_ids: set[str] = set()
     for record in records:
         if record.predicted_speed_kmh is None:
             continue
+        if record.observed_lane_id is None:
+            raise ValueError(f"predicted record {record.measurement_id} requires an observed lane")
+        required_lane_ids.add(record.observed_lane_id)
         timestamp_s = measurement_midpoint_s(record.frame_start, record.frame_end)
         if fold is not None and not is_training_event_for_fold(timestamp_s, fold):
             continue
-        if record.observed_lane_id is None:
-            raise ValueError(f"predicted record {record.measurement_id} requires an observed lane")
         samples.append(
             LaneScaleCalibrationSample(
                 measurement_id=record.measurement_id,
@@ -507,6 +509,7 @@ def _fit_calibration(
         samples,
         mode=candidate.mode,
         shrinkage_strength=candidate.shrinkage_strength,
+        required_lane_ids=required_lane_ids,
     )
     return fitted, tuple(sample.measurement_id for sample in samples)
 

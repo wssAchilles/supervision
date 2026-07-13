@@ -16,7 +16,8 @@ from ops.evidence.utfpr.trial_core import (
     UTFPRSet01TrialSourceSpec,
     UTFPRTrialSourceHashes,
 )
-from ops.evidence.utfpr.tuning import tuning_protocol_payload
+from ops.evidence.utfpr.tuning import build_nested_folds, tuning_protocol_payload
+from ops.evidence.utfpr.tuning_run import evaluation as tuning_evaluation
 from ops.evidence.utfpr.tuning_run import runner as tuning_runner
 from ops.evidence.utfpr.tuning_run.contracts import (
     Set01TuningRunConfig,
@@ -327,6 +328,38 @@ def test_set01_nested_selection_can_choose_per_lane_affine_calibration() -> None
         assert fitted_affines[lane_id] == pytest.approx({"slope": slope, "offset": offset})
     assert final["fit"]["lane_affine_fallbacks"] == {}
     json.dumps(ledger["calibration_space"], sort_keys=True, allow_nan=False)
+
+
+def test_affine_fold_ledger_records_zero_training_lane_fallback() -> None:
+    truths = tuple(
+        replace(truth, lane_id="4") if truth.measurement_id == "D0:00" else truth
+        for truth in _affine_truths()
+    )
+    records = _candidate_records(truths)["bbox_bottom-ols-gap20"]
+    candidate = next(
+        candidate
+        for candidate in calibration_candidates()
+        if candidate.candidate_id == "per_lane_affine"
+    )
+
+    fitted, _ = tuning_evaluation._fit_calibration(
+        candidate,
+        records,
+        {truth.measurement_id: truth for truth in truths},
+        fold=build_nested_folds()[0],
+    )
+    fit_mapping = tuning_evaluation._calibration_fit_mapping(fitted)
+
+    assert fit_mapping["lane_sample_counts"]["4"] == 0
+    assert fit_mapping["lane_affine_fallbacks"]["4"] == "fewer_than_two_samples"
+    assert fit_mapping["lane_affines"]["4"] == pytest.approx(
+        {"slope": fitted.global_scale, "offset": 0.0}
+    )
+    validation_record = next(record for record in records if record.measurement_id == "D0:00")
+    assert validation_record.predicted_speed_kmh is not None
+    assert fitted.apply(validation_record.predicted_speed_kmh, "4") == pytest.approx(
+        validation_record.predicted_speed_kmh * fitted.global_scale
+    )
 
 
 def test_stage_one_ledger_rejects_candidate_source_hash_drift() -> None:

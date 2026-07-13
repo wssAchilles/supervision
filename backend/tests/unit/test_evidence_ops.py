@@ -741,6 +741,44 @@ def test_evidence_run_is_auditable_and_exports_latex(tmp_path: Path) -> None:
     assert "eligible_group" in stratified
 
 
+def test_verify_run_checks_externally_anchored_provenance_fields(tmp_path: Path) -> None:
+    truths, predictions = _events()
+    matches = SpeedGroundTruthMatcher().match(truths, predictions, run_id="fixture-run")
+    run_dir = tmp_path / "fixture-run"
+    expected_provenance = {
+        "locked_test_protocol": {
+            "protocol_id": "utfpr_locked_test_v1",
+            "contract_sha256": "a" * 64,
+            "source_hash": "b" * 64,
+        },
+        "algorithm_freeze": {
+            "sha256": "c" * 64,
+            "receipt_schema_version": 1,
+            "receipt_source_hash": "d" * 64,
+            "actual_anchors": {"point_estimator_hash": "e" * 64},
+        },
+    }
+    write_evidence_run(
+        run_dir,
+        truth_events=truths,
+        matches=matches,
+        profile=SpeedExperimentProfile.default(),
+        provenance={"run_id": "fixture-run", **expected_provenance},
+    )
+
+    assert verify_run(run_dir, expected_provenance=expected_provenance) == []
+
+    manifest_path = run_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["algorithm_freeze"]["actual_anchors"]["point_estimator_hash"] = "f" * 64
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    assert "provenance field differs from external anchor: algorithm_freeze" in verify_run(
+        run_dir,
+        expected_provenance=expected_provenance,
+    )
+
+
 def test_evidence_run_persists_and_verifies_interval_calibration(tmp_path: Path) -> None:
     truths, predictions = _events()
     predictions = [replace(predictions[0], speed_uncertainty_kmh=1.0)]
@@ -820,6 +858,36 @@ def _expected_interval_calibration() -> ExpectedIntervalCalibration:
     )
 
 
+def _locked_test_provenance() -> dict[str, object]:
+    actual_anchors = {
+        "git_commit": "1" * 40,
+        "dependency_lock_hash": "2" * 64,
+        "model_weights_hash": "3" * 64,
+        "geometry_hash": "4" * 64,
+        "point_estimator_hash": "5" * 64,
+        "association_hash": "6" * 64,
+        "observation_cache_hash": "7" * 64,
+    }
+    return {
+        "git_commit": actual_anchors["git_commit"],
+        "dependency_lock_hash": actual_anchors["dependency_lock_hash"],
+        "model_weights_hash": actual_anchors["model_weights_hash"],
+        "association_hash": actual_anchors["association_hash"],
+        "observation_cache_hash": actual_anchors["observation_cache_hash"],
+        "locked_test_protocol": {
+            "protocol_id": "utfpr_locked_test_v1",
+            "contract_sha256": "8" * 64,
+            "source_hash": "9" * 64,
+        },
+        "algorithm_freeze": {
+            "sha256": "a" * 64,
+            "receipt_schema_version": 1,
+            "receipt_source_hash": "b" * 64,
+            "actual_anchors": actual_anchors,
+        },
+    }
+
+
 def _write_formal_utfpr_interval_run(tmp_path: Path) -> Path:
     expected = _expected_interval_calibration()
     truth = replace(_interval_truth(), anchor_bbox_xyxy=(10.0, 20.0, 30.0, 40.0))
@@ -870,10 +938,23 @@ def _write_formal_utfpr_interval_run(tmp_path: Path) -> Path:
             "configuration_hash": canonical_hash(configuration),
             "interval_calibration_source": calibration_source,
             "interval_calibration_source_hash": canonical_hash(calibration_source),
+            **_locked_test_provenance(),
         },
         interval_calibration=expected.frozen_profile.calibration,
     )
     return run_dir
+
+
+def test_formal_utfpr_test_interval_run_accepts_locked_provenance(
+    tmp_path: Path,
+) -> None:
+    run_dir = _write_formal_utfpr_interval_run(tmp_path)
+
+    assert verify_run(
+        run_dir,
+        require_formal=True,
+        expected_interval_calibration=_expected_interval_calibration(),
+    ) == []
 
 
 def test_formal_utfpr_test_interval_run_requires_external_calibration_context(
@@ -919,6 +1000,14 @@ def test_formal_dev_point_run_does_not_require_interval_calibration_context(
             ("interval_calibration_source", "interval_calibration_source_hash"),
             "formal UTFPR test interval run requires interval_calibration_source",
         ),
+        (
+            ("locked_test_protocol",),
+            "formal UTFPR test interval run requires locked_test_protocol provenance",
+        ),
+        (
+            ("algorithm_freeze",),
+            "formal UTFPR test interval run requires algorithm_freeze provenance",
+        ),
     ],
 )
 def test_formal_utfpr_test_interval_run_rejects_deleted_provenance(
@@ -934,6 +1023,53 @@ def test_formal_utfpr_test_interval_run_rejects_deleted_provenance(
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
 
     assert message in verify_run(
+        run_dir,
+        require_formal=True,
+        expected_interval_calibration=_expected_interval_calibration(),
+    )
+
+
+@pytest.mark.parametrize(
+    ("tamper", "message"),
+    [
+        ("locked_fields", "locked_test_protocol fields differ from schema version 1"),
+        ("freeze_fields", "algorithm_freeze fields differ from schema version 1"),
+        ("anchor_fields", "algorithm_freeze actual_anchors fields differ from schema version 1"),
+    ],
+)
+def test_formal_utfpr_test_interval_run_rejects_locked_provenance_schema_drift(
+    tmp_path: Path,
+    tamper: str,
+    message: str,
+) -> None:
+    run_dir = _write_formal_utfpr_interval_run(tmp_path)
+    manifest_path = run_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if tamper == "locked_fields":
+        manifest["locked_test_protocol"]["unexpected"] = True
+    elif tamper == "freeze_fields":
+        manifest["algorithm_freeze"].pop("receipt_source_hash")
+    else:
+        manifest["algorithm_freeze"]["actual_anchors"].pop("geometry_hash")
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    assert message in verify_run(
+        run_dir,
+        require_formal=True,
+        expected_interval_calibration=_expected_interval_calibration(),
+    )
+
+
+def test_formal_utfpr_test_interval_run_rejects_top_level_freeze_anchor_drift(
+    tmp_path: Path,
+) -> None:
+    run_dir = _write_formal_utfpr_interval_run(tmp_path)
+    manifest_path = run_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["association_hash"] = "f" * 64
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    assert "algorithm_freeze association_hash differs from manifest provenance" in verify_run(
         run_dir,
         require_formal=True,
         expected_interval_calibration=_expected_interval_calibration(),

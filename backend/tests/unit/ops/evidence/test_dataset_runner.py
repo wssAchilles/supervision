@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import shutil
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -41,6 +41,7 @@ _PROFILES = ("baseline_regression", "kalman", "adaptive_fusion", "full")
 _TEST_SETS = ("Set02", "Set04", "Set05")
 _ADMISSION_HASH = "a" * 64
 _ADMITTED_SOURCE = "utfpr_official_ipm_60px_per_m_lane_speed_admitted_v1"
+_POINT_ESTIMATOR_HASH = "c" * 64
 
 
 @dataclass(frozen=True)
@@ -53,8 +54,9 @@ class _DatasetFixture:
     protocol_path: Path
     frozen_index_path: Path
     locked_protocol_path: Path
-    locked_protocol_source_hash: str
+    algorithm_freeze_receipt_path: Path
     algorithm_freeze: locked_test_protocol.AlgorithmFreezeContract
+    geometry_bindings: dict[str, dict[str, str]]
     bundle_dirs: dict[str, Path]
     cache_hashes: dict[str, str]
     association_hashes: dict[str, str]
@@ -86,20 +88,27 @@ def _protocol(split: str) -> FormalRunProtocol:
 
 def _algorithm_freeze(
     *,
+    point_estimator_hash: str | None = None,
     interval_calibration_hash: str | None = None,
     statistical_protocol_hash: str | None = None,
+    association_hash: str | None = None,
+    git_commit: str | None = None,
+    dependency_lock_hash: str | None = None,
+    model_weights_hash: str | None = None,
+    geometry_hash: str | None = None,
+    observation_cache_hash: str | None = None,
 ) -> locked_test_protocol.AlgorithmFreezeContract:
     digest = "a" * 64
     return locked_test_protocol.AlgorithmFreezeContract(
-        point_estimator_hash=digest,
+        point_estimator_hash=point_estimator_hash or digest,
         interval_calibration_hash=interval_calibration_hash or digest,
-        association_hash=digest,
+        association_hash=association_hash or digest,
         statistical_protocol_hash=statistical_protocol_hash or digest,
-        git_commit="a" * 40,
-        dependency_lock_hash=digest,
-        model_weights_hash=digest,
-        geometry_hash=digest,
-        observation_cache_hash=digest,
+        git_commit=git_commit or "a" * 40,
+        dependency_lock_hash=dependency_lock_hash or digest,
+        model_weights_hash=model_weights_hash or digest,
+        geometry_hash=geometry_hash or digest,
+        observation_cache_hash=observation_cache_hash or digest,
     )
 
 
@@ -170,6 +179,7 @@ def _frozen_contract() -> dict[str, object]:
 
 def _locked_test_contract(
     freeze: locked_test_protocol.AlgorithmFreezeContract,
+    geometry_bindings: Mapping[str, Mapping[str, str]],
 ) -> dict[str, object]:
     return {
         "schema_version": 1,
@@ -179,6 +189,7 @@ def _locked_test_contract(
         "test_sets": {
             set_id: {
                 "split": "test",
+                "geometry_bindings": dict(geometry_bindings[set_id]),
                 "eligible_cohort": {"truth_count": None, "sha256": None},
                 "bindings": {
                     "formal_protocol_hash": None,
@@ -219,8 +230,85 @@ def _locked_test_contract(
     }
 
 
+def _write_algorithm_freeze_receipt(
+    path: Path,
+    freeze: locked_test_protocol.AlgorithmFreezeContract,
+) -> str:
+    freeze_payload = asdict(freeze)
+    path.write_text(
+        yaml.safe_dump(
+            {
+                "schema_version": 1,
+                "algorithm_freeze": freeze_payload,
+                "algorithm_freeze_sha256": canonical_hash(freeze_payload),
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+    return sha256_file(path)
+
+
+def _write_geometry_manifest(tmp_path: Path) -> dict[str, dict[str, str]]:
+    partitions = {
+        "Set02": ("Set02a", "Set02b"),
+        "Set04": ("Set04",),
+        "Set05": ("Set05",),
+    }
+    datasets: dict[str, object] = {}
+    bindings: dict[str, dict[str, str]] = {}
+    for set_id, set_partitions in partitions.items():
+        bindings[set_id] = {}
+        for partition in set_partitions:
+            dataset_id = f"utfpr_official_{partition.lower()}_geometry"
+            assets: dict[str, object] = {}
+            binding_assets: dict[str, object] = {}
+            for suffix, role in (
+                ("lanes.xml", "official_lane_geometry"),
+                ("matrix.txt", "official_ipm_matrix"),
+            ):
+                asset_id = f"{partition}_{suffix}"
+                sha256 = canonical_hash({"partition": partition, "asset": suffix})
+                asset = {
+                    "file_id": f"fixture-{partition.lower()}-{suffix.replace('.', '-')}",
+                    "remote_name": suffix,
+                    "local_path": f"utfpr/{partition}/{suffix}",
+                    "size_bytes": 100,
+                    "drive_md5": "1" * 32,
+                    "sha256": sha256,
+                    "role": role,
+                    "split": "geometry_audit",
+                }
+                assets[asset_id] = asset
+                binding_assets[asset_id] = {
+                    "file_id": asset["file_id"],
+                    "local_path": asset["local_path"],
+                    "sha256": sha256,
+                    "role": role,
+                    "split": "geometry_audit",
+                }
+            datasets[dataset_id] = {
+                "root_folder_id": f"fixture-root-{partition.lower()}",
+                "source_url": f"https://example.invalid/{partition}",
+                "license_status": "fixture",
+                "assets": assets,
+            }
+            bindings[set_id][partition] = canonical_hash(
+                {"dataset_id": dataset_id, "assets": binding_assets}
+            )
+    (tmp_path / "utfpr_public_assets.yaml").write_text(
+        yaml.safe_dump(
+            {"schema_version": 1, "datasets": datasets},
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+    return bindings
+
+
 def _dataset_fixture(tmp_path: Path) -> _DatasetFixture:
     configs = tuple(_set_config(set_id, "test") for set_id in _TEST_SETS)
+    geometry_bindings = _write_geometry_manifest(tmp_path)
     config_path = tmp_path / "config.yaml"
     config_path.write_text("schema_version: 1\n", encoding="utf-8")
     config_hash = sha256_file(config_path)
@@ -262,6 +350,7 @@ def _dataset_fixture(tmp_path: Path) -> _DatasetFixture:
                 "metric_speed_admitted": True,
                 "metric_units": "km/h",
                 "calibration_trusted": True,
+                "candidate_parameters_sha256": _POINT_ESTIMATOR_HASH,
             },
         )
         cache_hashes[clip] = cache_hash
@@ -349,10 +438,16 @@ def _dataset_fixture(tmp_path: Path) -> _DatasetFixture:
         encoding="utf-8",
     )
     algorithm_freeze = _algorithm_freeze(
+        point_estimator_hash=_POINT_ESTIMATOR_HASH,
         interval_calibration_hash=sha256_file(frozen_index_path),
         statistical_protocol_hash=canonical_hash(frozen_contract),
+        association_hash=canonical_hash(dict(sorted(association_hashes.items()))),
+        dependency_lock_hash=sha256_file(Path(__file__).resolve().parents[5] / "uv.lock"),
+        model_weights_hash=model_hash,
+        geometry_hash=canonical_hash(geometry_bindings),
+        observation_cache_hash=canonical_hash(dict(sorted(cache_hashes.items()))),
     )
-    locked_contract = _locked_test_contract(algorithm_freeze)
+    locked_contract = _locked_test_contract(algorithm_freeze, geometry_bindings)
     locked_protocol_path = tmp_path / "utfpr_locked_test_protocol_v1.yaml"
     locked_protocol_path.write_text(
         yaml.safe_dump(
@@ -364,6 +459,8 @@ def _dataset_fixture(tmp_path: Path) -> _DatasetFixture:
         ),
         encoding="utf-8",
     )
+    algorithm_freeze_receipt_path = tmp_path / "algorithm_freeze_receipt.yaml"
+    _write_algorithm_freeze_receipt(algorithm_freeze_receipt_path, algorithm_freeze)
     protocol_path = tmp_path / "formal.yaml"
     protocol_path.write_text(
         yaml.safe_dump(
@@ -394,8 +491,9 @@ def _dataset_fixture(tmp_path: Path) -> _DatasetFixture:
         protocol_path=protocol_path,
         frozen_index_path=frozen_index_path,
         locked_protocol_path=locked_protocol_path,
-        locked_protocol_source_hash=sha256_file(locked_protocol_path),
+        algorithm_freeze_receipt_path=algorithm_freeze_receipt_path,
         algorithm_freeze=algorithm_freeze,
+        geometry_bindings=geometry_bindings,
         bundle_dirs=bundle_dirs,
         cache_hashes=dict(sorted(cache_hashes.items())),
         association_hashes=dict(sorted(association_hashes.items())),
@@ -421,8 +519,27 @@ def _fixture_argv(fixture: _DatasetFixture) -> list[str]:
         "--locked-test-protocol",
         str(fixture.locked_protocol_path),
         "--locked-test-protocol-source-hash",
-        fixture.locked_protocol_source_hash,
+        sha256_file(fixture.locked_protocol_path),
+        "--algorithm-freeze-receipt",
+        str(fixture.algorithm_freeze_receipt_path),
+        "--algorithm-freeze-receipt-source-hash",
+        sha256_file(fixture.algorithm_freeze_receipt_path),
     ]
+
+
+def _rewrite_fixture_algorithm_freeze(
+    fixture: _DatasetFixture,
+    freeze: locked_test_protocol.AlgorithmFreezeContract,
+) -> None:
+    payload = yaml.safe_load(fixture.locked_protocol_path.read_text(encoding="utf-8"))
+    contract = payload["locked_test_contract"]
+    contract["test_access_policy"]["algorithm_freeze"] = asdict(freeze)
+    payload["contract_sha256"] = canonical_hash(contract)
+    fixture.locked_protocol_path.write_text(
+        yaml.safe_dump(payload, sort_keys=False),
+        encoding="utf-8",
+    )
+    _write_algorithm_freeze_receipt(fixture.algorithm_freeze_receipt_path, freeze)
 
 
 def _upgrade_fixture_to_admitted_v2(fixture: _DatasetFixture) -> None:
@@ -470,6 +587,14 @@ def _upgrade_fixture_to_admitted_v2(fixture: _DatasetFixture) -> None:
         yaml.safe_dump(protocol, sort_keys=False),
         encoding="utf-8",
     )
+    _rewrite_fixture_algorithm_freeze(
+        fixture,
+        replace(
+            fixture.algorithm_freeze,
+            association_hash=canonical_hash(dict(sorted(fixture.association_hashes.items()))),
+            observation_cache_hash=canonical_hash(dict(sorted(fixture.cache_hashes.items()))),
+        ),
+    )
 
 
 def _patch_fixture_config_and_clean_repo(
@@ -503,7 +628,10 @@ def _patch_fixture_config_and_clean_repo(
             command=command,
             random_seed=random_seed,
             include_asset_hashes=include_asset_hashes,
-            repository_state={"git_commit": "abc123", "git_dirty": False},
+            repository_state={
+                "git_commit": fixture.algorithm_freeze.git_commit,
+                "git_dirty": False,
+            },
         )
 
     monkeypatch.setattr(
@@ -511,7 +639,6 @@ def _patch_fixture_config_and_clean_repo(
         "repository_provenance",
         clean_repository_provenance,
     )
-    monkeypatch.setattr(run_dataset_benchmark, "validate_test_access", lambda *args: True)
 
 
 def test_formal_test_preflight_runs_before_bundle_or_attempt_access(
@@ -523,7 +650,12 @@ def test_formal_test_preflight_runs_before_bundle_or_attempt_access(
     monkeypatch.setattr(
         run_dataset_benchmark,
         "repository_provenance",
-        lambda *args, **kwargs: {"git_commit": "abc", "git_dirty": True},
+        lambda *args, **kwargs: {
+            "git_commit": fixture.algorithm_freeze.git_commit,
+            "git_dirty": True,
+            "dependency_lock_hash": fixture.algorithm_freeze.dependency_lock_hash,
+            "model_weights_hash": fixture.algorithm_freeze.model_weights_hash,
+        },
     )
     monkeypatch.setattr(
         run_dataset_benchmark,
@@ -532,10 +664,7 @@ def test_formal_test_preflight_runs_before_bundle_or_attempt_access(
     )
 
     with pytest.raises(SystemExit, match="git_dirty=false"):
-        run_dataset_benchmark.run_dataset_benchmark(
-            _fixture_argv(fixture),
-            observed_algorithm_freeze=fixture.algorithm_freeze,
-        )
+        run_dataset_benchmark.run_dataset_benchmark(_fixture_argv(fixture))
 
     assert not (tmp_path / "output").exists()
 
@@ -562,34 +691,44 @@ def test_legacy_test_flags_and_callback_cannot_bypass_access_policy(
         "--locked-test-protocol-source-hash",
         sha256_file(protocol_path),
     ]
+    receipt_path = tmp_path / "algorithm_freeze_receipt.yaml"
+    receipt_hash = _write_algorithm_freeze_receipt(receipt_path, _algorithm_freeze())
+    argv.extend(
+        [
+            "--algorithm-freeze-receipt",
+            str(receipt_path),
+            "--algorithm-freeze-receipt-source-hash",
+            receipt_hash,
+        ]
+    )
 
     with pytest.raises(PermissionError, match="test access policy"):
         run_dataset_benchmark.run_dataset_benchmark(
             argv,
             authorize_test_access=lambda protocol: None,
-            observed_algorithm_freeze=_algorithm_freeze(),
         )
 
     assert not (tmp_path / "output").exists()
 
 
-@pytest.mark.parametrize("access_case", ("none", "hash_drift"))
+@pytest.mark.parametrize("access_case", ("source_hash_drift", "policy_mismatch"))
 def test_invalid_test_access_policy_precedes_utfpr_config_loader(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     access_case: str,
 ) -> None:
     fixture = _dataset_fixture(tmp_path)
-    observed = fixture.algorithm_freeze
-    if access_case == "none":
-        observed = None
+    argv = _fixture_argv(fixture)
+    if access_case == "source_hash_drift":
+        hash_index = argv.index("--algorithm-freeze-receipt-source-hash") + 1
+        argv[hash_index] = "f" * 64
+        expected_error = "receipt source hash mismatch"
     else:
-        observed = locked_test_protocol.AlgorithmFreezeContract(
-            **{
-                **asdict(fixture.algorithm_freeze),
-                "geometry_hash": "b" * 64,
-            }
-        )
+        mismatched = replace(fixture.algorithm_freeze, geometry_hash="b" * 64)
+        _write_algorithm_freeze_receipt(fixture.algorithm_freeze_receipt_path, mismatched)
+        hash_index = argv.index("--algorithm-freeze-receipt-source-hash") + 1
+        argv[hash_index] = sha256_file(fixture.algorithm_freeze_receipt_path)
+        expected_error = "test access policy"
 
     monkeypatch.setattr(
         run_dataset_benchmark,
@@ -597,13 +736,236 @@ def test_invalid_test_access_policy_precedes_utfpr_config_loader(
         lambda *args, **kwargs: pytest.fail(f"{access_case} reached UTFPR config loader"),
     )
 
-    with pytest.raises(PermissionError, match="test access policy"):
-        run_dataset_benchmark.run_dataset_benchmark(
-            _fixture_argv(fixture),
-            observed_algorithm_freeze=observed,
-        )
+    with pytest.raises((PermissionError, ValueError), match=expected_error):
+        run_dataset_benchmark.run_dataset_benchmark(argv)
 
     assert not (tmp_path / "output").exists()
+
+
+def test_formal_test_binds_model_before_utfpr_config_access(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fixture = _dataset_fixture(tmp_path)
+    _patch_fixture_config_and_clean_repo(monkeypatch, fixture)
+    fixture.model_path.write_bytes(b"changed after freeze")
+    monkeypatch.setattr(
+        run_dataset_benchmark,
+        "load_utfpr_dataset_sets",
+        lambda *args, **kwargs: pytest.fail("model binding followed UTFPR config access"),
+    )
+
+    with pytest.raises(ValueError, match="model_weights_hash differs from algorithm freeze"):
+        run_dataset_benchmark.run_dataset_benchmark(_fixture_argv(fixture))
+
+    assert not fixture.output_root.exists()
+
+
+@pytest.mark.parametrize(
+    ("field_name", "changed_value"),
+    [
+        ("git_commit", "b" * 40),
+        ("dependency_lock_hash", "b" * 64),
+    ],
+)
+def test_formal_test_binds_repository_and_lock_before_utfpr_config_access(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    field_name: str,
+    changed_value: str,
+) -> None:
+    fixture = _dataset_fixture(tmp_path)
+    _patch_fixture_config_and_clean_repo(monkeypatch, fixture)
+    clean_provenance = run_dataset_benchmark.repository_provenance
+
+    def changed_provenance(*args: object, **kwargs: object) -> dict[str, Any]:
+        provenance = clean_provenance(*args, **kwargs)
+        provenance[field_name] = changed_value
+        return provenance
+
+    monkeypatch.setattr(run_dataset_benchmark, "repository_provenance", changed_provenance)
+    monkeypatch.setattr(
+        run_dataset_benchmark,
+        "load_utfpr_dataset_sets",
+        lambda *args, **kwargs: pytest.fail(f"{field_name} binding followed config access"),
+    )
+
+    with pytest.raises(ValueError, match=f"{field_name} differs from algorithm freeze"):
+        run_dataset_benchmark.run_dataset_benchmark(_fixture_argv(fixture))
+
+
+def test_formal_test_binds_geometry_before_utfpr_config_access(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fixture = _dataset_fixture(tmp_path)
+    _patch_fixture_config_and_clean_repo(monkeypatch, fixture)
+    manifest_path = tmp_path / "utfpr_public_assets.yaml"
+    manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+    manifest["datasets"]["utfpr_official_set02a_geometry"]["assets"][
+        "Set02a_matrix.txt"
+    ]["sha256"] = "f" * 64
+    manifest_path.write_text(yaml.safe_dump(manifest, sort_keys=False), encoding="utf-8")
+    monkeypatch.setattr(
+        run_dataset_benchmark,
+        "load_utfpr_dataset_sets",
+        lambda *args, **kwargs: pytest.fail("geometry binding followed UTFPR config access"),
+    )
+
+    with pytest.raises(ValueError, match="geometry bindings differ from locked test protocol"):
+        run_dataset_benchmark.run_dataset_benchmark(_fixture_argv(fixture))
+
+    assert not fixture.output_root.exists()
+
+
+@pytest.mark.parametrize(
+    ("field_name", "message"),
+    [
+        ("association_hash", "association_hash differs from algorithm freeze"),
+        ("observation_cache_hash", "observation_cache_hash differs from algorithm freeze"),
+    ],
+)
+def test_formal_test_binds_admitted_association_and_cache_before_replay_inputs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    field_name: str,
+    message: str,
+) -> None:
+    fixture = _dataset_fixture(tmp_path)
+    _rewrite_fixture_algorithm_freeze(
+        fixture,
+        replace(fixture.algorithm_freeze, **{field_name: "f" * 64}),
+    )
+    _patch_fixture_config_and_clean_repo(monkeypatch, fixture)
+    monkeypatch.setattr(
+        run_dataset_benchmark,
+        "_load_bundle_inputs",
+        lambda *args, **kwargs: pytest.fail("replay inputs loaded before freeze binding"),
+    )
+
+    with pytest.raises(ValueError, match=message):
+        run_dataset_benchmark.run_dataset_benchmark(_fixture_argv(fixture))
+
+
+def test_formal_test_binds_candidate_parameters_before_replay_inputs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fixture = _dataset_fixture(tmp_path)
+    _rewrite_fixture_algorithm_freeze(
+        fixture,
+        replace(fixture.algorithm_freeze, point_estimator_hash="f" * 64),
+    )
+    _patch_fixture_config_and_clean_repo(monkeypatch, fixture)
+    monkeypatch.setattr(
+        run_dataset_benchmark,
+        "_load_bundle_inputs",
+        lambda *args, **kwargs: pytest.fail(
+            "replay inputs loaded before candidate parameters were bound"
+        ),
+    )
+
+    with pytest.raises(ValueError, match="point_estimator_hash differs from algorithm freeze"):
+        run_dataset_benchmark.run_dataset_benchmark(_fixture_argv(fixture))
+
+
+@pytest.mark.parametrize(
+    ("field_name", "changed_value"),
+    [
+        ("git_commit", "b" * 40),
+        ("dependency_lock_hash", "b" * 64),
+    ],
+)
+def test_formal_test_rebinds_repository_and_lock_after_bundle_admission(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    field_name: str,
+    changed_value: str,
+) -> None:
+    fixture = _dataset_fixture(tmp_path)
+    _patch_fixture_config_and_clean_repo(monkeypatch, fixture)
+    clean_provenance = run_dataset_benchmark.repository_provenance
+    provenance_calls = 0
+
+    def changed_after_admission(*args: object, **kwargs: object) -> dict[str, Any]:
+        nonlocal provenance_calls
+        provenance_calls += 1
+        provenance = clean_provenance(*args, **kwargs)
+        if provenance_calls > 1:
+            provenance[field_name] = changed_value
+        return provenance
+
+    monkeypatch.setattr(
+        run_dataset_benchmark,
+        "repository_provenance",
+        changed_after_admission,
+    )
+    monkeypatch.setattr(
+        run_dataset_benchmark,
+        "_load_bundle_inputs",
+        lambda *args, **kwargs: pytest.fail(
+            f"replay inputs loaded before {field_name} was rebound"
+        ),
+    )
+
+    with pytest.raises(ValueError, match=f"{field_name} differs from algorithm freeze"):
+        run_dataset_benchmark.run_dataset_benchmark(_fixture_argv(fixture))
+
+
+def test_formal_test_rebinds_geometry_after_bundle_admission(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fixture = _dataset_fixture(tmp_path)
+    _patch_fixture_config_and_clean_repo(monkeypatch, fixture)
+    real_admit = run_dataset_benchmark._admit_bundles
+
+    def admit_then_change_geometry(*args: object, **kwargs: object) -> object:
+        admissions = real_admit(*args, **kwargs)
+        manifest_path = tmp_path / "utfpr_public_assets.yaml"
+        manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+        manifest["datasets"]["utfpr_official_set02a_geometry"]["assets"][
+            "Set02a_matrix.txt"
+        ]["sha256"] = "f" * 64
+        manifest_path.write_text(
+            yaml.safe_dump(manifest, sort_keys=False),
+            encoding="utf-8",
+        )
+        return admissions
+
+    monkeypatch.setattr(run_dataset_benchmark, "_admit_bundles", admit_then_change_geometry)
+    monkeypatch.setattr(
+        run_dataset_benchmark,
+        "_load_bundle_inputs",
+        lambda *args, **kwargs: pytest.fail(
+            "replay inputs loaded before geometry was rebound"
+        ),
+    )
+
+    with pytest.raises(ValueError, match="geometry bindings differ from locked test protocol"):
+        run_dataset_benchmark.run_dataset_benchmark(_fixture_argv(fixture))
+
+
+def test_formal_test_rejects_symlinked_geometry_manifest_before_config_access(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fixture = _dataset_fixture(tmp_path)
+    _patch_fixture_config_and_clean_repo(monkeypatch, fixture)
+    manifest_path = tmp_path / "utfpr_public_assets.yaml"
+    target_path = tmp_path / "utfpr_public_assets_target.yaml"
+    manifest_path.rename(target_path)
+    manifest_path.symlink_to(target_path)
+    monkeypatch.setattr(
+        run_dataset_benchmark,
+        "load_utfpr_dataset_sets",
+        lambda *args, **kwargs: pytest.fail(
+            "UTFPR config loaded before geometry manifest symlink rejection"
+        ),
+    )
+
+    with pytest.raises(ValueError, match="symbolic link"):
+        run_dataset_benchmark.run_dataset_benchmark(_fixture_argv(fixture))
 
 
 def test_versioned_blocked_policy_cannot_be_overridden_before_config_access(
@@ -628,12 +990,19 @@ def test_versioned_blocked_policy_cannot_be_overridden_before_config_access(
         "--locked-test-protocol-source-hash",
         sha256_file(protocol_path),
     ]
+    receipt_path = tmp_path / "algorithm_freeze_receipt.yaml"
+    receipt_hash = _write_algorithm_freeze_receipt(receipt_path, _algorithm_freeze())
+    argv.extend(
+        [
+            "--algorithm-freeze-receipt",
+            str(receipt_path),
+            "--algorithm-freeze-receipt-source-hash",
+            receipt_hash,
+        ]
+    )
 
     with pytest.raises(PermissionError, match="test access policy"):
-        run_dataset_benchmark.run_dataset_benchmark(
-            argv,
-            observed_algorithm_freeze=_algorithm_freeze(),
-        )
+        run_dataset_benchmark.run_dataset_benchmark(argv)
 
     assert not (tmp_path / "output").exists()
 
@@ -1146,11 +1515,15 @@ def test_formal_runner_loads_each_bundle_once_and_writes_four_cross_bundle_runs(
         lifecycle.append(f"verify:{run_dir.name}")
         assert "expected_interval_calibration" in kwargs
         expected_calibration = kwargs.pop("expected_interval_calibration")
+        expected_provenance = kwargs.pop("expected_provenance")
         frozen_index = FrozenRunIndex.from_yaml(fixture.frozen_index_path)
         assert expected_calibration.profile == run_dir.name
         assert expected_calibration.frozen_contract_sha256 == frozen_index.contract_sha256
         assert expected_calibration.frozen_source_hash == frozen_index.source_hash
         assert expected_calibration.frozen_profile == frozen_index.profiles[run_dir.name]
+        assert expected_provenance["algorithm_freeze"]["actual_anchors"][
+            "point_estimator_hash"
+        ] == _POINT_ESTIMATOR_HASH
         assert kwargs == {
             "require_clean": True,
             "require_final": True,
@@ -1161,6 +1534,7 @@ def test_formal_runner_loads_each_bundle_once_and_writes_four_cross_bundle_runs(
         return real_verify(
             run_dir,
             expected_interval_calibration=expected_calibration,
+            expected_provenance=expected_provenance,
             **kwargs,
         )
 
@@ -1202,6 +1576,21 @@ def test_formal_runner_loads_each_bundle_once_and_writes_four_cross_bundle_runs(
     expected_cache_scalar = canonical_hash(fixture.cache_hashes)
     expected_association_scalar = canonical_hash(fixture.association_hashes)
     expected_keys = sorted(fixture.cache_hashes)
+    locked_protocol = locked_test_protocol.LockedTestProtocol.from_yaml(
+        fixture.locked_protocol_path
+    )
+    freeze_receipt = locked_test_protocol.AlgorithmFreezeReceipt.from_yaml(
+        fixture.algorithm_freeze_receipt_path
+    )
+    actual_anchors = {
+        "git_commit": freeze_receipt.algorithm_freeze.git_commit,
+        "dependency_lock_hash": freeze_receipt.algorithm_freeze.dependency_lock_hash,
+        "model_weights_hash": freeze_receipt.algorithm_freeze.model_weights_hash,
+        "geometry_hash": canonical_hash(fixture.geometry_bindings),
+        "point_estimator_hash": _POINT_ESTIMATOR_HASH,
+        "association_hash": expected_association_scalar,
+        "observation_cache_hash": expected_cache_scalar,
+    }
     for profile, manifest in zip(_PROFILES, manifests, strict=True):
         frozen_profile = frozen_index.profiles[profile]
         assert list(manifest["observation_cache_hashes"]) == expected_keys
@@ -1209,6 +1598,17 @@ def test_formal_runner_loads_each_bundle_once_and_writes_four_cross_bundle_runs(
         assert list(manifest["dataset_file_hashes"]) == expected_keys
         assert manifest["observation_cache_hash"] == expected_cache_scalar
         assert manifest["association_hash"] == expected_association_scalar
+        assert manifest["locked_test_protocol"] == {
+            "protocol_id": locked_protocol.protocol_id,
+            "contract_sha256": locked_protocol.contract_sha256,
+            "source_hash": locked_protocol.source_hash,
+        }
+        assert manifest["algorithm_freeze"] == {
+            "sha256": freeze_receipt.algorithm_freeze_sha256,
+            "receipt_schema_version": freeze_receipt.schema_version,
+            "receipt_source_hash": freeze_receipt.source_hash,
+            "actual_anchors": actual_anchors,
+        }
         calibration_source = {
             "frozen_contract_sha256": frozen_index.contract_sha256,
             "frozen_source_hash": frozen_index.source_hash,

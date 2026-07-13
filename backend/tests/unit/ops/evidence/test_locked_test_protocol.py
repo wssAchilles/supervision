@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import hashlib
-from dataclasses import fields, replace
+from dataclasses import asdict, fields, replace
 from pathlib import Path
 
 import pytest
@@ -89,6 +89,67 @@ def test_locked_test_protocol_loads_strict_versioned_contract(tmp_path: Path) ->
     assert protocol.contract_sha256 == canonical_hash(contract)
     assert protocol.source_hash == hashlib.sha256(path.read_bytes()).hexdigest()
     assert protocol.source_path == path.resolve()
+
+
+def test_blocked_schema_v1_protocol_accepts_legacy_sets_without_geometry_bindings(
+    tmp_path: Path,
+) -> None:
+    from ops.evidence.locked_test_protocol import LockedTestProtocol
+
+    contract = _complete_contract()
+    contract["test_access_policy"]["state"] = "blocked"
+    contract["test_access_policy"]["algorithm_freeze"] = None
+    for set_contract in contract["test_sets"].values():
+        set_contract.pop("geometry_bindings")
+
+    protocol = LockedTestProtocol.from_yaml(_write_protocol(tmp_path, contract))
+
+    assert all(item.geometry_bindings is None for item in protocol.test_sets.values())
+
+
+def test_algorithm_freeze_receipt_loads_strict_external_contract(tmp_path: Path) -> None:
+    from ops.evidence.locked_test_protocol import AlgorithmFreezeReceipt
+
+    freeze = _algorithm_freeze_payload()
+    payload = {
+        "schema_version": 1,
+        "algorithm_freeze": freeze,
+        "algorithm_freeze_sha256": canonical_hash(freeze),
+    }
+    path = tmp_path / "algorithm_freeze_receipt.yaml"
+    path.write_text(yaml.safe_dump(payload, sort_keys=False), encoding="utf-8")
+    source_hash = hashlib.sha256(path.read_bytes()).hexdigest()
+
+    receipt = AlgorithmFreezeReceipt.from_yaml(
+        path,
+        expected_source_hash=source_hash,
+    )
+
+    assert asdict(receipt.algorithm_freeze) == freeze
+    assert receipt.schema_version == 1
+    assert receipt.algorithm_freeze_sha256 == canonical_hash(freeze)
+    assert receipt.source_hash == source_hash
+    assert receipt.source_path == path.resolve()
+
+
+def test_algorithm_freeze_receipt_rejects_contract_hash_drift(tmp_path: Path) -> None:
+    from ops.evidence.locked_test_protocol import AlgorithmFreezeReceipt
+
+    path = tmp_path / "algorithm_freeze_receipt.yaml"
+    path.write_text(
+        yaml.safe_dump(
+            {
+                "schema_version": 1,
+                "algorithm_freeze": _algorithm_freeze_payload(),
+                "algorithm_freeze_sha256": "f" * 64,
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="algorithm_freeze_sha256 mismatch"):
+        AlgorithmFreezeReceipt.from_yaml(path)
 
 
 def test_locked_test_protocol_rejects_symlinked_source(tmp_path: Path) -> None:
@@ -279,6 +340,18 @@ def test_locked_test_protocol_rejects_test_set_drift(tmp_path: Path) -> None:
         LockedTestProtocol.from_yaml(_write_protocol(tmp_path, contract))
 
 
+def test_released_protocol_requires_explicit_set02a_set02b_geometry_mapping(
+    tmp_path: Path,
+) -> None:
+    from ops.evidence.locked_test_protocol import LockedTestProtocol
+
+    contract = _complete_contract()
+    contract["test_sets"]["Set02"]["geometry_bindings"] = None
+
+    with pytest.raises(ValueError, match="Set02 geometry bindings must declare Set02a and Set02b"):
+        LockedTestProtocol.from_yaml(_write_protocol(tmp_path, contract))
+
+
 def test_locked_test_protocol_rejects_unknown_fields(tmp_path: Path) -> None:
     from ops.evidence.locked_test_protocol import LockedTestProtocol
 
@@ -328,6 +401,7 @@ def test_repository_locked_test_protocol_blocks_until_inputs_are_frozen() -> Non
         assert f"locked test protocol is missing {set_id} statistical protocol hash" in errors
         assert f"locked test protocol is missing {set_id} association hash" in errors
         assert f"locked test protocol is missing {set_id} configuration hash" in errors
+        assert f"locked test protocol is missing {set_id} geometry bindings" in errors
 
 
 def _write_protocol(tmp_path: Path, contract: dict[str, object]) -> Path:
@@ -343,8 +417,12 @@ def _write_protocol(tmp_path: Path, contract: dict[str, object]) -> Path:
 def _complete_contract() -> dict[str, object]:
     test_sets: dict[str, object] = {}
     for index, set_id in enumerate(_TEST_SETS, start=1):
+        geometry_parts = ("Set02a", "Set02b") if set_id == "Set02" else (set_id,)
         test_sets[set_id] = {
             "split": "test",
+            "geometry_bindings": {
+                part: _hash(f"{part}:geometry") for part in geometry_parts
+            },
             "eligible_cohort": {
                 "truth_count": 110 + index * 10,
                 "sha256": _hash(f"{set_id}:eligible"),
@@ -414,6 +492,11 @@ def _matching_state(protocol: object) -> dict[str, object]:
             or _hash(f"{set_id}:runtime-association"),
             "configuration_hash": set_contract.configuration_hash
             or _hash(f"{set_id}:runtime-configuration"),
+            "geometry_bindings": set_contract.geometry_bindings
+            or {
+                part: _hash(f"{part}:runtime-geometry")
+                for part in (("Set02a", "Set02b") if set_id == "Set02" else (set_id,))
+            },
         }
     return {
         "git_dirty": False,

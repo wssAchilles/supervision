@@ -816,6 +816,73 @@ def test_fetch_rejects_download_path_swapped_while_descriptor_is_open(
         )
 
 
+def test_fetch_removes_extracted_output_when_source_final_check_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    archive_bytes = _zip_bytes(("dataset/file.txt", b"evidence"))
+    data_root = (tmp_path / "data").resolve()
+    output_root = data_root / "raw"
+    fetched = output_root / "utfpr/Set01/Set01_video01.h264"
+    extracted = data_root / "extracted/utfpr/Set01/Set01_video01"
+    config = _write_manifest(
+        tmp_path / "assets.yaml",
+        extra_asset={
+            "size_bytes": len(archive_bytes),
+            "drive_md5": hashlib.md5(
+                archive_bytes, usedforsecurity=False
+            ).hexdigest(),
+            "sha256": hashlib.sha256(archive_bytes).hexdigest(),
+            "max_uncompressed_bytes": 100,
+        },
+    )
+    monkeypatch.setattr(fetch_drive_asset, "_DATA_ROOT", data_root, raising=False)
+    monkeypatch.setattr(
+        fetch_drive_asset,
+        "_drive_file_metadata",
+        lambda file_id: {
+            "id": file_id,
+            "name": "Set01_video01.h264（副本）",
+            "size": str(len(archive_bytes)),
+            "md5Checksum": hashlib.md5(
+                archive_bytes, usedforsecurity=False
+            ).hexdigest(),
+            "mimeType": "application/zip",
+            "trashed": False,
+        },
+    )
+
+    def download(_file_id: str, destination: Path, **_kwargs: object) -> Path:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(archive_bytes)
+        return destination
+
+    real_hash = fetch_drive_asset._hash_asset
+
+    def hash_then_touch(source: Any) -> tuple[str, str]:
+        digests = real_hash(source)
+        source_stat = fetched.stat()
+        os.utime(
+            fetched,
+            ns=(source_stat.st_atime_ns, source_stat.st_mtime_ns + 1_000_000_000),
+        )
+        return digests
+
+    monkeypatch.setattr(fetch_drive_asset, "download", download)
+    monkeypatch.setattr(fetch_drive_asset, "_hash_asset", hash_then_touch)
+
+    with pytest.raises(RuntimeError, match="changed while open"):
+        fetch_drive_asset.fetch_asset(
+            config_path=config,
+            dataset_id="utfpr",
+            asset_id="Set01_video01.h264",
+            output_root=output_root,
+            extract=True,
+        )
+
+    assert not extracted.exists()
+    assert list(extracted.parent.glob(".*.extracting.*")) == []
+
+
 def test_fetch_rejects_download_returned_outside_data_root(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

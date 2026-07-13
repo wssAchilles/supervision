@@ -70,14 +70,14 @@ def test_safe_extract_zip_cleans_temporary_directory_after_midway_failure(
         handle.writestr("dataset/file.txt", b"cannot create below a file")
     destination = tmp_path / "extracted"
     temporary_paths: list[Path] = []
-    real_mkdtemp = upload_tumtraf.tempfile.mkdtemp
+    real_create = upload_tumtraf._create_staging_directory
 
-    def record_mkdtemp(*args: Any, **kwargs: Any) -> str:
-        path = Path(real_mkdtemp(*args, **kwargs))
-        temporary_paths.append(path)
-        return str(path)
+    def record_staging(parent_fd: int, prefix: str) -> str:
+        name = real_create(parent_fd, prefix)
+        temporary_paths.append(destination.parent / name)
+        return name
 
-    monkeypatch.setattr(upload_tumtraf.tempfile, "mkdtemp", record_mkdtemp)
+    monkeypatch.setattr(upload_tumtraf, "_create_staging_directory", record_staging)
 
     with pytest.raises(FileExistsError):
         upload_tumtraf.safe_extract_zip(
@@ -109,6 +109,133 @@ def test_safe_extract_zip_rejects_symbolic_links(tmp_path: Path) -> None:
         )
 
     assert not destination.exists()
+
+
+def test_safe_extract_zip_rejects_symlinked_destination(
+    tmp_path: Path,
+) -> None:
+    archive = tmp_path / "valid.zip"
+    with zipfile.ZipFile(archive, "w") as handle:
+        handle.writestr("dataset/file.txt", b"evidence")
+    destination = tmp_path / "approved/extracted"
+    destination.parent.mkdir()
+    external = tmp_path / "outside/extracted"
+    external.parent.mkdir()
+    destination.symlink_to(external, target_is_directory=True)
+
+    with pytest.raises(RuntimeError):
+        upload_tumtraf.safe_extract_zip(
+            archive,
+            destination,
+            max_uncompressed_bytes=100,
+        )
+
+    assert destination.is_symlink()
+    assert not external.exists()
+
+
+def test_safe_extract_zip_rejects_symlinked_parent(
+    tmp_path: Path,
+) -> None:
+    archive = tmp_path / "valid.zip"
+    with zipfile.ZipFile(archive, "w") as handle:
+        handle.writestr("dataset/file.txt", b"evidence")
+    external_parent = tmp_path / "outside"
+    external_parent.mkdir()
+    approved_parent = tmp_path / "approved"
+    approved_parent.symlink_to(external_parent, target_is_directory=True)
+    destination = approved_parent / "extracted"
+
+    with pytest.raises(RuntimeError):
+        upload_tumtraf.safe_extract_zip(
+            archive,
+            destination,
+            max_uncompressed_bytes=100,
+        )
+
+    assert not (external_parent / "extracted").exists()
+
+
+def test_safe_extract_zip_rejects_staging_swapped_to_symlink(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    archive = tmp_path / "valid.zip"
+    with zipfile.ZipFile(archive, "w") as handle:
+        handle.writestr("dataset/file.txt", b"evidence")
+    destination = tmp_path / "approved/extracted"
+    destination.parent.mkdir()
+    external = tmp_path / "outside"
+    external.mkdir()
+    real_open = upload_tumtraf._open_staging_directory
+
+    def swap_staging(parent_fd: int, name: str) -> tuple[int, Any]:
+        staging = destination.parent / name
+        staging.rmdir()
+        staging.symlink_to(external, target_is_directory=True)
+        return real_open(parent_fd, name)
+
+    monkeypatch.setattr(upload_tumtraf, "_open_staging_directory", swap_staging)
+
+    with pytest.raises(RuntimeError, match="staging"):
+        upload_tumtraf.safe_extract_zip(
+            archive,
+            destination,
+            max_uncompressed_bytes=100,
+        )
+
+    assert not (external / "dataset/file.txt").exists()
+    assert not destination.exists()
+
+
+def test_safe_extract_zip_removes_staging_symlink_published_during_race(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    archive = tmp_path / "valid.zip"
+    with zipfile.ZipFile(archive, "w") as handle:
+        handle.writestr("dataset/file.txt", b"evidence")
+    destination = tmp_path / "approved/extracted"
+    destination.parent.mkdir()
+    external = tmp_path / "outside"
+    external.mkdir()
+    real_replace = upload_tumtraf.os.replace
+
+    def swap_before_replace(
+        source: str,
+        target: str,
+        *,
+        src_dir_fd: int,
+        dst_dir_fd: int,
+    ) -> None:
+        upload_tumtraf.os.rename(
+            source,
+            f"{source}.original",
+            src_dir_fd=src_dir_fd,
+            dst_dir_fd=src_dir_fd,
+        )
+        upload_tumtraf.os.symlink(
+            external,
+            source,
+            target_is_directory=True,
+            dir_fd=src_dir_fd,
+        )
+        real_replace(
+            source,
+            target,
+            src_dir_fd=src_dir_fd,
+            dst_dir_fd=dst_dir_fd,
+        )
+
+    monkeypatch.setattr(upload_tumtraf.os, "replace", swap_before_replace)
+
+    with pytest.raises(RuntimeError, match="does not match staging"):
+        upload_tumtraf.safe_extract_zip(
+            archive,
+            destination,
+            max_uncompressed_bytes=100,
+        )
+
+    assert not destination.is_symlink()
+    assert not (external / "dataset/file.txt").exists()
 
 
 def test_safe_extract_zip_rejects_archive_over_budget(tmp_path: Path) -> None:
@@ -158,8 +285,8 @@ def test_safe_extract_zip_validates_crc_before_creating_staging(
     payload[payload.index(b"evidence")] ^= 1
     archive.write_bytes(payload)
     monkeypatch.setattr(
-        upload_tumtraf.tempfile,
-        "mkdtemp",
+        upload_tumtraf,
+        "_create_staging_directory",
         lambda *_args, **_kwargs: pytest.fail("corrupt ZIP must fail before staging"),
     )
 
@@ -180,16 +307,19 @@ def test_safe_extract_zip_reports_only_new_allocated_blocks(
     archive = tmp_path / "valid.zip"
     with zipfile.ZipFile(archive, "w") as handle:
         handle.writestr("dataset/file.txt", b"evidence")
-    real_lstat = Path.lstat
+    real_open = upload_tumtraf._open_destination_parent
 
-    class FakeStat:
-        def __init__(self, path: Path) -> None:
-            path_stat = real_lstat(path)
-            self.st_dev = path_stat.st_dev
-            self.st_ino = path_stat.st_ino
-            self.st_blocks = 100 if path == tmp_path else path_stat.st_blocks
+    def inflated_existing_allocation(destination: Path):
+        resolved, directory_fds, allocations, created = real_open(destination)
+        tmp_stat = tmp_path.stat()
+        allocations[(tmp_stat.st_dev, tmp_stat.st_ino)] = 100 * 512
+        return resolved, directory_fds, allocations, created
 
-    monkeypatch.setattr(Path, "lstat", lambda path: FakeStat(path))
+    monkeypatch.setattr(
+        upload_tumtraf,
+        "_open_destination_parent",
+        inflated_existing_allocation,
+    )
     observed: list[int] = []
 
     upload_tumtraf.safe_extract_zip(

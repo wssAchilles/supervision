@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import stat
 import zipfile
 from collections.abc import Iterator
@@ -261,43 +262,51 @@ def fetch_asset(
         if fetched != destination or not fetched.parent.resolve().is_relative_to(data_root):
             raise RuntimeError("Drive download returned an unexpected path")
         extracted_path: Path | None = None
-        with _open_verified_asset(fetched, expected_size=asset.size_bytes) as source:
-            local_sha256, local_md5 = _hash_asset(source)
-            if local_md5 != asset.drive_md5:
-                raise RuntimeError("downloaded asset MD5 does not match the manifest")
-            if asset.sha256 is not None and local_sha256 != asset.sha256:
-                raise RuntimeError("downloaded asset SHA256 does not match the manifest")
+        published_extracted_path: Path | None = None
+        try:
+            with _open_verified_asset(fetched, expected_size=asset.size_bytes) as source:
+                local_sha256, local_md5 = _hash_asset(source)
+                if local_md5 != asset.drive_md5:
+                    raise RuntimeError("downloaded asset MD5 does not match the manifest")
+                if asset.sha256 is not None and local_sha256 != asset.sha256:
+                    raise RuntimeError("downloaded asset SHA256 does not match the manifest")
 
-            if extract:
-                allocation_unit = max(os.statvfs(data_root).f_frsize, 512)
-                extracted_path = _destination(
-                    data_root / "extracted",
-                    str(PurePosixPath(asset.local_path).with_suffix("")),
-                )
-                extraction_reservation = _zip_reservation_bytes(
-                    source,
-                    allocation_unit=allocation_unit,
-                ) + _directory_reservation_bytes(
-                    data_root,
-                    extracted_path.parent,
-                    allocation_unit=allocation_unit,
-                )
-                current_bytes = _verify_working_budget(
-                    data_root,
-                    additional_bytes=extraction_reservation,
-                )
-                source.seek(0)
-                safe_extract_zip(
-                    source,
-                    extracted_path,
-                    max_uncompressed_bytes=extraction_budget,
-                    after_member=lambda allocated_bytes: _verify_total_budget(
-                        current_bytes,
-                        allocated_bytes,
-                    ),
-                )
-            else:
-                _verify_working_budget(data_root, additional_bytes=0)
+                if extract:
+                    allocation_unit = max(os.statvfs(data_root).f_frsize, 512)
+                    extracted_path = _destination(
+                        data_root / "extracted",
+                        str(PurePosixPath(asset.local_path).with_suffix("")),
+                    )
+                    extraction_reservation = _zip_reservation_bytes(
+                        source,
+                        allocation_unit=allocation_unit,
+                    ) + _directory_reservation_bytes(
+                        data_root,
+                        extracted_path.parent,
+                        allocation_unit=allocation_unit,
+                    )
+                    current_bytes = _verify_working_budget(
+                        data_root,
+                        additional_bytes=extraction_reservation,
+                    )
+                    source.seek(0)
+                    safe_extract_zip(
+                        source,
+                        extracted_path,
+                        max_uncompressed_bytes=extraction_budget,
+                        after_member=lambda allocated_bytes: _verify_total_budget(
+                            current_bytes,
+                            allocated_bytes,
+                        ),
+                    )
+                    if extracted_path.exists():
+                        published_extracted_path = extracted_path
+                else:
+                    _verify_working_budget(data_root, additional_bytes=0)
+        except BaseException:
+            if published_extracted_path is not None:
+                shutil.rmtree(published_extracted_path)
+            raise
 
         return FetchedAsset(
             dataset_id=dataset_id,

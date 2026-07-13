@@ -20,8 +20,7 @@ _FIELDS = frozenset(
         "set_id",
         "pixels_per_meter",
         "expected_decoded_frames",
-        "longitudinal_axis",
-        "lane_longitudinal_corrections",
+        "lane_speed_corrections",
         "calibration_source",
         "calibration_trusted",
         "metric_speed_admitted",
@@ -29,7 +28,23 @@ _FIELDS = frozenset(
     }
 )
 _LANE_IDS = (1, 2, 3)
-_FROZEN_LANE_CORRECTIONS = {1: 0.972, 2: 0.933, 3: 0.901}
+METRIC_CANDIDATE_SCHEMA_VERSION = 2
+METRIC_CANDIDATE_CALIBRATION_SOURCE = (
+    "utfpr_official_ipm_60px_per_m_lane_speed_candidate_v2"
+)
+METRIC_CANDIDATE_SPEED_CORRECTION_APPLICATION = "isotropic_world_scale"
+METRIC_CANDIDATE_LANE_SPEED_CORRECTIONS = MappingProxyType(
+    {1: 0.972, 2: 0.933, 3: 0.901}
+)
+METRIC_CANDIDATE_OFFICIAL_SPEED_REFERENCE = MappingProxyType(
+    {
+        "repository": "https://github.com/dluvizon/vehicle-dsm",
+        "commit": "7f1ac866d06c6b51dc55c16546d25f0e00c7b037",
+        "path": "gst-plugin/src/speed/speed.cpp",
+        "function": "metric_calc_velocity_ipm",
+        "source_lines": "14-20,136-150",
+    }
+)
 
 
 class _UniqueKeyLoader(yaml.SafeLoader):
@@ -64,7 +79,7 @@ _UniqueKeyLoader.add_constructor(
 class UTFPRMetricCandidateParameters:
     source_sha256: str
     expected_decoded_frames: int
-    lane_longitudinal_corrections: Mapping[int, float]
+    lane_speed_corrections: Mapping[int, float]
     calibration_source: str
     calibration_trusted: bool
     metric_speed_admitted: bool
@@ -77,10 +92,12 @@ class UTFPRMetricCandidateParameters:
             or self.expected_decoded_frames != 24301
         ):
             raise ValueError("expected_decoded_frames must be integer 24301")
-        corrections = _lane_corrections(self.lane_longitudinal_corrections)
+        corrections = _lane_corrections(self.lane_speed_corrections)
         _require_frozen_lane_corrections(corrections)
-        object.__setattr__(self, "lane_longitudinal_corrections", corrections)
-        if self.calibration_source != "utfpr_official_ipm_60px_per_m_candidate":
+        object.__setattr__(self, "lane_speed_corrections", corrections)
+        if (
+            self.calibration_source != METRIC_CANDIDATE_CALIBRATION_SOURCE
+        ):
             raise ValueError("unexpected metric candidate calibration_source")
         if self.calibration_trusted is not False:
             raise ValueError("metric candidate calibration_trusted must be false")
@@ -92,6 +109,44 @@ class UTFPRMetricCandidateParameters:
             or self.calibration_quality != 0.0
         ):
             raise ValueError("metric candidate calibration_quality must be 0.0")
+
+
+def metric_candidate_v2_metadata(
+    parameters: UTFPRMetricCandidateParameters,
+) -> dict[str, object]:
+    return {
+        "candidate_schema_version": METRIC_CANDIDATE_SCHEMA_VERSION,
+        "calibration_source": parameters.calibration_source,
+        "calibration_mode": parameters.calibration_source,
+        "pilot_only": False,
+        "calibration_trusted": parameters.calibration_trusted,
+        "metric_speed_admitted": parameters.metric_speed_admitted,
+        "metric_units": "meters_candidate_untrusted",
+        "candidate_only": True,
+        "lane_speed_corrections": {
+            str(key): value for key, value in parameters.lane_speed_corrections.items()
+        },
+        "speed_correction_application": METRIC_CANDIDATE_SPEED_CORRECTION_APPLICATION,
+        "official_speed_reference": dict(METRIC_CANDIDATE_OFFICIAL_SPEED_REFERENCE),
+    }
+
+
+def metric_candidate_calibration_config_payload(
+    parameters: UTFPRMetricCandidateParameters,
+    *,
+    utfpr_config_sha256: str,
+    asset_manifest_sha256: str,
+    lanes_sha256: str,
+    matrix_sha256: str,
+) -> dict[str, object]:
+    return {
+        "utfpr_config_sha256": utfpr_config_sha256,
+        "asset_manifest_sha256": asset_manifest_sha256,
+        "candidate_parameters_sha256": parameters.source_sha256,
+        "lanes_sha256": lanes_sha256,
+        "matrix_sha256": matrix_sha256,
+        **metric_candidate_v2_metadata(parameters),
+    }
 
 
 @dataclass(frozen=True)
@@ -112,8 +167,11 @@ def load_utfpr_metric_candidate_parameters(
         raise ValueError("metric candidate config must be a YAML object")
     if set(payload) != _FIELDS:
         raise ValueError("metric candidate config fields differ from schema")
-    if type(payload["schema_version"]) is not int or payload["schema_version"] != 1:
-        raise ValueError("metric candidate schema_version must be integer 1")
+    if (
+        type(payload["schema_version"]) is not int
+        or payload["schema_version"] != METRIC_CANDIDATE_SCHEMA_VERSION
+    ):
+        raise ValueError("metric candidate schema_version must be integer 2")
     if payload["dataset_id"] != "utfpr" or payload["set_id"] != "Set03":
         raise ValueError("metric candidate config must target UTFPR Set03")
     if type(payload["pixels_per_meter"]) is not int or payload["pixels_per_meter"] != 60:
@@ -121,12 +179,10 @@ def load_utfpr_metric_candidate_parameters(
     expected_decoded_frames = payload["expected_decoded_frames"]
     if type(expected_decoded_frames) is not int or expected_decoded_frames != 24301:
         raise ValueError("expected_decoded_frames must be integer 24301")
-    if payload["longitudinal_axis"] != "y":
-        raise ValueError("metric candidate longitudinal_axis must be y")
-    corrections = _lane_corrections(payload["lane_longitudinal_corrections"])
+    corrections = _lane_corrections(payload["lane_speed_corrections"])
     _require_frozen_lane_corrections(corrections)
     calibration_source = payload["calibration_source"]
-    if calibration_source != "utfpr_official_ipm_60px_per_m_candidate":
+    if calibration_source != METRIC_CANDIDATE_CALIBRATION_SOURCE:
         raise ValueError("unexpected metric candidate calibration_source")
     if payload["calibration_trusted"] is not False:
         raise ValueError("metric candidate calibration_trusted must be false")
@@ -138,7 +194,7 @@ def load_utfpr_metric_candidate_parameters(
     return UTFPRMetricCandidateParameters(
         source_sha256=hashlib.sha256(source).hexdigest(),
         expected_decoded_frames=expected_decoded_frames,
-        lane_longitudinal_corrections=corrections,
+        lane_speed_corrections=corrections,
         calibration_source=calibration_source,
         calibration_trusted=False,
         metric_speed_admitted=False,
@@ -170,10 +226,11 @@ def project_metric_candidate_observations(
             continue
         lane = matches[0]
         world_x, world_y = _project_point(lane, point)
+        speed_correction = parameters.lane_speed_corrections[lane.lane_id]
         row = dict(observation)
         row["world_point"] = [
-            world_x,
-            world_y * parameters.lane_longitudinal_corrections[lane.lane_id],
+            world_x * speed_correction,
+            world_y * speed_correction,
         ]
         row["calibration_quality"] = parameters.calibration_quality
         projected.append(row)
@@ -210,8 +267,8 @@ def _lane_corrections(value: object) -> Mapping[int, float]:
 
 
 def _require_frozen_lane_corrections(corrections: Mapping[int, float]) -> None:
-    if dict(corrections) != _FROZEN_LANE_CORRECTIONS:
-        raise ValueError("lane corrections must match the frozen schema v1 values")
+    if dict(corrections) != dict(METRIC_CANDIDATE_LANE_SPEED_CORRECTIONS):
+        raise ValueError("lane corrections must match the frozen schema v2 values")
 
 
 def _require_sha256(value: object, field_name: str) -> None:

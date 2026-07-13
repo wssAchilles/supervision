@@ -108,9 +108,17 @@ PYTHONPATH=backend uv run python -m ops.evidence.fetch_drive_asset \
 ```
 
 边界：IPM 坐标单位是 `px`；`60 px/m` 目前只作为 candidate，不是 trusted calibration。
+官方源码提交
+[`7f1ac866`](https://github.com/dluvizon/vehicle-dsm/blob/7f1ac866d06c6b51dc55c16546d25f0e00c7b037/gst-plugin/src/speed/speed.cpp#L14-L20)
+先用 `dpixel / 60` 把二维 IPM 位移换算为米，再在
+[`metric_calc_velocity_ipm`](https://github.com/dluvizon/vehicle-dsm/blob/7f1ac866d06c6b51dc55c16546d25f0e00c7b037/gst-plugin/src/speed/speed.cpp#L136-L150)
+中将 `0.972/0.933/0.901` 乘到标量速度。因此 schema v2 对 `x/y` 同时应用车道
+speed correction，使欧氏距离严格等价于官方速度乘数；不得只缩放纵向坐标或改为除法。
 这些资产仅限研究使用，再分发许可未确认，因此 not redistributable；不得提交原始文件。
 
 Set03 度量候选缓存使用版本化参数 `data/tests/utfpr_set03_metric_candidate.yaml`：
+现有 `metric_candidate_full` 是 schema v1 历史候选，不得原地覆盖或继续生成 validation bundle；
+schema v2 必须写入新的 `metric_candidate_full_v2` 目录。
 
 ```bash
 PYTHONPATH=backend uv run --locked --all-extras python \
@@ -121,7 +129,7 @@ PYTHONPATH=backend uv run --locked --all-extras python \
   --model yolo11n.pt \
   --lanes data/cache/evidence/raw/utfpr/Set03/lanes.xml \
   --matrix data/cache/evidence/raw/utfpr/Set03/matrix.txt \
-  --output-dir data/cache/evidence/utfpr/Set03/metric_candidate_full
+  --output-dir data/cache/evidence/utfpr/Set03/metric_candidate_full_v2
 ```
 
 官方哈希对应的视频按 1-based 顺序解码为 24,301 帧；最后一个 eligible truth 的
@@ -137,9 +145,10 @@ PYTHONPATH=backend uv run --locked --all-extras python \
 PYTHONPATH=backend uv run --locked --all-extras python \
   -m ops.evidence.prepare_utfpr_set03_validation \
   --config data/tests/utfpr_evidence.yaml \
-  --cache-dir data/cache/evidence/utfpr/Set03/metric_candidate_full \
+  --parameters data/tests/utfpr_set03_metric_candidate.yaml \
+  --cache-dir data/cache/evidence/utfpr/Set03/metric_candidate_full_v2 \
   --truth data/cache/evidence/raw/utfpr/Set03/Set03_video01.xml \
-  --output-dir data/cache/evidence/utfpr/Set03/validation_candidate_bundle
+  --output-dir data/cache/evidence/utfpr/Set03/validation_candidate_bundle_v2
 ```
 
 该 bundle 保留全部 eligible truth，只将超出解码范围的窗口改为固定 unmatched 关联。

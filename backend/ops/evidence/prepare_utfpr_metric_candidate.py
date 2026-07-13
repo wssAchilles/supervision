@@ -14,6 +14,8 @@ from infrastructure.benchmarks.utfpr import UTFPRSpeedAdapter
 from infrastructure.benchmarks.utfpr_geometry import load_utfpr_geometry
 from infrastructure.benchmarks.utfpr_metric_candidate import (
     load_utfpr_metric_candidate_parameters,
+    metric_candidate_calibration_config_payload,
+    metric_candidate_v2_metadata,
     project_metric_candidate_observations,
 )
 from infrastructure.cv.video_processor import OpenCVVideoFrameSource, VideoFrame
@@ -276,6 +278,7 @@ def _prepare_set03_metric_candidate_cache(
             raise ValueError(f"{label} changed during preparation")
 
     observation_frame_indices = [cast(int, row["frame_index"]) for row in source_observations]
+    candidate_metadata = metric_candidate_v2_metadata(parameters)
     metadata = {
         "dataset_id": "utfpr",
         "clip": video_path.name,
@@ -291,13 +294,13 @@ def _prepare_set03_metric_candidate_cache(
         "utfpr_config_sha256": config_hash,
         "asset_manifest_sha256": asset_manifest_hash,
         "calibration_config_hash": canonical_hash(
-            {
-                "utfpr_config_sha256": config_hash,
-                "asset_manifest_sha256": asset_manifest_hash,
-                "candidate_parameters_sha256": parameters_hash,
-                "lanes_sha256": lanes_hash,
-                "matrix_sha256": matrix_hash,
-            }
+            metric_candidate_calibration_config_payload(
+                parameters,
+                utfpr_config_sha256=config_hash,
+                asset_manifest_sha256=asset_manifest_hash,
+                lanes_sha256=lanes_hash,
+                matrix_sha256=matrix_hash,
+            )
         ),
         "detector_config": {
             "model_name": runtime.model_name,
@@ -314,14 +317,7 @@ def _prepare_set03_metric_candidate_cache(
         ],
         **coverage_metadata,
         "command": "python -m ops.evidence.prepare_utfpr_metric_candidate",
-        "calibration_source": parameters.calibration_source,
-        "calibration_mode": parameters.calibration_source,
-        "pilot_only": False,
-        "calibration_trusted": parameters.calibration_trusted,
-        "metric_speed_admitted": parameters.metric_speed_admitted,
-        "metric_units": "meters_candidate_untrusted",
-        "candidate_only": True,
-        "lane_longitudinal_corrections": dict(parameters.lane_longitudinal_corrections),
+        **candidate_metadata,
         "projection_counts": {
             "ambiguous_lane": projection.ambiguous_lane_count,
             "outside_lane": projection.outside_lane_count,

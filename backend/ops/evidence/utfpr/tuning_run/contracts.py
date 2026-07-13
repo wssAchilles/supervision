@@ -272,6 +272,21 @@ def calibration_candidates() -> tuple[CalibrationCandidate, ...]:
                 ),
             )
         )
+    candidates.append(
+        CalibrationCandidate(
+            candidate_id="per_lane_affine",
+            mode=LaneScaleCalibrationMode.PER_LANE_AFFINE,
+            shrinkage_strength=0.0,
+            definition=CandidateDefinition(
+                "per_lane_affine",
+                scalar_config={
+                    "mode": LaneScaleCalibrationMode.PER_LANE_AFFINE.value,
+                    "shrinkage_strength": 0.0,
+                },
+                baseline_scalar_config=_CALIBRATION_BASELINE_SCALAR_CONFIG,
+            ),
+        )
+    )
     ordered = tuple(candidates)
     TrialSearchSpace(candidate.definition for candidate in ordered)
     return ordered

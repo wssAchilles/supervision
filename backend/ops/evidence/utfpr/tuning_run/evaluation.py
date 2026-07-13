@@ -7,6 +7,7 @@ from dataclasses import asdict
 
 from domain.speed.evidence import AssociationStatus, SpeedGroundTruthEvent
 from domain.speed.lane_scale_calibration import (
+    LaneScaleCalibrationMode,
     LaneScaleCalibrationSample,
     LaneSpeedCalibration,
     fit_lane_speed_calibration,
@@ -540,7 +541,7 @@ def _calibrated_errors(
 ) -> dict[str, float]:
     return {
         record.measurement_id: (
-            record.predicted_speed_kmh * calibration.scale_for(record.observed_lane_id)
+            calibration.apply(record.predicted_speed_kmh, record.observed_lane_id)
             - truth_by_id[record.measurement_id].gt_speed_kmh
         )
         for record in records
@@ -691,7 +692,7 @@ def _calibration_fold_mapping(
 
 
 def _calibration_fit_mapping(calibration: LaneSpeedCalibration) -> dict[str, object]:
-    return {
+    result: dict[str, object] = {
         "mode": calibration.mode.value,
         "global_scale": calibration.global_scale,
         "lane_scales": dict(calibration.lane_scales),
@@ -699,6 +700,13 @@ def _calibration_fit_mapping(calibration: LaneSpeedCalibration) -> dict[str, obj
         "sample_count": calibration.sample_count,
         "shrinkage_strength": calibration.shrinkage_strength,
     }
+    if calibration.mode is LaneScaleCalibrationMode.PER_LANE_AFFINE:
+        result["lane_affines"] = {
+            lane_id: {"slope": slope, "offset": offset}
+            for lane_id, (slope, offset) in calibration.lane_affines
+        }
+        result["lane_affine_fallbacks"] = dict(calibration.lane_affine_fallbacks)
+    return result
 
 
 def _fold_result_mapping(result: TrialFoldResult) -> dict[str, object]:

@@ -35,10 +35,18 @@ nested_cv:
       end_s: 229.45
       include_end: true
   purge_seconds: 5.0
-  minimum_common_cohort_per_outer_block: 10
+  purge_scope: all non-training block boundaries
+  inner_candidate_selection_blocks: 3
+  minimum_common_cohort_per_block: 10
 
 selection:
   primary: block_macro_mae_kmh
+  common_cohort: exact sorted measurement IDs
+  candidate_definition:
+    config: flat finite JSON scalar mapping
+    config_hash: canonical baseline and flat scalar config
+    complexity: changed scalar count from baseline
+    tuned_scalar_keys: changed keys from baseline
   one_se_margin_cap_kmh: 0.5
   within_one_se_choose: lowest_complexity
   tie_break:

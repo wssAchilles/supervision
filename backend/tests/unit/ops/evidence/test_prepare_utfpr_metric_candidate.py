@@ -37,7 +37,7 @@ def test_prepare_set03_metric_candidate_cache_writes_untrusted_metric_observatio
     matrix_path = data_root / "utfpr/Set03/matrix.txt"
     lanes_path.write_text("lanes", encoding="utf-8")
     matrix_path.write_text("matrix", encoding="utf-8")
-    manifest_path = tmp_path / "thesis_datasets.yaml"
+    manifest_path = tmp_path / "utfpr_public_assets.yaml"
     runtime = SimpleNamespace(
         model_name="yolo11n.pt",
         device="mps",
@@ -67,7 +67,7 @@ def test_prepare_set03_metric_candidate_cache_writes_untrusted_metric_observatio
     def load_runtime(actual_path: Path, *, set_id: str):
         actual_path = consume("config", actual_path, b"config")
         runtime.source_hash = sha256_file(actual_path)
-        runtime.asset_manifest_path = actual_path.parent / "thesis_datasets.yaml"
+        runtime.asset_manifest_path = actual_path.parent / "utfpr_public_assets.yaml"
         return runtime if set_id == "Set01" else None
 
     monkeypatch.setattr(
@@ -76,7 +76,7 @@ def test_prepare_set03_metric_candidate_cache_writes_untrusted_metric_observatio
         load_runtime,
     )
 
-    def load_dataset_sets(actual_path: Path):
+    def load_dataset_sets(actual_path: Path, **_kwargs):
         consume("config", actual_path, b"config")
         return (set03,)
 

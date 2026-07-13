@@ -33,7 +33,7 @@ from ops.evidence.publish import rename_directory_noreplace
 
 _GEOMETRY_DATASET_ID = "utfpr_official_set03_geometry"
 _OFFICIAL_TAIL_MEASUREMENT_ID = "Set03:Set03_video01.h264:000460"
-_ASSET_MANIFEST_NAME = "thesis_datasets.yaml"
+_ASSET_MANIFEST_NAME = "utfpr_public_assets.yaml"
 _GEOMETRY_ASSETS = {
     "Set03_lanes.xml": (
         "utfpr/Set03/lanes.xml",
@@ -114,7 +114,7 @@ def _prepare_set03_metric_candidate_cache(
 ) -> str:
     manifest_path = config_path.parent / _ASSET_MANIFEST_NAME
     config_hash = _regular_file_hash(config_path, "UTFPR config")
-    asset_manifest_hash = _regular_file_hash(manifest_path, "thesis dataset manifest")
+    asset_manifest_hash = _regular_file_hash(manifest_path, "UTFPR public asset manifest")
     snapshot_config_dir = snapshot_root / "config"
     snapshot_config_path = _snapshot_file(
         config_path,
@@ -126,14 +126,14 @@ def _prepare_set03_metric_candidate_cache(
         manifest_path,
         snapshot_config_dir / manifest_path.name,
         asset_manifest_hash,
-        "thesis dataset manifest",
+        "UTFPR public asset manifest",
     )
     runtime = load_utfpr_pilot_config(snapshot_config_path, set_id="Set01")
     if runtime.source_hash != config_hash:
         raise ValueError("UTFPR config snapshot changed while loading")
     if runtime.asset_manifest_path != snapshot_manifest_path:
-        raise ValueError("UTFPR config did not resolve the snapshotted thesis dataset manifest")
-    set03 = _set03_config(load_utfpr_dataset_sets(snapshot_config_path))
+        raise ValueError("UTFPR config did not resolve the snapshotted public asset manifest")
+    set03 = _set03_config(load_utfpr_dataset_sets(snapshot_config_path, split="validation"))
     if model_path.name != runtime.model_name:
         raise ValueError(f"model file name must be {runtime.model_name}")
     video_path = data_root / set03.video_asset.local_path

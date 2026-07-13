@@ -43,7 +43,7 @@ from ops.evidence.formal import (
 from ops.evidence.frozen_run_index import FrozenRunIndex, authorize_frozen_test_set
 from ops.evidence.locked_test_protocol import (
     AlgorithmFreezeContract,
-    TestAccessPolicy,
+    LockedTestProtocol,
     validate_test_access,
 )
 from ops.evidence.prepare_utfpr import (
@@ -124,7 +124,6 @@ def run_dataset_benchmark(
     argv: Sequence[str] | None = None,
     *,
     authorize_test_access: Callable[[FormalRunProtocol], None] | None = None,
-    test_access_policy: TestAccessPolicy | None = None,
     observed_algorithm_freeze: AlgorithmFreezeContract | None = None,
 ) -> Path:
     parser = argparse.ArgumentParser(description="Run one benchmark split across all bundles")
@@ -136,6 +135,8 @@ def run_dataset_benchmark(
     parser.add_argument("--formal-protocol", type=Path)
     parser.add_argument("--statistical-protocol", type=Path)
     parser.add_argument("--frozen-run-index", type=Path)
+    parser.add_argument("--locked-test-protocol", type=Path)
+    parser.add_argument("--locked-test-protocol-source-hash")
     args = parser.parse_args(argv)
     if args.split == "test" and args.formal_protocol is None:
         parser.error("--split test requires --formal-protocol")
@@ -145,6 +146,10 @@ def run_dataset_benchmark(
     elif args.split == "test":
         if args.frozen_run_index is None:
             parser.error("--split test requires --frozen-run-index")
+        if args.locked_test_protocol is None:
+            parser.error("--split test requires --locked-test-protocol")
+        if args.locked_test_protocol_source_hash is None:
+            parser.error("--split test requires --locked-test-protocol-source-hash")
         if args.statistical_protocol is not None:
             parser.error("--statistical-protocol is not valid for --split test")
     else:
@@ -152,30 +157,71 @@ def run_dataset_benchmark(
             parser.error("formal dev/validation requires --statistical-protocol")
         if args.frozen_run_index is not None:
             parser.error("--frozen-run-index is only valid for --split test")
-    if args.split == "test" and not validate_test_access(
-        test_access_policy,
-        observed_algorithm_freeze,
+    if args.split != "test" and (
+        args.locked_test_protocol is not None
+        or args.locked_test_protocol_source_hash is not None
     ):
-        raise PermissionError("test access policy is not released or bindings mismatch")
+        parser.error("locked test protocol anchors are only valid for --split test")
+
+    repo_root = Path(__file__).resolve().parents[3]
+    protocol: FormalRunProtocol | None = None
+    locked_protocol: LockedTestProtocol | None = None
+    frozen_index: FrozenRunIndex | None = None
+    if args.split == "test":
+        assert args.locked_test_protocol is not None
+        assert args.locked_test_protocol_source_hash is not None
+        locked_protocol = LockedTestProtocol.from_yaml(
+            args.locked_test_protocol,
+            expected_source_hash=args.locked_test_protocol_source_hash,
+        )
+        if not validate_test_access(
+            locked_protocol.test_access_policy,
+            observed_algorithm_freeze,
+        ):
+            raise PermissionError("test access policy is not released or bindings mismatch")
+        assert args.formal_protocol is not None
+        protocol = FormalRunProtocol.from_yaml(args.formal_protocol)
+        if (
+            protocol.dataset_split != "test"
+            or protocol.parameters_frozen is not True
+            or protocol.test_access_authorized is not True
+        ):
+            raise ValueError("formal test protocol is not frozen and authorized")
+        contract_hash = protocol.statistical_protocol_hash
+        freeze = locked_protocol.test_access_policy.algorithm_freeze
+        if freeze is None:
+            raise PermissionError("released test access policy requires algorithm freeze")
+        if contract_hash is None or freeze.statistical_protocol_hash != contract_hash:
+            raise ValueError(
+                "formal statistical protocol differs from algorithm freeze external contract anchor"
+            )
+        assert args.frozen_run_index is not None
+        for set_id in locked_protocol.test_sets:
+            authorized_index = authorize_frozen_test_set(
+                args.frozen_run_index,
+                set_id,
+                expected_contract_sha256=contract_hash,
+                expected_source_hash=freeze.interval_calibration_hash,
+                expected_superseded_by=locked_protocol.protocol_id,
+            )
+            if frozen_index is None:
+                frozen_index = authorized_index
+            elif authorized_index.source_hash != frozen_index.source_hash:
+                raise ValueError("frozen run index changed during authorization")
 
     selected = tuple(
         sorted(
-            (item for item in load_utfpr_dataset_sets(args.config) if item.split == args.split),
+            load_utfpr_dataset_sets(args.config, split=args.split),
             key=lambda item: item.video_asset.asset_id,
         )
     )
     if not selected:
         raise ValueError(f"UTFPR config has no bundles for split {args.split}")
     configuration = _dataset_configuration(args.split, selected)
-    protocol = (
-        FormalRunProtocol.from_yaml(args.formal_protocol)
-        if args.formal_protocol is not None
-        else None
-    )
-    repo_root = Path(__file__).resolve().parents[3]
+    if protocol is None and args.formal_protocol is not None:
+        protocol = FormalRunProtocol.from_yaml(args.formal_protocol)
     repository_state: Mapping[str, Any] | None = None
     formal_fields: dict[str, Any] = {}
-    frozen_index: FrozenRunIndex | None = None
     if protocol is not None:
         repository_state = repository_provenance(
             repo_root,
@@ -199,21 +245,10 @@ def run_dataset_benchmark(
             args.statistical_protocol,
         )
         if args.split == "test":
-            contract_hash = protocol.statistical_protocol_hash
-            frozen_index_path = args.frozen_run_index
-            if contract_hash is None:
-                raise SystemExit("formal test split requires statistical_protocol_hash")
-            if frozen_index_path is None:
-                raise SystemExit("formal test split requires a frozen run index")
-            frozen_index = FrozenRunIndex.from_yaml(frozen_index_path)
-            if frozen_index.lifecycle_status is None:
-                for config in selected:
-                    authorize_frozen_test_set(
-                        frozen_index_path,
-                        config.set_id,
-                        expected_contract_sha256=contract_hash,
-                        expected_source_hash=frozen_index.source_hash,
-                    )
+            assert locked_protocol is not None
+            selected_set_ids = tuple(config.set_id for config in selected)
+            if selected_set_ids != tuple(locked_protocol.test_sets):
+                raise ValueError("selected test sets differ from locked test protocol")
 
     _recheck_frozen_run_index(frozen_index)
     attempt_id = _new_attempt_id()

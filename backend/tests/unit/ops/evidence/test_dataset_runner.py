@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import shutil
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -51,6 +51,9 @@ class _DatasetFixture:
     output_root: Path
     protocol_path: Path
     frozen_index_path: Path
+    locked_protocol_path: Path
+    locked_protocol_source_hash: str
+    algorithm_freeze: locked_test_protocol.AlgorithmFreezeContract
     bundle_dirs: dict[str, Path]
     cache_hashes: dict[str, str]
     association_hashes: dict[str, str]
@@ -80,13 +83,17 @@ def _protocol(split: str) -> FormalRunProtocol:
     )
 
 
-def _algorithm_freeze() -> locked_test_protocol.AlgorithmFreezeContract:
+def _algorithm_freeze(
+    *,
+    interval_calibration_hash: str | None = None,
+    statistical_protocol_hash: str | None = None,
+) -> locked_test_protocol.AlgorithmFreezeContract:
     digest = "a" * 64
     return locked_test_protocol.AlgorithmFreezeContract(
         point_estimator_hash=digest,
-        interval_calibration_hash=digest,
+        interval_calibration_hash=interval_calibration_hash or digest,
         association_hash=digest,
-        statistical_protocol_hash=digest,
+        statistical_protocol_hash=statistical_protocol_hash or digest,
         git_commit="a" * 40,
         dependency_lock_hash=digest,
         model_weights_hash=digest,
@@ -137,7 +144,9 @@ def _batch_configuration(configs: tuple[SimpleNamespace, ...]) -> dict[str, obje
 
 def _frozen_contract() -> dict[str, object]:
     return {
-        "schema_version": 1,
+        "schema_version": 2,
+        "lifecycle_status": "historical",
+        "superseded_by": "utfpr_locked_test_v1",
         "dataset_id": "utfpr",
         "validation_set": "Set03",
         "validation_block_seconds": 60,
@@ -154,6 +163,57 @@ def _frozen_contract() -> dict[str, object]:
                 "cluster_bootstrap": {"iterations": 10_000, "seed": 0},
             }
             for index, profile in enumerate(_PROFILES, start=1)
+        },
+    }
+
+
+def _locked_test_contract(
+    freeze: locked_test_protocol.AlgorithmFreezeContract,
+) -> dict[str, object]:
+    return {
+        "schema_version": 1,
+        "protocol_id": "utfpr_locked_test_v1",
+        "dataset_id": "utfpr",
+        "profiles": list(_PROFILES),
+        "test_sets": {
+            set_id: {
+                "split": "test",
+                "eligible_cohort": {"truth_count": None, "sha256": None},
+                "bindings": {
+                    "formal_protocol_hash": None,
+                    "statistical_protocol_hash": None,
+                    "association_hash": None,
+                    "configuration_hash": None,
+                },
+            }
+            for set_id in _TEST_SETS
+        },
+        "metric_admission_contract_hash": _ADMISSION_HASH,
+        "test_access_policy": {
+            "state": "released",
+            "algorithm_freeze": asdict(freeze),
+            "historical_frozen_run_index": {
+                "path": "data/tests/frozen_run_index.yaml",
+                "status": "historical",
+                "superseded_by": "utfpr_locked_test_v1",
+            },
+            "set03_access_ledger": {
+                "historical_full_dataset_access": True,
+                "exploratory_run_classification": "exploratory_pre_registration",
+                "exploratory_run_ids": [],
+                "g1": 0,
+                "g2": 0,
+                "c1": 0,
+                "metric_read_rule": "each_read_consumes_one",
+            },
+        },
+        "acceptance": {"minimum_matched_per_set": 50, "minimum_total_matched": 300},
+        "preflight_gates": {
+            "require_clean_repository": True,
+            "require_hash_match": True,
+            "require_parameters_frozen": True,
+            "require_eligible_cohort_frozen": True,
+            "require_test_access_authorized": True,
         },
     }
 
@@ -287,6 +347,22 @@ def _dataset_fixture(tmp_path: Path) -> _DatasetFixture:
         ),
         encoding="utf-8",
     )
+    algorithm_freeze = _algorithm_freeze(
+        interval_calibration_hash=sha256_file(frozen_index_path),
+        statistical_protocol_hash=canonical_hash(frozen_contract),
+    )
+    locked_contract = _locked_test_contract(algorithm_freeze)
+    locked_protocol_path = tmp_path / "utfpr_locked_test_protocol_v1.yaml"
+    locked_protocol_path.write_text(
+        yaml.safe_dump(
+            {
+                "locked_test_contract": locked_contract,
+                "contract_sha256": canonical_hash(locked_contract),
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
     protocol_path = tmp_path / "formal.yaml"
     protocol_path.write_text(
         yaml.safe_dump(
@@ -316,6 +392,9 @@ def _dataset_fixture(tmp_path: Path) -> _DatasetFixture:
         output_root=tmp_path / "output",
         protocol_path=protocol_path,
         frozen_index_path=frozen_index_path,
+        locked_protocol_path=locked_protocol_path,
+        locked_protocol_source_hash=sha256_file(locked_protocol_path),
+        algorithm_freeze=algorithm_freeze,
         bundle_dirs=bundle_dirs,
         cache_hashes=dict(sorted(cache_hashes.items())),
         association_hashes=dict(sorted(association_hashes.items())),
@@ -338,6 +417,10 @@ def _fixture_argv(fixture: _DatasetFixture) -> list[str]:
         str(fixture.protocol_path),
         "--frozen-run-index",
         str(fixture.frozen_index_path),
+        "--locked-test-protocol",
+        str(fixture.locked_protocol_path),
+        "--locked-test-protocol-source-hash",
+        fixture.locked_protocol_source_hash,
     ]
 
 
@@ -395,7 +478,7 @@ def _patch_fixture_config_and_clean_repo(
     monkeypatch.setattr(
         run_dataset_benchmark,
         "load_utfpr_dataset_sets",
-        lambda path: fixture.configs,
+        lambda path, **kwargs: fixture.configs,
     )
 
     def clean_repository_provenance(
@@ -434,17 +517,8 @@ def test_formal_test_preflight_runs_before_bundle_or_attempt_access(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    freeze = _algorithm_freeze()
-    monkeypatch.setattr(
-        run_dataset_benchmark,
-        "load_utfpr_dataset_sets",
-        lambda path: (_set_config("Set02", "test"),),
-    )
-    monkeypatch.setattr(
-        run_dataset_benchmark.FormalRunProtocol,
-        "from_yaml",
-        classmethod(lambda cls, path: _protocol("test")),
-    )
+    fixture = _dataset_fixture(tmp_path)
+    _patch_fixture_config_and_clean_repo(monkeypatch, fixture)
     monkeypatch.setattr(
         run_dataset_benchmark,
         "repository_provenance",
@@ -458,12 +532,8 @@ def test_formal_test_preflight_runs_before_bundle_or_attempt_access(
 
     with pytest.raises(SystemExit, match="git_dirty=false"):
         run_dataset_benchmark.run_dataset_benchmark(
-            _argv(tmp_path, split="test", formal=True),
-            test_access_policy=locked_test_protocol.TestAccessPolicy(
-                state="released",
-                algorithm_freeze=freeze,
-            ),
-            observed_algorithm_freeze=freeze,
+            _fixture_argv(fixture),
+            observed_algorithm_freeze=fixture.algorithm_freeze,
         )
 
     assert not (tmp_path / "output").exists()
@@ -473,70 +543,95 @@ def test_legacy_test_flags_and_callback_cannot_bypass_access_policy(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    repo_root = Path(__file__).resolve().parents[5]
+    protocol_path = tmp_path / "utfpr_locked_test_protocol_v1.yaml"
+    shutil.copyfile(
+        repo_root / "data/tests/utfpr_locked_test_protocol_v1.yaml",
+        protocol_path,
+    )
     monkeypatch.setattr(
         run_dataset_benchmark,
         "load_utfpr_dataset_sets",
-        lambda path: (_set_config("Set02", "test"),),
+        lambda *args, **kwargs: pytest.fail("config access preceded policy gate"),
     )
-    monkeypatch.setattr(
-        run_dataset_benchmark.FormalRunProtocol,
-        "from_yaml",
-        classmethod(lambda cls, path: _protocol("test")),
-    )
-    monkeypatch.setattr(run_dataset_benchmark, "validate_formal_preflight", lambda *a, **k: [])
-    monkeypatch.setattr(
-        run_dataset_benchmark.FrozenRunIndex,
-        "from_yaml",
-        classmethod(lambda cls, path: pytest.fail("frozen index read preceded policy gate")),
-    )
-    monkeypatch.setattr(
-        run_dataset_benchmark,
-        "_admit_bundles",
-        lambda *a, **k: pytest.fail("bundle access preceded policy gate"),
-    )
+    argv = [
+        *_argv(tmp_path, split="test", formal=True),
+        "--locked-test-protocol",
+        str(protocol_path),
+        "--locked-test-protocol-source-hash",
+        sha256_file(protocol_path),
+    ]
 
     with pytest.raises(PermissionError, match="test access policy"):
         run_dataset_benchmark.run_dataset_benchmark(
-            _argv(tmp_path, split="test", formal=True),
+            argv,
             authorize_test_access=lambda protocol: None,
+            observed_algorithm_freeze=_algorithm_freeze(),
         )
 
     assert not (tmp_path / "output").exists()
 
 
-@pytest.mark.parametrize("access_case", ("none", "mapping", "blocked", "hash_drift"))
+@pytest.mark.parametrize("access_case", ("none", "hash_drift"))
 def test_invalid_test_access_policy_precedes_utfpr_config_loader(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     access_case: str,
 ) -> None:
-    freeze = _algorithm_freeze()
-    policy: Any
-    observed: Any = freeze
+    fixture = _dataset_fixture(tmp_path)
+    observed = fixture.algorithm_freeze
     if access_case == "none":
-        policy = None
-    elif access_case == "mapping":
-        policy = {"state": "released", "algorithm_freeze": freeze}
-    elif access_case == "blocked":
-        policy = locked_test_protocol.TestAccessPolicy()
+        observed = None
     else:
-        policy = locked_test_protocol.TestAccessPolicy(
-            state="released",
-            algorithm_freeze=freeze,
+        observed = locked_test_protocol.AlgorithmFreezeContract(
+            **{
+                **asdict(fixture.algorithm_freeze),
+                "geometry_hash": "b" * 64,
+            }
         )
-        observed = replace(freeze, geometry_hash="b" * 64)
 
     monkeypatch.setattr(
         run_dataset_benchmark,
         "load_utfpr_dataset_sets",
-        lambda path: pytest.fail(f"{access_case} reached UTFPR config loader"),
+        lambda *args, **kwargs: pytest.fail(f"{access_case} reached UTFPR config loader"),
     )
 
     with pytest.raises(PermissionError, match="test access policy"):
         run_dataset_benchmark.run_dataset_benchmark(
-            _argv(tmp_path, split="test", formal=True),
-            test_access_policy=policy,
+            _fixture_argv(fixture),
             observed_algorithm_freeze=observed,
+        )
+
+    assert not (tmp_path / "output").exists()
+
+
+def test_versioned_blocked_policy_cannot_be_overridden_before_config_access(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo_root = Path(__file__).resolve().parents[5]
+    protocol_path = tmp_path / "utfpr_locked_test_protocol_v1.yaml"
+    shutil.copyfile(
+        repo_root / "data/tests/utfpr_locked_test_protocol_v1.yaml",
+        protocol_path,
+    )
+    monkeypatch.setattr(
+        run_dataset_benchmark,
+        "load_utfpr_dataset_sets",
+        lambda *args, **kwargs: pytest.fail("config access preceded versioned policy gate"),
+    )
+    argv = [
+        *_argv(tmp_path, split="test", formal=True),
+        "--locked-test-protocol",
+        str(protocol_path),
+        "--locked-test-protocol-source-hash",
+        sha256_file(protocol_path),
+    ]
+
+    with pytest.raises(PermissionError, match="test access policy"):
+        run_dataset_benchmark.run_dataset_benchmark(
+            argv,
+            observed_algorithm_freeze=_algorithm_freeze(),
         )
 
     assert not (tmp_path / "output").exists()
@@ -609,16 +704,17 @@ def test_formal_test_authorizes_each_selected_set_before_bundle_access(
         *,
         expected_contract_sha256: str,
         expected_source_hash: str,
+        expected_superseded_by: str | None = None,
     ) -> FrozenRunIndex:
         assert path == fixture.frozen_index_path
         assert expected_contract_sha256 == loaded.contract_sha256
         assert expected_source_hash == loaded.source_hash
+        assert expected_superseded_by == "utfpr_locked_test_v1"
         events.append(f"authorize:{set_id}")
         return loaded
 
     def stop_at_bundle_access(*args: object, **kwargs: object) -> tuple[()]:
         assert events == [
-            "load",
             *(f"authorize:{set_id}" for set_id in _TEST_SETS),
             "load",
             "load",
@@ -644,6 +740,51 @@ def test_formal_test_authorizes_each_selected_set_before_bundle_access(
         run_dataset_benchmark.run_dataset_benchmark(_fixture_argv(fixture))
 
 
+def test_formal_test_historical_index_still_authorizes_each_set_before_bundle_access(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fixture = _dataset_fixture(tmp_path)
+    _patch_fixture_config_and_clean_repo(monkeypatch, fixture)
+    payload = yaml.safe_load(fixture.frozen_index_path.read_text(encoding="utf-8"))
+    contract = payload["frozen_contract"]
+    contract["schema_version"] = 2
+    contract["lifecycle_status"] = "historical"
+    contract["superseded_by"] = "utfpr_locked_test_v1"
+    payload["contract_sha256"] = canonical_hash(contract)
+    fixture.frozen_index_path.write_text(
+        yaml.safe_dump(payload, sort_keys=False),
+        encoding="utf-8",
+    )
+    loaded = FrozenRunIndex.from_yaml(fixture.frozen_index_path)
+    authorized: list[str] = []
+
+    monkeypatch.setattr(
+        run_dataset_benchmark.FrozenRunIndex,
+        "from_yaml",
+        classmethod(lambda cls, path: loaded),
+    )
+
+    def track_authorization(path: Path, set_id: str, **kwargs: object) -> FrozenRunIndex:
+        authorized.append(set_id)
+        return loaded
+
+    monkeypatch.setattr(
+        run_dataset_benchmark,
+        "authorize_frozen_test_set",
+        track_authorization,
+    )
+
+    def stop_at_bundle_access(*args: object, **kwargs: object) -> tuple[()]:
+        assert authorized == list(_TEST_SETS)
+        raise RuntimeError("bundle access followed historical authorization")
+
+    monkeypatch.setattr(run_dataset_benchmark, "_admit_bundles", stop_at_bundle_access)
+
+    with pytest.raises(RuntimeError, match="bundle access followed historical authorization"):
+        run_dataset_benchmark.run_dataset_benchmark(_fixture_argv(fixture))
+
+
 def test_formal_test_rejects_changed_frozen_index_before_bundle_access(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -658,6 +799,7 @@ def test_formal_test_rejects_changed_frozen_index_before_bundle_access(
         *,
         expected_contract_sha256: str,
         expected_source_hash: str,
+        expected_superseded_by: str | None = None,
     ) -> FrozenRunIndex:
         nonlocal changed
         if not changed:
@@ -668,6 +810,7 @@ def test_formal_test_rejects_changed_frozen_index_before_bundle_access(
             set_id,
             expected_contract_sha256=expected_contract_sha256,
             expected_source_hash=expected_source_hash,
+            expected_superseded_by=expected_superseded_by,
         )
 
     monkeypatch.setattr(
@@ -720,12 +863,14 @@ def test_formal_test_rechecks_frozen_index_at_each_pre_admission_boundary(
             *,
             expected_contract_sha256: str,
             expected_source_hash: str,
+            expected_superseded_by: str | None = None,
         ) -> FrozenRunIndex:
             index = real_authorize(
                 path,
                 set_id,
                 expected_contract_sha256=expected_contract_sha256,
                 expected_source_hash=expected_source_hash,
+                expected_superseded_by=expected_superseded_by,
             )
             if set_id == "Set05":
                 change_index()
@@ -813,7 +958,7 @@ def test_nonformal_dev_and_validation_do_not_require_frozen_authorization(
     monkeypatch.setattr(
         run_dataset_benchmark,
         "load_utfpr_dataset_sets",
-        lambda path: (_set_config(set_id, split),),
+        lambda path, **kwargs: (_set_config(set_id, split),),
     )
     monkeypatch.setattr(
         run_dataset_benchmark,
@@ -872,7 +1017,7 @@ def test_formal_dev_and_validation_keep_raw_statistical_protocol(
     monkeypatch.setattr(
         run_dataset_benchmark,
         "load_utfpr_dataset_sets",
-        lambda path: (config,),
+        lambda path, **kwargs: (config,),
     )
     monkeypatch.setattr(
         run_dataset_benchmark,
@@ -903,7 +1048,7 @@ def test_pilot_bundle_admission_fails_before_any_replay(
     monkeypatch.setattr(
         run_dataset_benchmark,
         "load_utfpr_dataset_sets",
-        lambda path: (_set_config("Set01", "dev"),),
+        lambda path, **kwargs: (_set_config("Set01", "dev"),),
     )
     monkeypatch.setattr(
         run_dataset_benchmark,
@@ -1345,7 +1490,7 @@ def test_invalid_attempt_collision_preserves_staging_and_existing_target(
     monkeypatch.setattr(
         run_dataset_benchmark,
         "load_utfpr_dataset_sets",
-        lambda path: (_set_config("Set01", "dev"),),
+        lambda path, **kwargs: (_set_config("Set01", "dev"),),
     )
     monkeypatch.setattr(run_dataset_benchmark, "_new_attempt_id", lambda: "batch-id")
     monkeypatch.setattr(
@@ -1376,7 +1521,7 @@ def test_nonformal_post_run_failure_keeps_original_error_and_moves_invalid(
     monkeypatch.setattr(
         run_dataset_benchmark,
         "load_utfpr_dataset_sets",
-        lambda path: (_set_config("Set01", "dev"),),
+        lambda path, **kwargs: (_set_config("Set01", "dev"),),
     )
     monkeypatch.setattr(run_dataset_benchmark, "_admit_bundles", lambda *args, **kwargs: ())
     monkeypatch.setattr(

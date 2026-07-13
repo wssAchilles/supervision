@@ -45,6 +45,7 @@ _UTFPR_VEHICLE_CLASS_IDS = {2, 3, 5, 7}
 _UTFPR_FPS = 30.15
 _UTFPR_DEVICE = "mps"
 _UTFPR_ASSET_MANIFEST = "thesis_datasets.yaml"
+_UTFPR_PUBLIC_ASSET_MANIFEST = "utfpr_public_assets.yaml"
 _UTFPR_SET01_VIDEO_ASSET = "Set01_video01.h264"
 _UTFPR_SET01_TRUTH_ASSET = "Set01_video01.xml"
 _UTFPR_SET01_VIDEO_PATH = "utfpr/Set01/Set01_video01.h264"
@@ -183,7 +184,11 @@ def _validate_utfpr_protocol(payload: Mapping[str, Any]) -> float:
     return _UTFPR_FPS
 
 
-def load_utfpr_dataset_sets(config_path: Path) -> tuple[UTFPRDatasetSetConfig, ...]:
+def load_utfpr_dataset_sets(
+    config_path: Path,
+    *,
+    split: str | None = None,
+) -> tuple[UTFPRDatasetSetConfig, ...]:
     payload = _mapping(
         yaml.load(config_path.read_bytes().decode("utf-8"), Loader=_UniqueKeyLoader),
         "UTFPR config",
@@ -193,12 +198,26 @@ def load_utfpr_dataset_sets(config_path: Path) -> tuple[UTFPRDatasetSetConfig, .
     if payload.get("asset_manifest") != _UTFPR_ASSET_MANIFEST:
         raise ValueError("UTFPR config requires adjacent thesis_datasets.yaml")
     sets = _mapping(payload.get("sets"), "UTFPR sets config")
-    if set(sets) != set(_UTFPR_DATASET_SPLITS):
+    if split is None and set(sets) != set(_UTFPR_DATASET_SPLITS):
         raise ValueError("UTFPR dataset sets must contain exactly Set01 through Set05")
+    if split is not None and split not in set(_UTFPR_DATASET_SPLITS.values()):
+        raise ValueError("UTFPR split must be dev, validation, or test")
+    selected_set_ids = tuple(
+        set_id
+        for set_id, expected_split in _UTFPR_DATASET_SPLITS.items()
+        if split is None or expected_split == split
+    )
+    missing = [set_id for set_id in selected_set_ids if set_id not in sets]
+    if missing:
+        raise ValueError(f"UTFPR config is missing requested sets: {', '.join(missing)}")
 
-    asset_manifest = load_manifest(config_path.parent / _UTFPR_ASSET_MANIFEST)
+    manifest_name = (
+        _UTFPR_PUBLIC_ASSET_MANIFEST if split in {"dev", "validation"} else _UTFPR_ASSET_MANIFEST
+    )
+    asset_manifest = load_manifest(config_path.parent / manifest_name)
     configs: list[UTFPRDatasetSetConfig] = []
-    for set_id, expected_split in _UTFPR_DATASET_SPLITS.items():
+    for set_id in selected_set_ids:
+        expected_split = _UTFPR_DATASET_SPLITS[set_id]
         selected = _mapping(sets[set_id], f"UTFPR set {set_id}")
         video_asset_id = f"{set_id}_video01.h264"
         truth_asset_id = f"{set_id}_video01.xml"
@@ -285,7 +304,7 @@ def load_utfpr_pilot_config(config_path: Path, *, set_id: str) -> UTFPRPilotConf
         raise ValueError("UTFPR Set01 truth asset must be Set01_video01.xml")
     if selected.get("camera_id") != "utfpr_set01":
         raise ValueError("UTFPR Set01 camera ID must be utfpr_set01")
-    asset_manifest_path = config_path.parent / _UTFPR_ASSET_MANIFEST
+    asset_manifest_path = config_path.parent / _UTFPR_PUBLIC_ASSET_MANIFEST
     asset_manifest = load_manifest(asset_manifest_path)
     video_asset = asset_manifest.asset("utfpr", str(selected["video_asset"]))
     truth_asset = asset_manifest.asset("utfpr", str(selected["truth_asset"]))

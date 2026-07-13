@@ -246,15 +246,28 @@ def authorize_frozen_test_set(
     *,
     expected_contract_sha256: str,
     expected_source_hash: str,
+    expected_superseded_by: str | None = None,
 ) -> FrozenRunIndex:
     _require_sha256(expected_contract_sha256, "expected_contract_sha256")
     _require_sha256(expected_source_hash, "expected_source_hash")
+    if expected_superseded_by is not None and (
+        not isinstance(expected_superseded_by, str) or not expected_superseded_by
+    ):
+        raise ValueError("expected_superseded_by must be a non-empty string")
     index = FrozenRunIndex.from_yaml(path)
     if index.source_hash != expected_source_hash:
         raise ValueError("frozen run index changed after loading")
     if index.contract_sha256 != expected_contract_sha256:
         raise ValueError("frozen run index differs from external contract anchor")
-    if index.lifecycle_status == "historical" or index.superseded_by is not None:
+    if expected_superseded_by is not None:
+        if (
+            index.lifecycle_status != "historical"
+            or index.superseded_by != expected_superseded_by
+        ):
+            raise ValueError(
+                "historical/superseded frozen run index requires its superseding protocol"
+            )
+    elif index.lifecycle_status == "historical" or index.superseded_by is not None:
         raise ValueError("historical/superseded frozen run index cannot authorize test access")
     if set_id not in index.authorized_test_sets:
         raise ValueError(f"test set is not authorized: {set_id}")

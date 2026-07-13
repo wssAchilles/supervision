@@ -63,6 +63,42 @@ def test_repository_frozen_run_index_is_historical_and_cannot_authorize() -> Non
         )
 
 
+def test_historical_index_requires_external_contract_and_superseding_protocol(
+    tmp_path: Path,
+) -> None:
+    from ops.evidence.frozen_run_index import (
+        FrozenRunIndex,
+        authorize_frozen_test_set,
+    )
+
+    contract = _valid_contract()
+    contract["schema_version"] = 2
+    contract["lifecycle_status"] = "historical"
+    contract["superseded_by"] = "utfpr_locked_test_v1"
+    path = _write_index(tmp_path, contract=contract)
+    index = FrozenRunIndex.from_yaml(path)
+
+    with pytest.raises(ValueError, match="external contract anchor"):
+        authorize_frozen_test_set(
+            path,
+            "Set02",
+            expected_contract_sha256="f" * 64,
+            expected_source_hash=index.source_hash,
+            expected_superseded_by="utfpr_locked_test_v1",
+        )
+
+    assert (
+        authorize_frozen_test_set(
+            path,
+            "Set02",
+            expected_contract_sha256=index.contract_sha256,
+            expected_source_hash=index.source_hash,
+            expected_superseded_by="utfpr_locked_test_v1",
+        )
+        == index
+    )
+
+
 @pytest.mark.skipif(os.name != "posix", reason="requires POSIX directory permissions")
 def test_frozen_run_index_traverses_execute_only_parent(tmp_path: Path) -> None:
     from ops.evidence.frozen_run_index import FrozenRunIndex

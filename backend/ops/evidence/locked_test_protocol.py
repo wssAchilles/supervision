@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import hashlib
-import os
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -12,6 +11,7 @@ from typing import Any
 import yaml
 
 from ops.evidence.core import canonical_hash
+from ops.evidence.frozen_run_index import _read_regular_file_without_symlinks
 
 _PROFILE_NAMES = (
     "baseline_regression",
@@ -305,15 +305,27 @@ class LockedTestProtocol:
         object.__setattr__(self, "test_sets", MappingProxyType(dict(self.test_sets)))
 
     @classmethod
-    def from_yaml(cls, path: Path) -> LockedTestProtocol:
-        source_path = Path(os.path.abspath(path))
+    def from_yaml(
+        cls,
+        path: Path,
+        *,
+        expected_source_hash: str | None = None,
+    ) -> LockedTestProtocol:
+        if expected_source_hash is not None:
+            _require_sha256(expected_source_hash, "expected_source_hash")
         try:
-            source = source_path.read_bytes()
+            source_path, source = _read_regular_file_without_symlinks(path)
+        except OSError as exc:
+            raise ValueError(f"invalid locked test protocol YAML: {path}") from exc
+        source_hash = hashlib.sha256(source).hexdigest()
+        if expected_source_hash is not None and source_hash != expected_source_hash:
+            raise ValueError("locked test protocol source hash mismatch")
+        try:
             payload = _mapping(
                 yaml.load(source.decode("utf-8"), Loader=_UniqueKeyLoader),
                 "locked test protocol",
             )
-        except (OSError, UnicodeError, yaml.YAMLError) as exc:
+        except (UnicodeError, yaml.YAMLError) as exc:
             raise ValueError(f"invalid locked test protocol YAML: {path}") from exc
         _require_exact_fields(payload, _TOP_LEVEL_FIELDS, "locked test protocol")
         contract = _mapping(payload["locked_test_contract"], "locked test contract")
@@ -415,7 +427,7 @@ class LockedTestProtocol:
             ),
             contract_sha256=contract_sha256,
             source_path=source_path,
-            source_hash=hashlib.sha256(source).hexdigest(),
+            source_hash=source_hash,
         )
         try:
             actual_contract_sha256 = canonical_hash(contract)

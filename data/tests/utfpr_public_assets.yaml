@@ -1,0 +1,154 @@
+schema_version: 1
+datasets:
+  utfpr:
+    root_folder_id: 1HPCruFrPWiiVRfatXH8Am8NIatKRBykg
+    source_url: https://drive.google.com/drive/folders/1HPCruFrPWiiVRfatXH8Am8NIatKRBykg
+    license_status: research_use_only_private_mirror_permission_unverified
+    assets:
+      Set01_video01.h264:
+        file_id: 16sLhenUt_pGAk3xM-wfahEPhuQ6Wl2Lp
+        remote_name: Set01_video01.h264（副本）
+        local_path: utfpr/Set01/Set01_video01.h264
+        size_bytes: 547659776
+        drive_md5: dfd4c04991b5d1907e9d172bcbcefb78
+        role: main_benchmark_video
+        split: dev
+      Set01_video01.xml:
+        file_id: 1LxaX8B2GDSTxPpX6lIBMX__f9bCvis8q
+        remote_name: Set01_video01.xml（副本）
+        local_path: utfpr/Set01/Set01_video01.xml
+        size_bytes: 25215
+        drive_md5: 936f314964a936c65be1690e682d3bdc
+        role: official_loop_annotation
+        split: dev
+      Set03_video01.h264:
+        file_id: 1z1X6Fpu1GRsGO9gT2hMWoO3NIIV0iPaP
+        remote_name: Set03_video01.h264（副本）
+        local_path: utfpr/Set03/Set03_video01.h264
+        size_bytes: 1923923968
+        drive_md5: 99bcb9b77eac3da53fa39d46dd350df9
+        role: main_benchmark_video
+        split: validation
+      Set03_video01.xml:
+        file_id: 1Hkpqd3VMSwnajEqt--KFIZDuYjdgNBSS
+        remote_name: Set03_video01.xml（副本）
+        local_path: utfpr/Set03/Set03_video01.xml
+        size_bytes: 97473
+        drive_md5: f88fedf32b6b43b38001890e67ffac29
+        role: official_loop_annotation
+        split: validation
+  utfpr_official_set03_geometry:
+    root_folder_id: 1yD27izsgi6QVZqewc87r-bJYyYU8NXFD
+    source_url: https://drive.google.com/drive/folders/1yD27izsgi6QVZqewc87r-bJYyYU8NXFD
+    license_status: research_use_only_redistribution_unconfirmed
+    assets:
+      Set03_lanes.xml:
+        file_id: 1aIl-f5YBM2Oi_hZYhbyDzO4L2U4kO7g-
+        remote_name: lanes.xml
+        local_path: utfpr/Set03/lanes.xml
+        size_bytes: 1128
+        drive_md5: 248c988ef4e6e9f0d594b0c8979c3b69
+        sha256: e7e6703458a154ce4f0d6aa89f9ea981e64ee881432aa71b5a5bdf3048046e0b
+        role: official_lane_geometry
+        split: validation
+      Set03_matrix.txt:
+        file_id: 1cxLefI6XgzDxEP3vYy7dq4OBPsNSRJ22
+        remote_name: matrix.txt
+        local_path: utfpr/Set03/matrix.txt
+        size_bytes: 312
+        drive_md5: 0fcc7d4d4dbda02a17d4aedbe0c8e410
+        sha256: ed184dc3c3cf13586e1f8bd17cdc2ee7b427f2e466c5d2c69e0f334127728986
+        role: official_ipm_matrix
+        split: validation
+  utfpr_official_set02a_geometry:
+    root_folder_id: 1rTwiAhgfm27g8eOqU6XiCkL-2tdE1YIA
+    source_url: https://drive.google.com/drive/folders/1rTwiAhgfm27g8eOqU6XiCkL-2tdE1YIA
+    license_status: research_use_only_redistribution_unconfirmed
+    assets:
+      Set02a_lanes.xml:
+        file_id: 1GW9thaIH9eiqjw_9F52kflNxtpSgpmMf
+        remote_name: lanes.xml
+        local_path: utfpr/Set02a/lanes.xml
+        size_bytes: 1128
+        drive_md5: 248c988ef4e6e9f0d594b0c8979c3b69
+        sha256: e7e6703458a154ce4f0d6aa89f9ea981e64ee881432aa71b5a5bdf3048046e0b
+        role: official_lane_geometry
+        split: geometry_audit
+      Set02a_matrix.txt:
+        file_id: 1dL9aC3QoeByd-I5UadINhZRJeFifOeOZ
+        remote_name: matrix.txt
+        local_path: utfpr/Set02a/matrix.txt
+        size_bytes: 312
+        drive_md5: 0fcc7d4d4dbda02a17d4aedbe0c8e410
+        sha256: ed184dc3c3cf13586e1f8bd17cdc2ee7b427f2e466c5d2c69e0f334127728986
+        role: official_ipm_matrix
+        split: geometry_audit
+  utfpr_official_set02b_geometry:
+    root_folder_id: 1GoU0EPvKLmw9ZF0pq2kd8VJFH6Vf2_yt
+    source_url: https://drive.google.com/drive/folders/1GoU0EPvKLmw9ZF0pq2kd8VJFH6Vf2_yt
+    license_status: research_use_only_redistribution_unconfirmed
+    assets:
+      Set02b_lanes.xml:
+        file_id: 17KMbaDXTkSWQvLPmuJM270KoXEjppVw0
+        remote_name: lanes.xml
+        local_path: utfpr/Set02b/lanes.xml
+        size_bytes: 1128
+        drive_md5: 248c988ef4e6e9f0d594b0c8979c3b69
+        sha256: e7e6703458a154ce4f0d6aa89f9ea981e64ee881432aa71b5a5bdf3048046e0b
+        role: official_lane_geometry
+        split: geometry_audit
+      Set02b_matrix.txt:
+        file_id: 10hBCs8RSWiJKqzjfqCSnoQPRVirMQA5m
+        remote_name: matrix.txt
+        local_path: utfpr/Set02b/matrix.txt
+        size_bytes: 312
+        drive_md5: 0fcc7d4d4dbda02a17d4aedbe0c8e410
+        sha256: ed184dc3c3cf13586e1f8bd17cdc2ee7b427f2e466c5d2c69e0f334127728986
+        role: official_ipm_matrix
+        split: geometry_audit
+  utfpr_official_set04_geometry:
+    root_folder_id: 1usfZI1Qy33jQ52ubHYlUp9nCosd9rfe8
+    source_url: https://drive.google.com/drive/folders/1usfZI1Qy33jQ52ubHYlUp9nCosd9rfe8
+    license_status: research_use_only_redistribution_unconfirmed
+    assets:
+      Set04_lanes.xml:
+        file_id: 1S8JtjhkVgoUCuejzizzfMxFJGQX9Yx5B
+        remote_name: lanes.xml
+        local_path: utfpr/Set04/lanes.xml
+        size_bytes: 1128
+        drive_md5: 248c988ef4e6e9f0d594b0c8979c3b69
+        sha256: e7e6703458a154ce4f0d6aa89f9ea981e64ee881432aa71b5a5bdf3048046e0b
+        role: official_lane_geometry
+        split: geometry_audit
+      Set04_matrix.txt:
+        file_id: 1rpirRrzbK16d-zAlLnFFlTfmIc3ohdZW
+        remote_name: matrix.txt
+        local_path: utfpr/Set04/matrix.txt
+        size_bytes: 312
+        drive_md5: 0fcc7d4d4dbda02a17d4aedbe0c8e410
+        sha256: ed184dc3c3cf13586e1f8bd17cdc2ee7b427f2e466c5d2c69e0f334127728986
+        role: official_ipm_matrix
+        split: geometry_audit
+  utfpr_official_set05_geometry:
+    root_folder_id: 1x1uywz1B-iqydLgt0Yj8aFHRTYQ7eWvr
+    source_url: https://drive.google.com/drive/folders/1x1uywz1B-iqydLgt0Yj8aFHRTYQ7eWvr
+    license_status: research_use_only_redistribution_unconfirmed
+    assets:
+      Set05_lanes.xml:
+        file_id: 1cBLR3vTg_Cxpw3a7QeRrqOYjiIMJhPcV
+        remote_name: lanes.xml
+        local_path: utfpr/Set05/lanes.xml
+        size_bytes: 1128
+        drive_md5: 248c988ef4e6e9f0d594b0c8979c3b69
+        sha256: e7e6703458a154ce4f0d6aa89f9ea981e64ee881432aa71b5a5bdf3048046e0b
+        role: official_lane_geometry
+        split: geometry_audit
+      Set05_matrix.txt:
+        file_id: 1y_wYhQLVLkLobHg21DiDIzMmFrPiHUZ5
+        remote_name: matrix.txt
+        local_path: utfpr/Set05/matrix.txt
+        size_bytes: 312
+        drive_md5: 0fcc7d4d4dbda02a17d4aedbe0c8e410
+        sha256: ed184dc3c3cf13586e1f8bd17cdc2ee7b427f2e466c5d2c69e0f334127728986
+        role: official_ipm_matrix
+        split: geometry_audit

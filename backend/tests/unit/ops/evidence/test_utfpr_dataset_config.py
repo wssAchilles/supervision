@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -50,6 +51,66 @@ def test_load_utfpr_dataset_sets_returns_frozen_five_set_contract(
         ("Set04", "test", "Set04_video01.h264", "Set04_video01.xml", "utfpr_set04"),
         ("Set05", "test", "Set05_video01.h264", "Set05_video01.xml", "utfpr_set05"),
     ]
+
+
+def test_validation_loader_uses_only_public_requested_split_assets(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config_path = _copy_versioned_config(tmp_path)
+    payload = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    for set_id in ("Set02", "Set04", "Set05"):
+        payload["sets"][set_id] = "LOCKED_TEST_RECORD"
+    config_path.write_text(yaml.safe_dump(payload, sort_keys=False), encoding="utf-8")
+    requested_assets: list[str] = []
+
+    class PublicManifest:
+        def asset(self, dataset_id: str, asset_id: str) -> SimpleNamespace:
+            assert dataset_id == "utfpr"
+            requested_assets.append(asset_id)
+            role = (
+                "official_loop_annotation" if asset_id.endswith(".xml") else "main_benchmark_video"
+            )
+            return SimpleNamespace(
+                asset_id=asset_id,
+                split="validation",
+                role=role,
+                local_path=f"utfpr/Set03/{asset_id}",
+            )
+
+    def load_public_manifest(path: Path) -> PublicManifest:
+        assert path.name == "utfpr_public_assets.yaml"
+        return PublicManifest()
+
+    monkeypatch.setattr(prepare_utfpr, "load_manifest", load_public_manifest)
+
+    configs = prepare_utfpr.load_utfpr_dataset_sets(config_path, split="validation")
+
+    assert [config.set_id for config in configs] == ["Set03"]
+    assert requested_assets == ["Set03_video01.h264", "Set03_video01.xml"]
+
+
+def test_public_manifest_contains_only_development_assets_and_geometry_metadata() -> None:
+    manifest = prepare_utfpr.load_manifest(Path("data/tests/utfpr_public_assets.yaml"))
+
+    assert set(manifest.datasets["utfpr"].assets) == {
+        "Set01_video01.h264",
+        "Set01_video01.xml",
+        "Set03_video01.h264",
+        "Set03_video01.xml",
+    }
+    geometry_ids = {
+        "utfpr_official_set03_geometry",
+        "utfpr_official_set02a_geometry",
+        "utfpr_official_set02b_geometry",
+        "utfpr_official_set04_geometry",
+        "utfpr_official_set05_geometry",
+    }
+    assert set(manifest.datasets) == {"utfpr", *geometry_ids}
+    for dataset_id in geometry_ids - {"utfpr_official_set03_geometry"}:
+        assert {asset.split for asset in manifest.datasets[dataset_id].assets.values()} == {
+            "geometry_audit"
+        }
 
 
 def test_utfpr_protocol_freezes_loop_truth_and_local_annotation_window() -> None:

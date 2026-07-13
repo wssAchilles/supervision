@@ -91,6 +91,20 @@ def test_locked_test_protocol_loads_strict_versioned_contract(tmp_path: Path) ->
     assert protocol.source_path == path.resolve()
 
 
+def test_locked_test_protocol_rejects_symlinked_source(tmp_path: Path) -> None:
+    from ops.evidence.locked_test_protocol import LockedTestProtocol
+
+    path = _write_protocol(tmp_path, _complete_contract())
+    link = tmp_path / "linked_locked_test_protocol.yaml"
+    link.symlink_to(path)
+
+    with pytest.raises(ValueError, match="symbolic link"):
+        LockedTestProtocol.from_yaml(
+            link,
+            expected_source_hash=hashlib.sha256(path.read_bytes()).hexdigest(),
+        )
+
+
 def test_locked_test_preflight_accepts_only_fully_bound_state(tmp_path: Path) -> None:
     from ops.evidence.locked_test_protocol import (
         LockedTestProtocol,

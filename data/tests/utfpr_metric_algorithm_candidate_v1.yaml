@@ -5,6 +5,8 @@ selection_split: Set01
 frozen_inputs:
   metric_cache_hash: 052a7d129531ce3d4d04c6e9a630f926021d69d8a1bfb7a13577349f03ff362a
   metric_observation_projection_hash: 6c01161f5e1006d5d99c1bbb8ee88e3cedb089ae65468a2d12e795263d2a9f75
+  point_calibration_path: data/outputs/evidence/utfpr/set01_point_calibration_replay/point_calibration.json
+  point_calibration_sha256: 9e40d2d16076f835ec50bb446449ea069d01c5fa3ea5e4dc24d8139fa8a15280
   point_calibration_hash: dcdb1f8aa4248c4d8149db8d075c027505d543cfc609a82f6d08f9f6bd749576
   common_cohort_measurement_ids_hash: fccfcf7e8b89e84058336968d60e45e4d6e1ae13a37f208d216dd0592648b214
   eligible_truth_count: 101
@@ -17,6 +19,14 @@ fixed_structure_conditions:
   min_span_s: 0.4
   min_frame_coverage: 0.5
   max_source_frame_gap: 20
+
+fixed_upstream_observations:
+  detector_model: yolo11n.pt
+  detector_model_hash: 0ebbc80d4a7680d14987a577cd21342b65ecfd94632bd9a8da63ae6417644ee1
+  detector_confidence_threshold: 0.25
+  allowed_class_ids: [2, 3, 5, 7]
+  tracker: ByteTrack
+  fps: 30.15
 
 search_space:
   q_low: [0.05, 0.10, 0.20]
@@ -81,6 +91,10 @@ set03_validation:
   associations_path: data/cache/evidence/utfpr/formal_validation_v2/Set03/associations.csv
   association_artifact_hash: 99b021d00d51a458e61272208b83d35f3317439ef1a1c3e659bef3760e7b2781
   association_csv_sha256: 04a6b618d406fbf2f8e9bf82ec6271b4dcfadc832440c199cbfc547d96c03039
+  source_observation_manifest_path: data/cache/evidence/utfpr/formal_validation_v2/Set03/observation_cache/cache_manifest.json
+  source_observation_manifest_sha256: b485e39efaeba051527259ab513b82141fab8d9a9b5e941cce1afbba11ada3cf
+  metric_cache_path: data/cache/evidence/utfpr/Set03/metric_observation_v2_v1
+  metric_cache_manifest_sha256: 8bbfc330a2c3349f42b5b52f50f480c121247de8e55df94536c324b9377786bc
   metric_cache_hash: 4bbf55d4a8b5613ae41aeb95b25592fc080dcf1c772cf3f6a49d7b1c393bb2f1
   eligible_truth_count: 409
   frozen_associated_count: 256

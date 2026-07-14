@@ -212,6 +212,42 @@ def fit_interval_calibrations_by_profile(
     }
 
 
+def fit_interval_calibration_for_profile(
+    blocks: Iterable[IntervalCalibrationBlock],
+    *,
+    profile: str,
+    cluster_bootstrap_iterations: int = _BOOTSTRAP_ITERATIONS,
+    cluster_bootstrap_seed: int = _BOOTSTRAP_SEED,
+) -> IntervalCalibrationFit:
+    """Fit the one profile frozen before a controlled Set03 validation."""
+    selected_profile = _validated_profile(profile)
+    if (
+        type(cluster_bootstrap_iterations) is not int
+        or cluster_bootstrap_iterations != _BOOTSTRAP_ITERATIONS
+    ):
+        raise ValueError("cluster bootstrap iterations must be 10000")
+    if type(cluster_bootstrap_seed) is not int or cluster_bootstrap_seed != _BOOTSTRAP_SEED:
+        raise ValueError("cluster bootstrap seed must be 0")
+
+    rows = list(blocks)
+    if not rows:
+        raise ValueError("at least one calibration block is required")
+    if any(block.profile != selected_profile for block in rows):
+        raise ValueError("calibration blocks must contain only the selected profile")
+    ordered = sorted(rows, key=lambda block: block.block_id)
+    block_ids = [block.block_id for block in ordered]
+    if len(set(block_ids)) != len(block_ids):
+        raise ValueError("calibration block IDs must be unique")
+    if len(block_ids) < 2:
+        raise ValueError("calibration fit requires at least two blocks")
+    return _fit_profile_calibration(
+        selected_profile,
+        ordered,
+        cluster_bootstrap_iterations=cluster_bootstrap_iterations,
+        cluster_bootstrap_seed=cluster_bootstrap_seed,
+    )
+
+
 def _fit_profile_calibration(
     profile: str,
     blocks: list[IntervalCalibrationBlock],

@@ -224,6 +224,84 @@ def test_fit_interval_calibrations_uses_linear_quantiles_and_traces_blocks() -> 
     assert 0.0 <= full.p90_radius_ci95[0] <= full.p90_radius_ci95[1]
 
 
+def test_fit_single_frozen_profile_uses_same_block_bootstrap_contract() -> None:
+    from domain.speed.interval_calibration import (
+        build_set03_calibration_blocks,
+        fit_interval_calibration_for_profile,
+    )
+
+    fit = fit_interval_calibration_for_profile(
+        build_set03_calibration_blocks(
+            [
+                _calibration_sample("baseline_regression", 0.0, 0.0),
+                _calibration_sample("baseline_regression", 1.0, 1.0),
+                _calibration_sample("baseline_regression", 60.0, 2.0),
+                _calibration_sample("baseline_regression", 61.0, 3.0),
+            ]
+        ),
+        profile="baseline_regression",
+    )
+
+    assert fit.profile == "baseline_regression"
+    assert fit.calibration.p50_radius == pytest.approx(1.5)
+    assert fit.calibration.p90_radius == pytest.approx(2.7)
+    assert fit.validation_block_ids == (
+        "Set03:000000-000060",
+        "Set03:000060-000120",
+    )
+    assert fit.sample_count == 4
+    assert fit.cluster_bootstrap_iterations == 10_000
+    assert fit.cluster_bootstrap_seed == 0
+
+
+def test_fit_single_frozen_profile_rejects_mixed_profiles() -> None:
+    from domain.speed.interval_calibration import (
+        build_set03_calibration_blocks,
+        fit_interval_calibration_for_profile,
+    )
+
+    blocks = build_set03_calibration_blocks(
+        [
+            _calibration_sample("baseline_regression", 0.0, 1.0),
+            _calibration_sample("baseline_regression", 60.0, 2.0),
+            _calibration_sample("full", 60.0, 3.0),
+        ]
+    )
+
+    with pytest.raises(ValueError, match="only the selected profile"):
+        fit_interval_calibration_for_profile(blocks, profile="baseline_regression")
+
+
+@pytest.mark.parametrize(
+    ("iterations", "seed", "message"),
+    [(9_999, 0, "iterations must be 10000"), (10_000, 1, "seed must be 0")],
+)
+def test_fit_single_frozen_profile_rejects_bootstrap_drift(
+    iterations: int,
+    seed: int,
+    message: str,
+) -> None:
+    from domain.speed.interval_calibration import (
+        build_set03_calibration_blocks,
+        fit_interval_calibration_for_profile,
+    )
+
+    blocks = build_set03_calibration_blocks(
+        [
+            _calibration_sample("baseline_regression", 0.0, 1.0),
+            _calibration_sample("baseline_regression", 60.0, 2.0),
+        ]
+    )
+
+    with pytest.raises(ValueError, match=message):
+        fit_interval_calibration_for_profile(
+            blocks,
+            profile="baseline_regression",
+            cluster_bootstrap_iterations=iterations,
+            cluster_bootstrap_seed=seed,
+        )
+
+
 def test_fit_interval_calibrations_three_block_golden() -> None:
     from domain.speed.interval_calibration import (
         IntervalCalibrationBlock,

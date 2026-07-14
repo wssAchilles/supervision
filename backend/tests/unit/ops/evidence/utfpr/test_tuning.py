@@ -559,6 +559,85 @@ def test_protocol_validator_rejects_numeric_boolean_confusion(
         tuning.validate_tuning_protocol(payload)
 
 
+@pytest.mark.parametrize(
+    "mutation",
+    ["tuple", "dict_subclass", "list_subclass", "str_subclass", "int_subclass", "float_subclass"],
+)
+def test_protocol_validator_rejects_json_equivalent_non_native_types(
+    mutation: str,
+) -> None:
+    class DictSubclass(dict[str, object]):
+        pass
+
+    class ListSubclass(list[object]):
+        pass
+
+    class StrSubclass(str):
+        pass
+
+    class IntSubclass(int):
+        pass
+
+    class FloatSubclass(float):
+        pass
+
+    expected = tuning_protocol_payload()
+    payload = tuning_protocol_payload()
+    dataset_access = payload["dataset_access"]
+    measurement_time = payload["measurement_time"]
+    assert isinstance(dataset_access, dict)
+    assert isinstance(measurement_time, dict)
+
+    if mutation == "tuple":
+        dataset_access["development"] = ("Set01",)
+    elif mutation == "dict_subclass":
+        payload["dataset_access"] = DictSubclass(dataset_access)
+    elif mutation == "list_subclass":
+        dataset_access["development"] = ListSubclass(["Set01"])
+    elif mutation == "str_subclass":
+        measurement_time["definition"] = StrSubclass(
+            "(frame_start + frame_end) / (2 * fps)"
+        )
+    elif mutation == "int_subclass":
+        payload["protocol_version"] = IntSubclass(3)
+    else:
+        measurement_time["fps"] = FloatSubclass(30.15)
+
+    assert canonical_hash(payload) == canonical_hash(expected)
+    with pytest.raises(ValueError, match="v3 contract"):
+        tuning.validate_tuning_protocol(payload)
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    ["non_string_key", "set", "nan", "positive_inf", "negative_inf", "cycle"],
+)
+def test_protocol_validator_rejects_non_json_tree_values(mutation: str) -> None:
+    payload = tuning_protocol_payload()
+    dataset_access = payload["dataset_access"]
+    measurement_time = payload["measurement_time"]
+    assert isinstance(dataset_access, dict)
+    assert isinstance(measurement_time, dict)
+
+    if mutation == "non_string_key":
+        dataset_access[1] = ["Set01"]
+    elif mutation == "set":
+        dataset_access["development"] = {"Set01"}
+    elif mutation == "nan":
+        measurement_time["fps"] = float("nan")
+    elif mutation == "positive_inf":
+        measurement_time["fps"] = float("inf")
+    elif mutation == "negative_inf":
+        measurement_time["fps"] = float("-inf")
+    else:
+        cycle: list[object] = []
+        cycle.append(cycle)
+        dataset_access["development"] = cycle
+
+    with pytest.raises(ValueError, match="v3 contract"):
+        tuning.validate_tuning_protocol(payload)
+
+
 def test_inner_selection_rejects_result_bound_to_another_outer_fold() -> None:
     folds = build_nested_folds()
     candidate = _definition("candidate")

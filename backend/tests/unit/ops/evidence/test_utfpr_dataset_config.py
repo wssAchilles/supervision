@@ -117,11 +117,22 @@ def test_utfpr_protocol_freezes_loop_truth_and_local_annotation_window() -> None
     payload = yaml.safe_load(_CONFIG_PATH.read_text(encoding="utf-8"))
 
     assert payload["protocol"] == {
+        "protocol_version": 3,
         "fps_override": 30.15,
         "iframe_role": "association_anchor_only",
         "truth_speed_definition": "inductive_loop_scalar",
         "annotation_window_role": "association_and_local_prediction_aggregation",
         "annotation_window_endpoint_policy": "local_inclusive",
+        "eligible_cohort": {
+            "plate": True,
+            "radar": True,
+            "sema": False,
+            "loop_speed": {
+                "source_schema": "legacy_xml_radar_element_speed_attribute",
+                "physical_meaning": "inductive_loop_scalar_speed",
+                "validity": "present_numeric_finite_non_negative",
+            },
+        },
     }
 
 
@@ -146,6 +157,11 @@ def test_utfpr_manifest_freezes_loop_role_and_private_mirror_license() -> None:
         ("window", "protocol semantics"),
         ("endpoint", "protocol semantics"),
         ("iframe", "protocol semantics"),
+        ("version", "protocol semantics"),
+        ("version_type", "protocol semantics"),
+        ("cohort", "protocol semantics"),
+        ("cohort_types", "protocol semantics"),
+        ("loop_speed", "protocol semantics"),
         ("fps", "fps_override must be 30.15"),
         ("extra", "protocol semantics"),
         ("missing", "protocol semantics"),
@@ -167,6 +183,18 @@ def test_load_utfpr_dataset_sets_rejects_protocol_drift(
         protocol["annotation_window_endpoint_policy"] = "exclusive"
     elif mutation == "iframe":
         protocol["iframe_role"] = "truth_speed_anchor"
+    elif mutation == "version":
+        protocol["protocol_version"] = 2
+    elif mutation == "version_type":
+        protocol["protocol_version"] = 3.0
+    elif mutation == "cohort":
+        protocol["eligible_cohort"]["sema"] = True
+    elif mutation == "cohort_types":
+        protocol["eligible_cohort"].update({"plate": 1, "radar": 1, "sema": 0})
+    elif mutation == "loop_speed":
+        protocol["eligible_cohort"]["loop_speed"]["physical_meaning"] = (
+            "radar_sensor_speed"
+        )
     elif mutation == "fps":
         protocol["fps_override"] = 25.0
     elif mutation == "extra":
@@ -176,6 +204,17 @@ def test_load_utfpr_dataset_sets_rejects_protocol_drift(
     config_path.write_text(yaml.safe_dump(payload, sort_keys=False), encoding="utf-8")
 
     with pytest.raises(ValueError, match=message):
+        prepare_utfpr.load_utfpr_dataset_sets(config_path)
+
+
+def test_load_utfpr_dataset_sets_rejects_v2_shape_labeled_v3(tmp_path: Path) -> None:
+    config_path = _copy_versioned_config(tmp_path)
+    payload = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    payload["protocol"].pop("eligible_cohort", None)
+    payload["protocol"]["protocol_version"] = 3
+    config_path.write_text(yaml.safe_dump(payload, sort_keys=False), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="protocol semantics"):
         prepare_utfpr.load_utfpr_dataset_sets(config_path)
 
 

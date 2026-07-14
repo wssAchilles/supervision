@@ -61,7 +61,12 @@ def test_prepare_set03_validation_bundle_preserves_denominator_and_excludes_tail
     )
 
     assert bundle_hash == sha256_file(manifest_path)
+    assert manifest["configuration_hash"] == sha256_file(fixture.config_path)
     assert len(truths) == manifest["eligible_truth_count"] == 2
+    assert [truth.measurement_id for truth in truths] == [
+        "Set03:Set03_video01.h264:000001",
+        "Set03:Set03_video01.h264:000002",
+    ]
     assert len(copied_observations) == 2
     assert copied_cache_hash == manifest["observation_cache_hash"]
     assert [item.status for item in associations] == [
@@ -612,6 +617,10 @@ def _write_fixture(tmp_path: Path, *, uncovered_tracker_id: int = 2) -> _Fixture
   <vehicle iframe="24294" lane="2" moto="False" plate="True" radar="True" sema="False">
     <region x="50" y="50" w="5" h="5" />
     <radar frame_start="24294" frame_end="24334" speed="49.81" />
+  </vehicle>
+  <vehicle iframe="100" lane="3" moto="False" plate="True" radar="True" sema="True">
+    <region x="90" y="90" w="5" h="5" />
+    <radar frame_start="100" frame_end="110" speed="45.0" />
   </vehicle>
 </gtruth></GroundTruthRoot>
 """,

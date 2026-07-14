@@ -3,11 +3,20 @@ dataset_id: utfpr
 asset_manifest: thesis_datasets.yaml
 
 protocol:
+  protocol_version: 3
   fps_override: 30.15
   iframe_role: association_anchor_only
   truth_speed_definition: inductive_loop_scalar
   annotation_window_role: association_and_local_prediction_aggregation
   annotation_window_endpoint_policy: local_inclusive
+  eligible_cohort:
+    plate: true
+    radar: true
+    sema: false
+    loop_speed:
+      source_schema: legacy_xml_radar_element_speed_attribute
+      physical_meaning: inductive_loop_scalar_speed
+      validity: present_numeric_finite_non_negative
 
 observation:
   chunk_size: 300

@@ -936,6 +936,7 @@ def test_cli_prepares_set01_truth_association_bundle(
     assert len(truths) == 2
     assert sorted(item.tracker_id for item in associations) == [1, 2]
     assert association_manifest["observation_cache_hash"] == cache_hash
+    assert manifest["configuration_hash"] == sha256_file(config_path)
     assert manifest["eligible_truth_count"] == 2
     assert manifest["association_status_counts"] == {"associated": 2}
     assert manifest["association_artifact_hash"] == association_artifact_hash(

@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pytest
 import yaml
+from ops.evidence.core import canonical_hash
+from ops.evidence.utfpr import tuning
 from ops.evidence.utfpr.tuning import (
     SET01_BLOCKS,
     CandidateDefinition,
@@ -485,6 +487,17 @@ def test_selection_ties_use_coverage_then_rmse_then_config_hash() -> None:
 def test_protocol_payload_freezes_leakage_and_search_limits() -> None:
     payload = tuning_protocol_payload()
 
+    assert payload["protocol_version"] == 3
+    assert payload["eligible_cohort"] == {
+        "plate": True,
+        "radar": True,
+        "sema": False,
+        "loop_speed": {
+            "source_schema": "legacy_xml_radar_element_speed_attribute",
+            "physical_meaning": "inductive_loop_scalar_speed",
+            "validity": "present_numeric_finite_non_negative",
+        },
+    }
     assert payload["dataset_access"]["development"] == ["Set01"]
     assert payload["dataset_access"]["validation"] == ["Set03"]
     assert payload["dataset_access"]["locked_test"] == ["Set02", "Set04", "Set05"]
@@ -504,8 +517,125 @@ def test_protocol_payload_freezes_leakage_and_search_limits() -> None:
     assert payload["search_budget"]["max_candidates_per_stage"] == 8
     assert payload["search_budget"]["max_tuned_scalars_per_stage"] == 3
 
-    protocol_path = Path(__file__).parents[6] / "data/tests/utfpr_tuning_protocol_v2.yaml"
+    protocol_path = Path(__file__).parents[6] / "data/tests/utfpr_tuning_protocol_v3.yaml"
     assert yaml.safe_load(protocol_path.read_text(encoding="utf-8")) == payload
+
+
+def test_protocol_v2_cannot_masquerade_as_v3() -> None:
+    protocol_root = Path(__file__).parents[6] / "data/tests"
+    legacy_payload = yaml.safe_load(
+        (protocol_root / "utfpr_tuning_protocol_v2.yaml").read_text(encoding="utf-8")
+    )
+    legacy_payload["protocol_version"] = 3
+
+    with pytest.raises(ValueError, match="v3 contract"):
+        tuning.validate_tuning_protocol(legacy_payload)
+
+    assert canonical_hash(legacy_payload) != canonical_hash(tuning_protocol_payload())
+
+    version_type_drift = tuning_protocol_payload()
+    version_type_drift["protocol_version"] = 3.0
+    with pytest.raises(ValueError, match="v3 contract"):
+        tuning.validate_tuning_protocol(version_type_drift)
+
+
+@pytest.mark.parametrize(
+    ("field_name", "numeric_value"),
+    [("plate", 1), ("radar", 1), ("sema", 0)],
+)
+def test_protocol_validator_rejects_numeric_boolean_confusion(
+    field_name: str,
+    numeric_value: int,
+) -> None:
+    expected = tuning_protocol_payload()
+    payload = tuning_protocol_payload()
+    eligible_cohort = payload["eligible_cohort"]
+    assert isinstance(eligible_cohort, dict)
+    eligible_cohort[field_name] = numeric_value
+
+    assert payload == expected
+    assert canonical_hash(payload) != canonical_hash(expected)
+    with pytest.raises(ValueError, match="v3 contract"):
+        tuning.validate_tuning_protocol(payload)
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    ["tuple", "dict_subclass", "list_subclass", "str_subclass", "int_subclass", "float_subclass"],
+)
+def test_protocol_validator_rejects_json_equivalent_non_native_types(
+    mutation: str,
+) -> None:
+    class DictSubclass(dict[str, object]):
+        pass
+
+    class ListSubclass(list[object]):
+        pass
+
+    class StrSubclass(str):
+        pass
+
+    class IntSubclass(int):
+        pass
+
+    class FloatSubclass(float):
+        pass
+
+    expected = tuning_protocol_payload()
+    payload = tuning_protocol_payload()
+    dataset_access = payload["dataset_access"]
+    measurement_time = payload["measurement_time"]
+    assert isinstance(dataset_access, dict)
+    assert isinstance(measurement_time, dict)
+
+    if mutation == "tuple":
+        dataset_access["development"] = ("Set01",)
+    elif mutation == "dict_subclass":
+        payload["dataset_access"] = DictSubclass(dataset_access)
+    elif mutation == "list_subclass":
+        dataset_access["development"] = ListSubclass(["Set01"])
+    elif mutation == "str_subclass":
+        measurement_time["definition"] = StrSubclass(
+            "(frame_start + frame_end) / (2 * fps)"
+        )
+    elif mutation == "int_subclass":
+        payload["protocol_version"] = IntSubclass(3)
+    else:
+        measurement_time["fps"] = FloatSubclass(30.15)
+
+    assert canonical_hash(payload) == canonical_hash(expected)
+    with pytest.raises(ValueError, match="v3 contract"):
+        tuning.validate_tuning_protocol(payload)
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    ["non_string_key", "set", "nan", "positive_inf", "negative_inf", "cycle"],
+)
+def test_protocol_validator_rejects_non_json_tree_values(mutation: str) -> None:
+    payload = tuning_protocol_payload()
+    dataset_access = payload["dataset_access"]
+    measurement_time = payload["measurement_time"]
+    assert isinstance(dataset_access, dict)
+    assert isinstance(measurement_time, dict)
+
+    if mutation == "non_string_key":
+        dataset_access[1] = ["Set01"]
+    elif mutation == "set":
+        dataset_access["development"] = {"Set01"}
+    elif mutation == "nan":
+        measurement_time["fps"] = float("nan")
+    elif mutation == "positive_inf":
+        measurement_time["fps"] = float("inf")
+    elif mutation == "negative_inf":
+        measurement_time["fps"] = float("-inf")
+    else:
+        cycle: list[object] = []
+        cycle.append(cycle)
+        dataset_access["development"] = cycle
+
+    with pytest.raises(ValueError, match="v3 contract"):
+        tuning.validate_tuning_protocol(payload)
 
 
 def test_inner_selection_rejects_result_bound_to_another_outer_fold() -> None:

@@ -4,6 +4,7 @@ import math
 import statistics
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from typing import cast
 
 from ops.evidence.core import canonical_hash
 
@@ -548,7 +549,17 @@ def select_inner_candidate(
 
 def tuning_protocol_payload() -> dict[str, object]:
     return {
-        "protocol_version": 2,
+        "protocol_version": 3,
+        "eligible_cohort": {
+            "plate": True,
+            "radar": True,
+            "sema": False,
+            "loop_speed": {
+                "source_schema": "legacy_xml_radar_element_speed_attribute",
+                "physical_meaning": "inductive_loop_scalar_speed",
+                "validity": "present_numeric_finite_non_negative",
+            },
+        },
         "dataset_access": {
             "development": ["Set01"],
             "validation": ["Set03"],
@@ -601,6 +612,44 @@ def tuning_protocol_payload() -> dict[str, object]:
             "max_tuned_scalars_per_stage": MAX_TUNED_SCALARS_PER_STAGE,
         },
     }
+
+
+def validate_tuning_protocol(payload: Mapping[str, object]) -> None:
+    message = "UTFPR tuning protocol payload differs from the v3 contract"
+    try:
+        _validate_json_native(payload)
+        matches = canonical_hash(payload) == canonical_hash(tuning_protocol_payload())
+    except (TypeError, ValueError) as exc:
+        raise ValueError(message) from exc
+    if not matches:
+        raise ValueError(message)
+
+
+def _validate_json_native(value: object, active: set[int] | None = None) -> None:
+    value_type = type(value)
+    if value is None or value_type in (bool, int, str):
+        return
+    if value_type is float:
+        if not math.isfinite(cast(float, value)):
+            raise ValueError("UTFPR tuning protocol floats must be finite")
+        return
+    if value_type not in (dict, list):
+        raise TypeError("UTFPR tuning protocol values must use JSON-native types")
+
+    active = set() if active is None else active
+    identity = id(value)
+    if identity in active:
+        raise ValueError("UTFPR tuning protocol must not contain cycles")
+    active.add(identity)
+    if value_type is dict:
+        for key, item in cast(dict[object, object], value).items():
+            if type(key) is not str:
+                raise TypeError("UTFPR tuning protocol mapping keys must be strings")
+            _validate_json_native(item, active)
+    else:
+        for item in cast(list[object], value):
+            _validate_json_native(item, active)
+    active.remove(identity)
 
 
 def _non_negative_int(value: object, label: str) -> int:

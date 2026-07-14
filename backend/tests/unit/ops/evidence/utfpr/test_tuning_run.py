@@ -24,6 +24,7 @@ from ops.evidence.utfpr.tuning_run.contracts import (
     Set01TuningRunConfig,
     calibration_candidates,
 )
+from ops.evidence.utfpr.tuning_run.manifest import load_tuning_manifest
 
 build_stage_one_ledger = tuning_run.build_stage_one_ledger
 stage_one_candidates = tuning_run.stage_one_candidates
@@ -532,6 +533,7 @@ def test_runner_reloads_all_candidate_artifacts_before_evaluation_and_publish(
         for candidate_id, artifact_hash in reload_calls
     )
     manifest = json.loads((output_dir / "manifest.json").read_text())
+    assert load_tuning_manifest(output_dir / "manifest.json") == manifest
     assert manifest["selected_candidate_id"] == "bbox_bottom-ols-gap20"
     assert manifest["selected_calibration_id"] == "per_lane_affine"
     point_path = output_dir / manifest["point_calibration_path"]

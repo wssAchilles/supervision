@@ -8,6 +8,15 @@ from pathlib import Path
 
 from ops.evidence.core import _read_regular_file_bytes, canonical_hash
 from ops.evidence.utfpr.trial_core import UTFPRTrialSourceHashes
+from ops.evidence.utfpr.tuning_run.artifact_io import (
+    load_json_mapping as _load_json_mapping,
+)
+from ops.evidence.utfpr.tuning_run.artifact_io import (
+    require_sha256 as _require_sha256,
+)
+from ops.evidence.utfpr.tuning_run.artifact_io import (
+    sha256_field as _sha256_field,
+)
 from ops.evidence.utfpr.tuning_run.contracts import Set01TuningRunConfig
 from ops.evidence.utfpr.tuning_run.evaluation import (
     selected_calibration_id,
@@ -472,48 +481,3 @@ def _non_negative_integer(value: object, label: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise ValueError(f"{label} must be a non-negative integer")
     return value
-
-
-def _sha256_field(
-    payload: Mapping[str, object],
-    field_name: str,
-    label: str,
-) -> str:
-    value = payload.get(field_name)
-    _require_sha256(value, f"{label} {field_name}")
-    assert isinstance(value, str)
-    return value
-
-
-def _require_sha256(value: object, label: str) -> None:
-    if (
-        not isinstance(value, str)
-        or len(value) != 64
-        or any(character not in "0123456789abcdef" for character in value)
-    ):
-        raise ValueError(f"{label} must be a lowercase SHA256 digest")
-
-
-def _load_json_mapping(source: bytes, label: str) -> dict[str, object]:
-    def unique_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
-        payload: dict[str, object] = {}
-        for key, value in pairs:
-            if key in payload:
-                raise ValueError(f"duplicate {label} key: {key}")
-            payload[key] = value
-        return payload
-
-    def reject_constant(value: str) -> object:
-        raise ValueError(f"invalid {label} numeric constant: {value}")
-
-    try:
-        payload = json.loads(
-            source.decode("utf-8"),
-            object_pairs_hook=unique_pairs,
-            parse_constant=reject_constant,
-        )
-    except (json.JSONDecodeError, UnicodeError) as exc:
-        raise ValueError(f"invalid {label} JSON") from exc
-    if not isinstance(payload, dict) or not all(isinstance(key, str) for key in payload):
-        raise ValueError(f"{label} must be a JSON object")
-    return payload

@@ -2,14 +2,13 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import json
 import shutil
 import sys
 import tempfile
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from ops.evidence.core import _read_regular_file_bytes, canonical_hash, repository_provenance
+from ops.evidence.core import canonical_hash, repository_provenance
 from ops.evidence.publish import rename_directory_noreplace
 from ops.evidence.utfpr.trial_core import (
     UTFPRBaseTrialArtifact,
@@ -18,6 +17,7 @@ from ops.evidence.utfpr.trial_core import (
     load_set01_trial_inputs,
     write_base_trial_artifact,
 )
+from ops.evidence.utfpr.tuning_run.artifact_io import json_bytes as _json_bytes
 from ops.evidence.utfpr.tuning_run.contracts import (
     Set01TuningRunConfig,
     load_set01_tuning_run_config,
@@ -25,40 +25,16 @@ from ops.evidence.utfpr.tuning_run.contracts import (
 )
 from ops.evidence.utfpr.tuning_run.evaluation import (
     build_set01_tuning_ledger,
-    selected_calibration_id,
-    selected_structure_id,
+)
+from ops.evidence.utfpr.tuning_run.manifest import (
+    build_tuning_manifest,
+    load_tuning_manifest,
+    tuning_candidate_artifact_hashes,
 )
 from ops.evidence.utfpr.tuning_run.point_calibration import (
     POINT_CALIBRATION_PATH,
     build_point_calibration_artifact,
     load_point_calibration_artifact,
-)
-
-_SCHEMA_VERSION = 1
-_MANIFEST_FIELDS = frozenset(
-    {
-        "schema_version",
-        "dataset_id",
-        "set_id",
-        "split",
-        "run_kind",
-        "run_config_sha256",
-        "tuning_protocol_file_sha256",
-        "source_hashes",
-        "candidate_space_hash",
-        "calibration_space_hash",
-        "tuning_protocol_hash",
-        "candidate_artifact_hashes",
-        "ledger_sha256",
-        "ledger_hash",
-        "selected_candidate_id",
-        "selected_calibration_id",
-        "point_calibration_path",
-        "point_calibration_sha256",
-        "point_calibration_hash",
-        "provenance",
-        "artifact_hash",
-    }
 )
 
 
@@ -128,50 +104,26 @@ def run_set01_tuning(
             random_seed=0,
             repository_state=repository_state,
         )
-        candidate_artifact_hashes = _candidate_artifact_hashes(ledger)
-        manifest_without_hash: dict[str, object] = {
-            "schema_version": _SCHEMA_VERSION,
-            "dataset_id": "utfpr",
-            "set_id": "Set01",
-            "split": "dev",
-            "run_kind": "set01_nested_tuning",
-            "run_config_sha256": run_config.config_sha256,
-            "tuning_protocol_file_sha256": run_config.protocol_sha256,
-            "source_hashes": inputs.source_hashes.to_mapping(),
-            "candidate_space_hash": ledger["candidate_space_hash"],
-            "calibration_space_hash": ledger["calibration_space_hash"],
-            "tuning_protocol_hash": ledger["tuning_protocol_hash"],
-            "candidate_artifact_hashes": candidate_artifact_hashes,
-            "ledger_sha256": ledger_sha256,
-            "ledger_hash": ledger_hash,
-            "selected_candidate_id": selected_structure_id(ledger),
-            "selected_calibration_id": selected_calibration_id(ledger),
-            "point_calibration_path": POINT_CALIBRATION_PATH,
-            "point_calibration_sha256": point_calibration_sha256,
-            "point_calibration_hash": point_calibration_hash,
-            "provenance": provenance,
-        }
-        manifest = {
-            **manifest_without_hash,
-            "artifact_hash": canonical_hash(manifest_without_hash),
-        }
+        manifest = build_tuning_manifest(
+            run_config=run_config,
+            source_hashes=inputs.source_hashes,
+            ledger=ledger,
+            ledger_sha256=ledger_sha256,
+            ledger_hash=ledger_hash,
+            point_calibration_sha256=point_calibration_sha256,
+            point_calibration_hash=point_calibration_hash,
+            provenance=provenance,
+        )
         (temporary / "manifest.json").write_bytes(_json_bytes(manifest))
-        reloaded_manifest = _load_tuning_manifest(temporary / "manifest.json")
+        reloaded_manifest = load_tuning_manifest(temporary / "manifest.json")
         if reloaded_manifest != manifest:
             raise ValueError("Set01 tuning manifest changed before publish")
         load_point_calibration_artifact(
             temporary / POINT_CALIBRATION_PATH,
-            expected_sha256=_sha256_field(
-                reloaded_manifest,
-                "point_calibration_sha256",
-                "Set01 tuning manifest",
-            ),
-            expected_artifact_hash=_sha256_field(
-                reloaded_manifest,
-                "point_calibration_hash",
-                "Set01 tuning manifest",
-            ),
+            expected_sha256=str(reloaded_manifest["point_calibration_sha256"]),
+            expected_artifact_hash=str(reloaded_manifest["point_calibration_hash"]),
         )
+        candidate_artifact_hashes = tuning_candidate_artifact_hashes(reloaded_manifest)
         for candidate in candidates:
             load_base_trial_artifact(
                 temporary / "candidates" / candidate.candidate_id,
@@ -182,82 +134,6 @@ def run_set01_tuning(
     finally:
         if temporary.exists():
             shutil.rmtree(temporary)
-
-
-def _load_tuning_manifest(path: Path) -> dict[str, object]:
-    source = _read_regular_file_bytes(path, "Set01 tuning manifest")
-    manifest = _load_json_mapping(source, "Set01 tuning manifest")
-    if set(manifest) != _MANIFEST_FIELDS:
-        raise ValueError("Set01 tuning manifest fields differ from schema version 1")
-    artifact_hash = _sha256_field(manifest, "artifact_hash", "Set01 tuning manifest")
-    without_hash = dict(manifest)
-    without_hash.pop("artifact_hash")
-    if canonical_hash(without_hash) != artifact_hash:
-        raise ValueError("Set01 tuning manifest artifact hash drift")
-    if manifest.get("point_calibration_path") != POINT_CALIBRATION_PATH:
-        raise ValueError("Set01 tuning manifest point calibration path drift")
-    return manifest
-
-
-def _sha256_field(
-    payload: Mapping[str, object],
-    field_name: str,
-    label: str,
-) -> str:
-    value = payload.get(field_name)
-    _require_sha256(value, f"{label} {field_name}")
-    assert isinstance(value, str)
-    return value
-
-
-def _require_sha256(value: object, label: str) -> None:
-    if (
-        not isinstance(value, str)
-        or len(value) != 64
-        or any(character not in "0123456789abcdef" for character in value)
-    ):
-        raise ValueError(f"{label} must be a lowercase SHA256 digest")
-
-
-def _load_json_mapping(source: bytes, label: str) -> dict[str, object]:
-    def unique_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
-        payload: dict[str, object] = {}
-        for key, value in pairs:
-            if key in payload:
-                raise ValueError(f"duplicate {label} key: {key}")
-            payload[key] = value
-        return payload
-
-    def reject_constant(value: str) -> object:
-        raise ValueError(f"invalid {label} numeric constant: {value}")
-
-    try:
-        payload = json.loads(
-            source.decode("utf-8"),
-            object_pairs_hook=unique_pairs,
-            parse_constant=reject_constant,
-        )
-    except (json.JSONDecodeError, UnicodeError) as exc:
-        raise ValueError(f"invalid {label} JSON") from exc
-    if not isinstance(payload, dict) or not all(isinstance(key, str) for key in payload):
-        raise ValueError(f"{label} must be a JSON object")
-    return payload
-
-
-def _candidate_artifact_hashes(ledger: Mapping[str, object]) -> dict[str, str]:
-    raw = ledger.get("candidate_artifact_hashes")
-    if not isinstance(raw, Mapping):
-        raise ValueError("ledger candidate artifact hashes are invalid")
-    result: dict[str, str] = {}
-    for candidate_id, artifact_hash in raw.items():
-        if not isinstance(candidate_id, str) or not isinstance(artifact_hash, str):
-            raise ValueError("ledger candidate artifact hashes are invalid")
-        result[candidate_id] = artifact_hash
-    return dict(sorted(result.items()))
-
-
-def _json_bytes(payload: Mapping[str, object]) -> bytes:
-    return (json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=True) + "\n").encode("utf-8")
 
 
 def main(argv: Sequence[str] | None = None) -> int:

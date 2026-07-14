@@ -20,6 +20,7 @@ protocol:
 
 observation:
   chunk_size: 300
+  reusable_cache_config_sha256: a01e84994e422b71858637973dd0bb6675c940809ccfb6fca7d948fe95d4df43
   calibration_mode: utfpr_pixel_proxy
   pilot_only: true
   detector:

@@ -347,6 +347,9 @@ def test_load_utfpr_pilot_config_resolves_versioned_drive_assets() -> None:
     assert config.fps_override == 30.15
     assert config.device == "mps"
     assert config.chunk_size == 300
+    assert config.reusable_cache_config_sha256 == (
+        "a01e84994e422b71858637973dd0bb6675c940809ccfb6fca7d948fe95d4df43"
+    )
     assert config.video_asset.local_path == "utfpr/Set01/Set01_video01.h264"
     assert config.video_asset.role == "main_benchmark_video"
     assert config.truth_asset.local_path == "utfpr/Set01/Set01_video01.xml"
@@ -354,6 +357,30 @@ def test_load_utfpr_pilot_config_resolves_versioned_drive_assets() -> None:
     assert config.min_anchor_coverage == 0.90
     assert config.ambiguity_coverage_margin == 0.05
     assert config.pilot_only is True
+
+
+def test_load_utfpr_pilot_config_allows_no_reusable_cache_hash(
+    tmp_path: Path,
+) -> None:
+    source_dir = Path("data/tests")
+    config_text = (source_dir / "utfpr_evidence.yaml").read_text(encoding="utf-8")
+    config_path = tmp_path / "utfpr_evidence.yaml"
+    config_path.write_text(
+        config_text.replace(
+            "  reusable_cache_config_sha256: "
+            "a01e84994e422b71858637973dd0bb6675c940809ccfb6fca7d948fe95d4df43\n",
+            "",
+            1,
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "utfpr_public_assets.yaml").write_bytes(
+        (source_dir / "utfpr_public_assets.yaml").read_bytes()
+    )
+
+    config = prepare_utfpr.load_utfpr_pilot_config(config_path, set_id="Set01")
+
+    assert config.reusable_cache_config_sha256 is None
 
 
 @pytest.mark.parametrize("schema_version", [True, 1.0])
@@ -991,6 +1018,10 @@ def test_cli_rebuilds_set01_bundle_from_frozen_observation_cache(
     )
     model_path = tmp_path / "yolo11n.pt"
     model_path.write_bytes(b"model")
+    config_payload = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    reusable_cache_config_sha256 = config_payload["observation"][
+        "reusable_cache_config_sha256"
+    ]
     source_cache = tmp_path / "source-cache"
     source_cache_hash = write_observation_cache(
         source_cache,
@@ -1029,7 +1060,7 @@ def test_cli_rebuilds_set01_bundle_from_frozen_observation_cache(
             "model_hash": sha256_file(model_path),
             "video_hash": expected_video_hash,
             "truth_hash": sha256_file(truth_path),
-            "calibration_config_hash": sha256_file(config_path),
+            "calibration_config_hash": reusable_cache_config_sha256,
             "detector_config": {
                 "model_name": model_path.name,
                 "device": "mps",
@@ -1178,6 +1209,7 @@ def test_regular_file_snapshot_closes_descriptor_when_fdopen_fails(
     [
         (None, "clip", "other-video.h264"),
         (None, "video_hash", "0" * 64),
+        (None, "calibration_config_hash", "b" * 64),
         (None, "pilot_only", 1),
         (None, "metric_speed_admitted", 0),
         ("detector_config", "device", "cpu"),
@@ -1205,6 +1237,7 @@ def test_reused_observation_cache_rejects_runtime_contract_drift(
         split="dev",
         camera_id="utfpr_set01",
         source_hash="a" * 64,
+        reusable_cache_config_sha256="c" * 64,
         model_name=model_path.name,
         device="mps",
         confidence_threshold=0.25,

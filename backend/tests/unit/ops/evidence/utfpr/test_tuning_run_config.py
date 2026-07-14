@@ -7,6 +7,8 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
+from ops.evidence.utfpr.tuning import tuning_protocol_payload
 from ops.evidence.utfpr.tuning_run import contracts as tuning_contracts
 from ops.evidence.utfpr.tuning_run import load_set01_tuning_run_config
 
@@ -18,16 +20,16 @@ def test_versioned_set01_tuning_run_config_binds_fixed_sources() -> None:
     config = load_set01_tuning_run_config(config_path, repo_root=repo_root)
 
     assert config.source_spec.bundle_dir == (
-        repo_root / "data/cache/evidence/utfpr/Set01/pilot_bundle"
+        repo_root / "data/cache/evidence/utfpr/Set01/pilot_bundle_protocol_v3_dev_v1"
     )
-    assert config.eligible_truth_count == 107
+    assert config.eligible_truth_count == 101
     assert config.expected_source_hashes.to_mapping() == {
         "bundle_manifest_sha256": (
-            "b9b35af1323829b7af2358cbd02920316e891e4707318b0620f1f91f26b9b0d5"
+            "b4c4246ea37aad142f6bf1edfc377757a32d602217951a98c3464e23247de20f"
         ),
-        "truth_events_sha256": ("adf24685c35f4eb28c3171ef01be976aa7c9b2011b8e383ac87fd29c2a277de7"),
+        "truth_events_sha256": ("56923c408f78493d130bf8cc6b2bf48c766b0bdbc1a4e17821378863a78d5ade"),
         "association_artifact_hash": (
-            "f6657cd82280e36166cd734921b8a2321533f6d0149262637d808a5249de1caa"
+            "30b86d13f900c8c8c5c40c8a499263d417523877dc6071dc8a3357c3253fc0eb"
         ),
         "observation_cache_hash": (
             "3bd474482eb38da6b19694a23e2a5aa38667dc9d3e7ee12cba89385cccffa80a"
@@ -59,13 +61,35 @@ def test_set01_tuning_run_config_rejects_protocol_hash_drift(tmp_path) -> None:
     config_path = tmp_path / "config.yaml"
     config_path.write_text(
         source.replace(
-            "b831e9a8bfb8067f0d188927b1c5f402c0c0fcb63186749003585ffcac980cbe",
+            "187afa53eaf939b346cbbca499e792167ac47b358f02a57cc5ef2700bc5abf04",
             "f" * 64,
         )
     )
 
     with pytest.raises(ValueError, match="protocol SHA256"):
         load_set01_tuning_run_config(config_path, repo_root=repo_root)
+
+
+def test_set01_tuning_run_config_rejects_numeric_boolean_protocol_drift(
+    tmp_path: Path,
+) -> None:
+    repo_root = Path(__file__).resolve().parents[6]
+    config_payload = yaml.safe_load(
+        (repo_root / "data/tests/utfpr_set01_tuning_run.yaml").read_text()
+    )
+    protocol_payload = tuning_protocol_payload()
+    protocol_payload["eligible_cohort"]["plate"] = 1
+    protocol_path = tmp_path / "protocol.yaml"
+    protocol_path.write_text(yaml.safe_dump(protocol_payload, sort_keys=False))
+    config_payload["protocol"] = {
+        "path": protocol_path.name,
+        "sha256": hashlib.sha256(protocol_path.read_bytes()).hexdigest(),
+    }
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(yaml.safe_dump(config_payload, sort_keys=False))
+
+    with pytest.raises(ValueError, match="v3 contract"):
+        load_set01_tuning_run_config(config_path, repo_root=tmp_path)
 
 
 def test_tuning_config_read_is_bound_to_single_descriptor(tmp_path, monkeypatch) -> None:

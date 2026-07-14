@@ -19,7 +19,7 @@ from ops.evidence.utfpr.trial_core import (
 from ops.evidence.utfpr.tuning import (
     CandidateDefinition,
     TrialSearchSpace,
-    tuning_protocol_payload,
+    validate_tuning_protocol,
 )
 
 _BASELINE_SCALAR_CONFIG = {
@@ -178,8 +178,7 @@ def load_set01_tuning_run_config(
         yaml.load(protocol_source.decode("utf-8"), Loader=_UniqueKeyLoader),
         "UTFPR tuning protocol",
     )
-    if protocol_payload != tuning_protocol_payload():
-        raise ValueError("UTFPR tuning protocol payload differs from runtime contract")
+    validate_tuning_protocol(protocol_payload)
 
     eligible_truth_count = bundle.get("eligible_truth_count")
     if isinstance(eligible_truth_count, bool) or not isinstance(eligible_truth_count, int):

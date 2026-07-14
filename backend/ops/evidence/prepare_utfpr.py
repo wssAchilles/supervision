@@ -124,6 +124,7 @@ class UTFPRPilotConfig:
     fps_override: float
     device: str
     chunk_size: int
+    reusable_cache_config_sha256: str | None
     model_name: str
     confidence_threshold: float
     allowed_class_ids: tuple[int, ...]
@@ -302,6 +303,16 @@ def load_utfpr_pilot_config(config_path: Path, *, set_id: str) -> UTFPRPilotConf
     chunk_size = int(observation["chunk_size"])
     if chunk_size <= 0:
         raise ValueError("UTFPR observation chunk_size must be positive")
+    reusable_cache_config_sha256 = observation.get("reusable_cache_config_sha256")
+    if reusable_cache_config_sha256 is not None and (
+        not isinstance(reusable_cache_config_sha256, str)
+        or len(reusable_cache_config_sha256) != 64
+        or any(
+            character not in "0123456789abcdef"
+            for character in reusable_cache_config_sha256
+        )
+    ):
+        raise ValueError("UTFPR reusable cache config SHA256 must be lowercase hex")
     if observation.get("calibration_mode") != "utfpr_pixel_proxy":
         raise ValueError("UTFPR pilot requires utfpr_pixel_proxy calibration")
     if observation.get("pilot_only") is not True:
@@ -360,6 +371,7 @@ def load_utfpr_pilot_config(config_path: Path, *, set_id: str) -> UTFPRPilotConf
         fps_override=fps_override,
         device=device,
         chunk_size=chunk_size,
+        reusable_cache_config_sha256=reusable_cache_config_sha256,
         model_name=str(detector["model_name"]),
         confidence_threshold=float(detector["confidence_threshold"]),
         allowed_class_ids=allowed_class_ids,
@@ -898,7 +910,6 @@ def _validate_set01_bundle_cache_manifest(
         "model_hash": sha256_file(model_path),
         "video_hash": expected_video_hash,
         "truth_hash": sha256_file(truth_path),
-        "calibration_config_hash": config.source_hash,
         "pilot_only": True,
         "calibration_source": "utfpr_pixel_proxy",
         "calibration_mode": "utfpr_pixel_proxy",
@@ -911,6 +922,17 @@ def _validate_set01_bundle_cache_manifest(
             type(expected) is not bool and actual != expected
         ):
             raise ValueError(f"UTFPR bundle cache {field_name} differs from frozen contract")
+    source_config_hash = manifest.get("calibration_config_hash")
+    allowed_source_config_hashes = {config.source_hash}
+    if config.reusable_cache_config_sha256 is not None:
+        allowed_source_config_hashes.add(config.reusable_cache_config_sha256)
+    if (
+        type(source_config_hash) is not str
+        or source_config_hash not in allowed_source_config_hashes
+    ):
+        raise ValueError(
+            "UTFPR bundle cache calibration_config_hash differs from frozen contract"
+        )
     detector_config = manifest.get("detector_config")
     if not isinstance(detector_config, Mapping):
         raise ValueError("UTFPR bundle cache detector_config must be a mapping")

@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import shutil
 import sys
 import tempfile
@@ -31,6 +32,10 @@ from ops.evidence.utfpr.tuning_run.evaluation import (
 )
 
 _SCHEMA_VERSION = 1
+_AFFINE_MODE = "per_lane_affine"
+_AFFINE_FALLBACK_REASONS = frozenset(
+    {"fewer_than_two_samples", "constant_prediction"}
+)
 _POINT_CALIBRATION_PATH = "point_calibration.json"
 _POINT_CALIBRATION_FIELDS = frozenset(
     {
@@ -79,7 +84,7 @@ _CALIBRATION_FIELDS = frozenset({"candidate_id", "config", "config_hash"})
 _APPLICATION_FIELDS = frozenset(
     {"stage", "scope", "apply_once", "contact_point_mode", "transform"}
 )
-_FIT_FIELDS = frozenset(
+_AFFINE_FIT_FIELDS = frozenset(
     {
         "mode",
         "global_scale",
@@ -87,9 +92,10 @@ _FIT_FIELDS = frozenset(
         "lane_sample_counts",
         "sample_count",
         "shrinkage_strength",
+        "lane_affines",
+        "lane_affine_fallbacks",
     }
 )
-_AFFINE_FIT_FIELDS = _FIT_FIELDS | {"lane_affines", "lane_affine_fallbacks"}
 _MANIFEST_FIELDS = frozenset(
     {
         "schema_version",
@@ -408,6 +414,24 @@ def _validate_point_calibration_payload(artifact: Mapping[str, object]) -> None:
             raise ValueError(f"point calibration {label} candidate ID is invalid")
         _plain_mapping(row.get("config"), f"point calibration {label} config")
         _sha256_field(row, "config_hash", f"point calibration {label}")
+    if calibration.get("candidate_id") != _AFFINE_MODE:
+        raise ValueError("point calibration candidate_id must be per_lane_affine")
+    calibration_config = _plain_mapping(
+        calibration.get("config"),
+        "point calibration calibration config",
+    )
+    _require_fields(
+        calibration_config,
+        frozenset({"mode", "shrinkage_strength"}),
+        "point calibration calibration config",
+    )
+    if calibration_config.get("mode") != _AFFINE_MODE:
+        raise ValueError("point calibration config mode must be per_lane_affine")
+    if _finite_number(
+        calibration_config.get("shrinkage_strength"),
+        "point calibration config shrinkage_strength",
+    ) != 0.0:
+        raise ValueError("per_lane_affine config shrinkage_strength must be zero")
     _plain_mapping(
         structure.get("effective_config"),
         "point calibration structure effective config",
@@ -427,9 +451,7 @@ def _validate_point_calibration_payload(artifact: Mapping[str, object]) -> None:
     _sha256_field(selection, "training_measurement_ids_hash", "point calibration selection")
 
     fit = _mapping_field(artifact, "fit", "point calibration")
-    mode = fit.get("mode")
-    expected_fit_fields = _AFFINE_FIT_FIELDS if mode == "per_lane_affine" else _FIT_FIELDS
-    _require_fields(fit, expected_fit_fields, "point calibration fit")
+    _validate_affine_fit(fit, training_count=training_count)
 
     application = _mapping_field(artifact, "application", "point calibration")
     _require_fields(application, _APPLICATION_FIELDS, "point calibration application")
@@ -453,6 +475,97 @@ def _validate_point_calibration_payload(artifact: Mapping[str, object]) -> None:
     without_hash.pop("artifact_hash")
     if canonical_hash(without_hash) != artifact_hash:
         raise ValueError("point calibration artifact hash drift")
+
+
+def _validate_affine_fit(
+    fit: Mapping[str, object],
+    *,
+    training_count: int,
+) -> None:
+    _require_fields(fit, _AFFINE_FIT_FIELDS, "point calibration fit")
+    if fit.get("mode") != _AFFINE_MODE:
+        raise ValueError("point calibration fit mode must be per_lane_affine")
+    global_scale = _positive_finite_number(
+        fit.get("global_scale"),
+        "point calibration global_scale",
+    )
+    if _finite_number(
+        fit.get("shrinkage_strength"),
+        "point calibration shrinkage_strength",
+    ) != 0.0:
+        raise ValueError("per_lane_affine fit shrinkage_strength must be zero")
+
+    sample_count = _non_negative_integer(
+        fit.get("sample_count"),
+        "point calibration sample_count",
+    )
+    if sample_count == 0:
+        raise ValueError("point calibration fit requires training samples")
+    if sample_count != training_count:
+        raise ValueError("point calibration training count differs from fit sample_count")
+
+    raw_counts = _mapping_field(fit, "lane_sample_counts", "point calibration fit")
+    if not raw_counts:
+        raise ValueError("point calibration lane_sample_counts must not be empty")
+    counts: dict[str, int] = {}
+    for lane_id, value in raw_counts.items():
+        if not lane_id:
+            raise ValueError("point calibration lane IDs must not be empty")
+        counts[lane_id] = _non_negative_integer(
+            value,
+            f"point calibration lane {lane_id} sample count",
+        )
+    if sum(counts.values()) != sample_count:
+        raise ValueError("point calibration lane sample counts differ from sample_count")
+
+    # The fitter stores affine lanes only in lane_affines; lane_scales belongs to scale mode.
+    lane_scales = _mapping_field(fit, "lane_scales", "point calibration fit")
+    if lane_scales:
+        raise ValueError("per_lane_affine fit lane_scales must be empty")
+
+    raw_affines = _mapping_field(fit, "lane_affines", "point calibration fit")
+    if not raw_affines:
+        raise ValueError("point calibration lane_affines must not be empty")
+    if set(raw_affines) != set(counts):
+        raise ValueError("point calibration lane_affines differ from expected lane set")
+    affines: dict[str, tuple[float, float]] = {}
+    for lane_id, value in raw_affines.items():
+        affine = _mapping_field(
+            {"affine": value},
+            "affine",
+            f"point calibration lane {lane_id}",
+        )
+        _require_fields(
+            affine,
+            frozenset({"slope", "offset"}),
+            f"point calibration lane {lane_id} affine",
+        )
+        affines[lane_id] = (
+            _positive_finite_number(
+                affine.get("slope"),
+                f"point calibration lane {lane_id} slope",
+            ),
+            _finite_number(
+                affine.get("offset"),
+                f"point calibration lane {lane_id} offset",
+            ),
+        )
+
+    fallbacks = _mapping_field(fit, "lane_affine_fallbacks", "point calibration fit")
+    if not set(fallbacks).issubset(counts):
+        raise ValueError("point calibration fallback lane differs from expected lane set")
+    for lane_id, reason in fallbacks.items():
+        if not isinstance(reason, str) or reason not in _AFFINE_FALLBACK_REASONS:
+            raise ValueError("point calibration fallback reason is invalid")
+        if reason == "fewer_than_two_samples" and counts[lane_id] >= 2:
+            raise ValueError("fewer_than_two_samples fallback count is invalid")
+        if reason == "constant_prediction" and counts[lane_id] < 2:
+            raise ValueError("constant_prediction fallback count is invalid")
+        if affines[lane_id] != (global_scale, 0.0):
+            raise ValueError("point calibration fallback affine differs from fit semantics")
+    for lane_id, count in counts.items():
+        if count < 2 and fallbacks.get(lane_id) != "fewer_than_two_samples":
+            raise ValueError("sparse point calibration lane requires explicit fallback")
 
 
 def _selected_space_row(
@@ -502,6 +615,29 @@ def _require_fields(
 ) -> None:
     if set(payload) != fields:
         raise ValueError(f"{label} fields differ from schema version 1")
+
+
+def _finite_number(value: object, label: str) -> float:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(float(value))
+    ):
+        raise ValueError(f"{label} must be a finite number")
+    return float(value)
+
+
+def _positive_finite_number(value: object, label: str) -> float:
+    result = _finite_number(value, label)
+    if result <= 0.0:
+        raise ValueError(f"{label} must be positive")
+    return result
+
+
+def _non_negative_integer(value: object, label: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"{label} must be a non-negative integer")
+    return value
 
 
 def _sha256_field(

@@ -479,9 +479,9 @@ def test_runner_reloads_all_candidate_artifacts_before_evaluation_and_publish(
             ],
             "calibration_space": [
                 {
-                    "candidate_id": "per_lane_0",
+                    "candidate_id": "per_lane_affine",
                     "scalar_config": {
-                        "mode": "shrunk_per_lane",
+                        "mode": "per_lane_affine",
                         "shrinkage_strength": 0.0,
                     },
                     "config_hash": "f" * 64,
@@ -489,16 +489,22 @@ def test_runner_reloads_all_candidate_artifacts_before_evaluation_and_publish(
             ],
             "final_selection": {"candidate_id": "bbox_bottom-ols-gap20"},
             "final_calibration": {
-                "selection": {"candidate_id": "per_lane_0"},
-                "training_measurement_count": 1,
+                "selection": {"candidate_id": "per_lane_affine"},
+                "training_measurement_count": 48,
                 "training_measurement_ids_hash": "9" * 64,
                 "fit": {
-                    "mode": "shrunk_per_lane",
+                    "mode": "per_lane_affine",
                     "global_scale": 1.0,
-                    "lane_scales": {"1": 1.0},
-                    "lane_sample_counts": {"1": 1},
-                    "sample_count": 1,
+                    "lane_scales": {},
+                    "lane_sample_counts": {"1": 16, "2": 16, "3": 16},
+                    "sample_count": 48,
                     "shrinkage_strength": 0.0,
+                    "lane_affines": {
+                        "1": {"slope": 0.97, "offset": 4.9},
+                        "2": {"slope": 0.95, "offset": 3.8},
+                        "3": {"slope": 1.01, "offset": -0.4},
+                    },
+                    "lane_affine_fallbacks": {},
                 },
             },
         }
@@ -527,7 +533,7 @@ def test_runner_reloads_all_candidate_artifacts_before_evaluation_and_publish(
     )
     manifest = json.loads((output_dir / "manifest.json").read_text())
     assert manifest["selected_candidate_id"] == "bbox_bottom-ols-gap20"
-    assert manifest["selected_calibration_id"] == "per_lane_0"
+    assert manifest["selected_calibration_id"] == "per_lane_affine"
     point_path = output_dir / manifest["point_calibration_path"]
     point_source = point_path.read_bytes()
     point_calibration = json.loads(point_source)
@@ -605,9 +611,9 @@ def test_point_calibration_artifact_is_deterministic_and_set01_only() -> None:
             "effective_configuration_hash": "4" * 64,
         },
         "calibration": {
-            "candidate_id": "per_lane_0",
+            "candidate_id": "per_lane_affine",
             "config": {
-                "mode": "shrunk_per_lane",
+                "mode": "per_lane_affine",
                 "shrinkage_strength": 0.0,
             },
             "config_hash": "5" * 64,
@@ -626,7 +632,7 @@ def test_point_calibration_artifact_is_deterministic_and_set01_only() -> None:
 
 
 def test_point_calibration_artifact_preserves_affine_fit_exactly() -> None:
-    ledger = _point_calibration_ledger(affine=True)
+    ledger = _point_calibration_ledger()
     source_hashes = UTFPRTrialSourceHashes.from_mapping(ledger["source_hashes"])
 
     artifact = tuning_runner.build_point_calibration_artifact(
@@ -641,7 +647,30 @@ def test_point_calibration_artifact_preserves_affine_fit_exactly() -> None:
     assert artifact["fit"]["lane_affines"] == {
         "1": {"slope": 0.97, "offset": 4.9},
         "2": {"slope": 0.95, "offset": 3.8},
+        "3": {"slope": 1.01, "offset": -0.4},
     }
+
+
+@pytest.mark.parametrize("drift", ["candidate_id", "config_mode", "fit_mode"])
+def test_point_calibration_builder_rejects_non_affine_selection(drift: str) -> None:
+    ledger = _point_calibration_ledger()
+    if drift == "candidate_id":
+        ledger["calibration_space"][0]["candidate_id"] = "per_lane_0"
+        ledger["final_calibration"]["selection"]["candidate_id"] = "per_lane_0"
+    elif drift == "config_mode":
+        ledger["calibration_space"][0]["scalar_config"]["mode"] = "shrunk_per_lane"
+    else:
+        ledger["final_calibration"]["fit"]["mode"] = "shrunk_per_lane"
+    source_hashes = UTFPRTrialSourceHashes.from_mapping(ledger["source_hashes"])
+
+    with pytest.raises(ValueError, match="per_lane_affine"):
+        tuning_runner.build_point_calibration_artifact(
+            ledger,
+            _run_config(Path("/tmp")),
+            source_hashes,
+            ledger_sha256="a" * 64,
+            ledger_hash="b" * 64,
+        )
 
 
 def test_point_calibration_loader_rejects_tampering_and_schema_drift(tmp_path) -> None:
@@ -685,6 +714,66 @@ def test_point_calibration_loader_rejects_tampering_and_schema_drift(tmp_path) -
             path,
             expected_sha256=hashlib.sha256(drifted_source).hexdigest(),
             expected_artifact_hash=drifted["artifact_hash"],
+        )
+
+
+@pytest.mark.parametrize(
+    "drift",
+    [
+        "nan_slope",
+        "infinite_offset",
+        "missing_offset",
+        "wrong_lane",
+        "zero_slope",
+        "negative_slope",
+        "count_mismatch",
+        "negative_count",
+        "boolean_count",
+        "non_affine_candidate",
+        "non_affine_config",
+        "non_affine_fit",
+        "lane_scales_present",
+    ],
+)
+def test_point_calibration_loader_rejects_rehashed_invalid_affine_fit(
+    tmp_path,
+    drift: str,
+) -> None:
+    artifact = _point_calibration_artifact(tmp_path)
+    _drift_point_calibration(artifact, drift)
+    source = _write_rehashed_point_calibration(tmp_path, artifact)
+
+    with pytest.raises(ValueError):
+        tuning_runner.load_point_calibration_artifact(
+            tmp_path / "point_calibration.json",
+            expected_sha256=hashlib.sha256(source).hexdigest(),
+            expected_artifact_hash=artifact["artifact_hash"],
+        )
+
+
+@pytest.mark.parametrize(
+    "drift",
+    [
+        "fallback_unknown_lane",
+        "fallback_invalid_reason",
+        "fallback_count_semantics",
+        "fallback_affine_semantics",
+        "missing_sparse_fallback",
+    ],
+)
+def test_point_calibration_loader_rejects_rehashed_invalid_fallback(
+    tmp_path,
+    drift: str,
+) -> None:
+    artifact = _point_calibration_artifact(tmp_path)
+    _drift_point_calibration(artifact, drift)
+    source = _write_rehashed_point_calibration(tmp_path, artifact)
+
+    with pytest.raises(ValueError):
+        tuning_runner.load_point_calibration_artifact(
+            tmp_path / "point_calibration.json",
+            expected_sha256=hashlib.sha256(source).hexdigest(),
+            expected_artifact_hash=artifact["artifact_hash"],
         )
 
 
@@ -910,26 +999,26 @@ def _run_config(root) -> Set01TuningRunConfig:
     )
 
 
-def _point_calibration_ledger(*, affine: bool = False) -> dict[str, object]:
+def _point_calibration_ledger() -> dict[str, object]:
     fit: dict[str, object] = {
-        "mode": "per_lane_affine" if affine else "shrunk_per_lane",
+        "mode": "per_lane_affine",
         "global_scale": 1.0,
-        "lane_scales": {"1": 1.0, "2": 1.0},
-        "lane_sample_counts": {"1": 24, "2": 24},
+        "lane_scales": {},
+        "lane_sample_counts": {"1": 16, "2": 16, "3": 16},
         "sample_count": 48,
         "shrinkage_strength": 0.0,
-    }
-    calibration_id = "per_lane_affine" if affine else "per_lane_0"
-    calibration_config = {
-        "mode": "per_lane_affine" if affine else "shrunk_per_lane",
-        "shrinkage_strength": 0.0,
-    }
-    if affine:
-        fit["lane_affines"] = {
+        "lane_affines": {
             "1": {"slope": 0.97, "offset": 4.9},
             "2": {"slope": 0.95, "offset": 3.8},
-        }
-        fit["lane_affine_fallbacks"] = {}
+            "3": {"slope": 1.01, "offset": -0.4},
+        },
+        "lane_affine_fallbacks": {},
+    }
+    calibration_id = "per_lane_affine"
+    calibration_config = {
+        "mode": "per_lane_affine",
+        "shrinkage_strength": 0.0,
+    }
     return {
         "schema_version": 1,
         "dataset_id": "utfpr",
@@ -971,3 +1060,80 @@ def _point_calibration_ledger(*, affine: bool = False) -> dict[str, object]:
             "fit": fit,
         },
     }
+
+
+def _point_calibration_artifact(root: Path) -> dict[str, object]:
+    ledger = _point_calibration_ledger()
+    source_hashes = UTFPRTrialSourceHashes.from_mapping(ledger["source_hashes"])
+    return tuning_runner.build_point_calibration_artifact(
+        ledger,
+        _run_config(root),
+        source_hashes,
+        ledger_sha256="a" * 64,
+        ledger_hash="b" * 64,
+    )
+
+
+def _write_rehashed_point_calibration(root: Path, artifact: dict[str, object]) -> bytes:
+    without_hash = dict(artifact)
+    without_hash.pop("artifact_hash")
+    artifact["artifact_hash"] = canonical_hash(without_hash)
+    source = tuning_runner._json_bytes(artifact)
+    (root / "point_calibration.json").write_bytes(source)
+    return source
+
+
+def _drift_point_calibration(artifact: dict[str, object], drift: str) -> None:
+    fit = artifact["fit"]
+    selection = artifact["selection"]
+    assert isinstance(fit, dict)
+    assert isinstance(selection, dict)
+    calibration = selection["calibration"]
+    affines = fit["lane_affines"]
+    counts = fit["lane_sample_counts"]
+    fallbacks = fit["lane_affine_fallbacks"]
+    assert isinstance(calibration, dict)
+    assert isinstance(affines, dict)
+    assert isinstance(counts, dict)
+    assert isinstance(fallbacks, dict)
+
+    if drift == "nan_slope":
+        affines["1"]["slope"] = float("nan")
+    elif drift == "infinite_offset":
+        affines["1"]["offset"] = float("inf")
+    elif drift == "missing_offset":
+        affines["1"].pop("offset")
+    elif drift == "wrong_lane":
+        affines["4"] = affines.pop("3")
+    elif drift == "zero_slope":
+        affines["1"]["slope"] = 0.0
+    elif drift == "negative_slope":
+        affines["1"]["slope"] = -1.0
+    elif drift == "count_mismatch":
+        fit["sample_count"] = 47
+    elif drift == "negative_count":
+        counts["1"] = -1
+    elif drift == "boolean_count":
+        counts["1"] = True
+    elif drift == "non_affine_candidate":
+        calibration["candidate_id"] = "per_lane_0"
+    elif drift == "non_affine_config":
+        calibration["config"]["mode"] = "shrunk_per_lane"
+    elif drift == "non_affine_fit":
+        fit["mode"] = "shrunk_per_lane"
+    elif drift == "lane_scales_present":
+        fit["lane_scales"] = {"1": 1.0}
+    elif drift == "fallback_unknown_lane":
+        fallbacks["4"] = "fewer_than_two_samples"
+    elif drift == "fallback_invalid_reason":
+        fallbacks["1"] = "unknown"
+    elif drift == "fallback_count_semantics":
+        fallbacks["1"] = "fewer_than_two_samples"
+    elif drift in {"fallback_affine_semantics", "missing_sparse_fallback"}:
+        counts["1"] = 1
+        fit["sample_count"] = 33
+        selection["training_measurement_count"] = 33
+        if drift == "fallback_affine_semantics":
+            fallbacks["1"] = "fewer_than_two_samples"
+    else:
+        raise AssertionError(f"unknown drift: {drift}")

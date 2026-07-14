@@ -7,6 +7,7 @@ from dataclasses import asdict
 
 from domain.speed.evidence import AssociationStatus, SpeedGroundTruthEvent
 from domain.speed.lane_scale_calibration import (
+    LaneScaleCalibrationMode,
     LaneScaleCalibrationSample,
     LaneSpeedCalibration,
     fit_lane_speed_calibration,
@@ -486,14 +487,16 @@ def _fit_calibration(
     fold: OuterFold | InnerFold | None,
 ) -> tuple[LaneSpeedCalibration, tuple[str, ...]]:
     samples: list[LaneScaleCalibrationSample] = []
+    required_lane_ids: set[str] = set()
     for record in records:
         if record.predicted_speed_kmh is None:
             continue
+        if record.observed_lane_id is None:
+            raise ValueError(f"predicted record {record.measurement_id} requires an observed lane")
+        required_lane_ids.add(record.observed_lane_id)
         timestamp_s = measurement_midpoint_s(record.frame_start, record.frame_end)
         if fold is not None and not is_training_event_for_fold(timestamp_s, fold):
             continue
-        if record.observed_lane_id is None:
-            raise ValueError(f"predicted record {record.measurement_id} requires an observed lane")
         samples.append(
             LaneScaleCalibrationSample(
                 measurement_id=record.measurement_id,
@@ -506,6 +509,7 @@ def _fit_calibration(
         samples,
         mode=candidate.mode,
         shrinkage_strength=candidate.shrinkage_strength,
+        required_lane_ids=required_lane_ids,
     )
     return fitted, tuple(sample.measurement_id for sample in samples)
 
@@ -540,7 +544,7 @@ def _calibrated_errors(
 ) -> dict[str, float]:
     return {
         record.measurement_id: (
-            record.predicted_speed_kmh * calibration.scale_for(record.observed_lane_id)
+            calibration.apply(record.predicted_speed_kmh, record.observed_lane_id)
             - truth_by_id[record.measurement_id].gt_speed_kmh
         )
         for record in records
@@ -691,7 +695,7 @@ def _calibration_fold_mapping(
 
 
 def _calibration_fit_mapping(calibration: LaneSpeedCalibration) -> dict[str, object]:
-    return {
+    result: dict[str, object] = {
         "mode": calibration.mode.value,
         "global_scale": calibration.global_scale,
         "lane_scales": dict(calibration.lane_scales),
@@ -699,6 +703,13 @@ def _calibration_fit_mapping(calibration: LaneSpeedCalibration) -> dict[str, obj
         "sample_count": calibration.sample_count,
         "shrinkage_strength": calibration.shrinkage_strength,
     }
+    if calibration.mode is LaneScaleCalibrationMode.PER_LANE_AFFINE:
+        result["lane_affines"] = {
+            lane_id: {"slope": slope, "offset": offset}
+            for lane_id, (slope, offset) in calibration.lane_affines
+        }
+        result["lane_affine_fallbacks"] = dict(calibration.lane_affine_fallbacks)
+    return result
 
 
 def _fold_result_mapping(result: TrialFoldResult) -> dict[str, object]:

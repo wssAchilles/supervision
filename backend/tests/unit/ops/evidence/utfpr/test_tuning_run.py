@@ -16,8 +16,13 @@ from ops.evidence.utfpr.trial_core import (
     UTFPRSet01TrialSourceSpec,
     UTFPRTrialSourceHashes,
 )
+from ops.evidence.utfpr.tuning import build_nested_folds, tuning_protocol_payload
+from ops.evidence.utfpr.tuning_run import evaluation as tuning_evaluation
 from ops.evidence.utfpr.tuning_run import runner as tuning_runner
-from ops.evidence.utfpr.tuning_run.contracts import Set01TuningRunConfig
+from ops.evidence.utfpr.tuning_run.contracts import (
+    Set01TuningRunConfig,
+    calibration_candidates,
+)
 
 build_stage_one_ledger = tuning_run.build_stage_one_ledger
 stage_one_candidates = tuning_run.stage_one_candidates
@@ -48,6 +53,41 @@ def test_stage_one_candidate_space_is_exact_and_bounded() -> None:
         )
     }
     assert max(candidate.definition.complexity for candidate in candidates) == 3
+
+
+def test_calibration_candidate_space_adds_one_hash_stable_affine_candidate() -> None:
+    candidates = calibration_candidates()
+    old_hashes = {
+        "global": "257b71d15726cff4c10658e1ec8df51fb849dc671b9d87bfef1cdf5d133d5524",
+        "per_lane_0": "7ec072528de002061c5ac7a3616da0813082cfef8fa11b873b9c72e4e36f75f4",
+        "per_lane_2": "18b1b0d556ff377a7574088a85c5f6c62db18e7df1a4f5bdc02b67dc17be84ce",
+        "per_lane_5": "a01da469215240e44d69e88920332f839d820d44fe7f3fc86b1023d2e6af35e8",
+        "per_lane_10": "0c173a592e3d52bfcad248ad9339ec94d903b21674ce1e7a3f0d78e957b3b6bb",
+        "per_lane_20": "096401a666133d546978ea31ac98d7bdfd5996bd7daef9808d3e091e5842f741",
+    }
+
+    assert len(candidates) == 7
+    assert len(candidates) <= tuning_protocol_payload()["search_budget"]["max_candidates_per_stage"]
+    assert {
+        candidate.candidate_id: candidate.definition.config_hash for candidate in candidates[:-1]
+    } == old_hashes
+    affine = candidates[-1]
+    assert affine.candidate_id == "per_lane_affine"
+    assert affine.mode.value == "per_lane_affine"
+    assert affine.definition.config_hash == (
+        "c8a760fd60d9a2fa036c4e88e023d06696bc1e44f2d3d28973d6f8a8d2942ff9"
+    )
+    json.dumps(
+        {
+            "candidate_id": affine.candidate_id,
+            "mode": affine.mode.value,
+            "shrinkage_strength": affine.shrinkage_strength,
+            "scalar_config": dict(affine.definition.scalar_config),
+            "config_hash": affine.definition.config_hash,
+        },
+        sort_keys=True,
+        allow_nan=False,
+    )
 
 
 def test_stage_one_ledger_separates_selection_knobs_from_effective_config() -> None:
@@ -226,6 +266,100 @@ def test_set01_tuning_adds_leak_free_lane_calibration_and_final_scale() -> None:
     assert final["fit"]["global_scale"] == pytest.approx(150 / 151)
     assert final["fit"]["lane_scales"] == pytest.approx({"1": 1 / 0.9, "2": 1.0, "3": 1 / 1.1})
     assert final["fit"]["lane_sample_counts"] == {"1": 16, "2": 16, "3": 16}
+
+
+def test_set01_nested_selection_can_choose_per_lane_affine_calibration() -> None:
+    truths = tuple(_affine_truths())
+    records = _candidate_records(truths)
+    winner = "bbox_bottom-ols-gap20"
+    truth_by_id = {truth.measurement_id: truth for truth in truths}
+    for candidate_id, candidate_rows in records.items():
+        if candidate_id == winner or not candidate_id.endswith("gap20"):
+            continue
+        records[candidate_id] = tuple(
+            _record(
+                truth_by_id[row.measurement_id],
+                predicted_speed_kmh=(truth_by_id[row.measurement_id].gt_speed_kmh + 8.0),
+            )
+            for row in candidate_rows
+        )
+    lane_affines = {
+        "1": (1.12, 2.5),
+        "2": (0.88, 4.0),
+        "3": (1.05, -1.5),
+    }
+    records[winner] = tuple(
+        _record(
+            truth,
+            predicted_speed_kmh=(
+                (truth.gt_speed_kmh - lane_affines[truth.lane_id][1])
+                / lane_affines[truth.lane_id][0]
+            ),
+        )
+        for truth in truths
+        if truth.lane_id is not None
+    )
+
+    ledger = tuning_run.build_set01_tuning_ledger(
+        _candidate_artifacts(records),
+        truths,
+    )
+
+    assert ledger["final_selection"]["candidate_id"] == winner
+    nested = ledger["nested_calibration"]
+    assert nested["summary"] == pytest.approx(
+        {
+            "n_measurements": 48,
+            "mae_kmh": 0.0,
+            "rmse_kmh": 0.0,
+            "bias_kmh": 0.0,
+        },
+        abs=1e-10,
+    )
+    assert {row["calibration_selection"]["candidate_id"] for row in nested["outer_folds"]} == {
+        "per_lane_affine"
+    }
+    final = ledger["final_calibration"]
+    assert final["selection"]["candidate_id"] == "per_lane_affine"
+    assert final["fit"]["mode"] == "per_lane_affine"
+    fitted_affines = final["fit"]["lane_affines"]
+    assert set(fitted_affines) == set(lane_affines)
+    for lane_id, (slope, offset) in lane_affines.items():
+        assert fitted_affines[lane_id] == pytest.approx({"slope": slope, "offset": offset})
+    assert final["fit"]["lane_affine_fallbacks"] == {}
+    json.dumps(ledger["calibration_space"], sort_keys=True, allow_nan=False)
+
+
+def test_affine_fold_ledger_records_zero_training_lane_fallback() -> None:
+    truths = tuple(
+        replace(truth, lane_id="4") if truth.measurement_id == "D0:00" else truth
+        for truth in _affine_truths()
+    )
+    records = _candidate_records(truths)["bbox_bottom-ols-gap20"]
+    candidate = next(
+        candidate
+        for candidate in calibration_candidates()
+        if candidate.candidate_id == "per_lane_affine"
+    )
+
+    fitted, _ = tuning_evaluation._fit_calibration(
+        candidate,
+        records,
+        {truth.measurement_id: truth for truth in truths},
+        fold=build_nested_folds()[0],
+    )
+    fit_mapping = tuning_evaluation._calibration_fit_mapping(fitted)
+
+    assert fit_mapping["lane_sample_counts"]["4"] == 0
+    assert fit_mapping["lane_affine_fallbacks"]["4"] == "fewer_than_two_samples"
+    assert fit_mapping["lane_affines"]["4"] == pytest.approx(
+        {"slope": fitted.global_scale, "offset": 0.0}
+    )
+    validation_record = next(record for record in records if record.measurement_id == "D0:00")
+    assert validation_record.predicted_speed_kmh is not None
+    assert fitted.apply(validation_record.predicted_speed_kmh, "4") == pytest.approx(
+        validation_record.predicted_speed_kmh * fitted.global_scale
+    )
 
 
 def test_stage_one_ledger_rejects_candidate_source_hash_drift() -> None:
@@ -428,6 +562,16 @@ def _truths() -> Iterable[SpeedGroundTruthEvent]:
                 confidence=1.0,
                 eligible_group="Set01",
             )
+
+
+def _affine_truths() -> Iterable[SpeedGroundTruthEvent]:
+    for truth in _truths():
+        block_index = int(truth.measurement_id[1])
+        item_index = int(truth.measurement_id.split(":", 1)[1])
+        yield replace(
+            truth,
+            gt_speed_kmh=35.0 + 4.0 * block_index + 1.5 * item_index,
+        )
 
 
 def _candidate_records(

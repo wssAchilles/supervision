@@ -57,7 +57,13 @@ class SpeedEstimator:
         position_rmse_m: float = 0.1,
         timestamp_uncertainty_sec: float = 0.0,
         experiment_profile: SpeedExperimentProfile | None = None,
+        kalman_low_process_noise: float = 0.05,
+        kalman_velocity_initialization: str = "zero",
     ) -> None:
+        if not math.isfinite(kalman_low_process_noise) or kalman_low_process_noise <= 0.0:
+            raise ValueError("kalman_low_process_noise must be a positive finite value")
+        if kalman_velocity_initialization not in {"zero", "two_point"}:
+            raise ValueError("kalman_velocity_initialization must be zero or two_point")
         self.view_transformer = view_transformer
         self.smoothing_window = smoothing_window
         self.min_displacement_m = min_displacement_m
@@ -65,6 +71,8 @@ class SpeedEstimator:
         self.position_rmse_m = position_rmse_m
         self.timestamp_uncertainty_sec = timestamp_uncertainty_sec
         self.experiment_profile = experiment_profile or SpeedExperimentProfile.default()
+        self.kalman_low_process_noise = float(kalman_low_process_noise)
+        self.kalman_velocity_initialization = kalman_velocity_initialization
         self._histories: dict[int, TrackHistory] = {}
         self._latest_records: dict[int, SpeedRecord] = {}
         self._kalman_filters: dict[
@@ -160,7 +168,11 @@ class SpeedEstimator:
             self._kalman_filters.setdefault(
                 tracker_id,
                 MetricGroundSpeedFilter(
-                    kalman_config_for_motion_profile(motion_profile.process_noise),
+                    kalman_config_for_motion_profile(
+                        motion_profile.process_noise,
+                        low_process_noise=self.kalman_low_process_noise,
+                        velocity_initialization=self.kalman_velocity_initialization,
+                    ),
                 ),
             ).update(
                 world_position,
@@ -257,7 +269,11 @@ class SpeedEstimator:
         kalman_filter = self._kalman_filters.setdefault(
             tracker_id,
             MetricGroundSpeedFilter(
-                kalman_config_for_motion_profile(motion_profile.process_noise),
+                kalman_config_for_motion_profile(
+                    motion_profile.process_noise,
+                    low_process_noise=self.kalman_low_process_noise,
+                    velocity_initialization=self.kalman_velocity_initialization,
+                ),
             ),
         )
         try:
@@ -711,7 +727,13 @@ class SpeedEstimator:
             if process_noise is not None:
                 self._kalman_filters.setdefault(
                     tracker_id,
-                    KalmanFilter2D(kalman_config_for_motion_profile(process_noise)),
+                    KalmanFilter2D(
+                        kalman_config_for_motion_profile(
+                            process_noise,
+                            low_process_noise=self.kalman_low_process_noise,
+                            velocity_initialization=self.kalman_velocity_initialization,
+                        )
+                    ),
                 ).update(world_position, timestamp_sec)
             return None
 
@@ -737,7 +759,13 @@ class SpeedEstimator:
         elif process_noise is not None:
             kalman_state = self._kalman_filters.setdefault(
                 tracker_id,
-                KalmanFilter2D(kalman_config_for_motion_profile(process_noise)),
+                KalmanFilter2D(
+                    kalman_config_for_motion_profile(
+                        process_noise,
+                        low_process_noise=self.kalman_low_process_noise,
+                        velocity_initialization=self.kalman_velocity_initialization,
+                    )
+                ),
             ).update(world_position, timestamp_sec)
             speed_kmh = kalman_state.speed_kmh
             velocity_mps = kalman_state.velocity_mps

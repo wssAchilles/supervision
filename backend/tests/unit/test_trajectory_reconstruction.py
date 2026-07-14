@@ -25,9 +25,7 @@ def test_reconstruction_stabilizes_uniform_vehicle_with_position_jitter() -> Non
 
     reconstructed = reconstructor.reconstruct_track(points, class_id=2)
     speeds = [
-        float(item["speed_kmh"])
-        for item in reconstructed
-        if item.get("speed_kmh") is not None
+        float(item["speed_kmh"]) for item in reconstructed if item.get("speed_kmh") is not None
     ]
 
     assert speeds[-1] == pytest.approx(target_speed_mps * 3.6, abs=3.0)
@@ -55,9 +53,7 @@ def test_reconstruction_repairs_short_outlier_jump_without_polluting_speed() -> 
 
     reconstructed = reconstructor.reconstruct_track(points, class_id=0)
     speeds = [
-        float(item["speed_kmh"])
-        for item in reconstructed
-        if item.get("speed_kmh") is not None
+        float(item["speed_kmh"]) for item in reconstructed if item.get("speed_kmh") is not None
     ]
 
     assert speeds[-1] == pytest.approx(target_speed_mps * 3.6, abs=0.8)
@@ -661,3 +657,149 @@ def test_reconstruction_marks_missing_short_gap_as_reconstructed() -> None:
     assert updated[-1]["trajectory_diagnostics"]["reconstructed_ratio"] > 0.0
     assert updated[-1]["trajectory_diagnostics"]["track_fragmentation_count"] >= 1
     assert "low_confidence_ratio" in updated[-1]["trajectory_diagnostics"]
+
+
+def test_gap_fill_uses_source_frame_index_and_rejects_gap_over_three_frames() -> None:
+    reports = []
+    for report_index, frame_index in enumerate((0, 1, 50, 51)):
+        active_tracks = []
+        if report_index != 2:
+            active_tracks.append(
+                {
+                    "tracker_id": 31,
+                    "class_id": 2,
+                    "speed_kmh": 36.0,
+                    "ground_x_m": frame_index / 3.0,
+                    "ground_y_m": 0.0,
+                    "lane_id": "1",
+                    "world_position_covariance": [[0.04, 0.0], [0.0, 0.09]],
+                    "detection_confidence": 0.8,
+                    "measurement_confidence": 1.0,
+                }
+            )
+        reports.append(
+            {
+                "frame_index": frame_index,
+                "timestamp_sec": frame_index / 30.0,
+                "active_tracks": active_tracks,
+            }
+        )
+
+    updated = TrajectoryReconstructor().reconstruct_reports(reports)
+
+    assert updated[2]["active_tracks"] == []
+
+
+def test_gap_fill_rejects_lane_transition() -> None:
+    reports = []
+    for frame_index in range(5):
+        active_tracks = []
+        if frame_index != 2:
+            active_tracks.append(
+                {
+                    "tracker_id": 32,
+                    "class_id": 2,
+                    "speed_kmh": 18.0,
+                    "ground_x_m": frame_index / 6.0,
+                    "ground_y_m": 0.0,
+                    "lane_id": "1" if frame_index < 2 else "2",
+                    "world_position_covariance": [[0.04, 0.0], [0.0, 0.09]],
+                    "detection_confidence": 0.8,
+                    "measurement_confidence": 1.0,
+                }
+            )
+        reports.append(
+            {
+                "frame_index": frame_index,
+                "timestamp_sec": frame_index / 30.0,
+                "active_tracks": active_tracks,
+            }
+        )
+
+    updated = TrajectoryReconstructor().reconstruct_reports(reports)
+
+    assert updated[2]["active_tracks"] == []
+
+
+def test_gap_fill_interpolates_v2_lineage_and_preserves_zero_confidence() -> None:
+    reports = []
+    for frame_index in range(20):
+        active_tracks = []
+        if frame_index != 9:
+            is_left = frame_index == 8
+            is_right = frame_index == 10
+            active_tracks.append(
+                {
+                    "tracker_id": 33,
+                    "class_id": 2,
+                    "speed_kmh": 36.0,
+                    "ground_x_m": frame_index / 3.0,
+                    "ground_y_m": 0.0,
+                    "lane_id": "1",
+                    "world_position_covariance": (
+                        [[1.0, 0.0], [0.0, 3.0]]
+                        if is_left
+                        else [[3.0, 2.0], [2.0, 5.0]]
+                        if is_right
+                        else [[0.04, 0.0], [0.0, 0.09]]
+                    ),
+                    "detection_confidence": 0.0 if is_left else 1.0 if is_right else 0.8,
+                    "measurement_confidence": 1.0,
+                    "calibration_confidence": 0.0 if is_left else 1.0,
+                    "contact_confidence": 0.0 if is_left else 1.0,
+                    "tracking_confidence": 0.0 if is_left else 1.0,
+                    "occlusion_confidence": 0.0 if is_left else 1.0,
+                }
+            )
+        reports.append(
+            {
+                "frame_index": frame_index,
+                "timestamp_sec": frame_index / 30.0,
+                "active_tracks": active_tracks,
+            }
+        )
+
+    updated = TrajectoryReconstructor().reconstruct_reports(reports)
+
+    left = updated[8]["active_tracks"][0]
+    gap = updated[9]["active_tracks"][0]
+    assert left["detection_confidence"] == 0.0
+    assert left["calibration_confidence"] == 0.0
+    assert left["contact_confidence"] == 0.0
+    assert left["tracking_confidence"] == 0.0
+    assert left["occlusion_confidence"] == 0.0
+    assert gap["reconstructed"] is True
+    assert gap["lane_id"] == "1"
+    assert gap["world_position_covariance"] == [[2.0, 1.0], [1.0, 4.0]]
+    assert gap["position_covariance"] == [[2.0, 1.0], [1.0, 4.0]]
+    assert gap["detection_confidence"] == 0.5
+    assert gap["confidence"] == 0.5
+    assert gap["measurement_confidence"] == 1.0
+    assert gap["calibration_confidence"] == 0.5
+    assert gap["contact_confidence"] == 0.5
+    assert gap["tracking_confidence"] == 0.5
+    assert gap["occlusion_confidence"] == 0.5
+    assert (
+        updated[-1]["trajectory_diagnostics"]["physics_valid_reconstructed_missing_lineage_count"]
+        == 0
+    )
+
+
+def test_trajectory_diagnostics_treats_zero_confidence_as_observed() -> None:
+    diagnostics = TrajectoryReconstructor._trajectory_diagnostics(
+        [
+            {
+                "frame_index": 7,
+                "active_tracks": [
+                    {
+                        "tracker_id": 1,
+                        "contact_fusion_confidence": 0.0,
+                        "speed_confidence_calibrated": 0.0,
+                    }
+                ],
+            }
+        ]
+    )
+
+    assert diagnostics["contact_fusion_low_confidence_ratio"] == 1.0
+    assert diagnostics["calibrated_low_confidence_ratio"] == 1.0

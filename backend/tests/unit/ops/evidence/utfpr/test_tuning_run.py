@@ -4,6 +4,7 @@ import hashlib
 import json
 from collections.abc import Iterable
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -451,12 +452,55 @@ def test_runner_reloads_all_candidate_artifacts_before_evaluation_and_publish(
             for candidate_id, artifact in candidate_artifacts.items()
         }
         return {
+            "dataset_id": "utfpr",
+            "set_id": "Set01",
+            "split": "dev",
             "calibration_space_hash": "a" * 64,
             "candidate_space_hash": "b" * 64,
             "tuning_protocol_hash": "c" * 64,
+            "source_hashes": source_hashes.to_mapping(),
             "candidate_artifact_hashes": artifact_hashes,
+            "candidate_space": [
+                {
+                    "candidate_id": "bbox_bottom-ols-gap20",
+                    "scalar_config": {
+                        "contact_point_mode": "bbox_bottom",
+                        "max_frame_gap": 20,
+                        "method": "ols",
+                    },
+                    "effective_config": {
+                        "contact_point_mode": "bbox_bottom",
+                        "max_frame_gap": 20,
+                        "method": "ols",
+                    },
+                    "config_hash": "d" * 64,
+                    "effective_configuration_hash": "e" * 64,
+                }
+            ],
+            "calibration_space": [
+                {
+                    "candidate_id": "per_lane_0",
+                    "scalar_config": {
+                        "mode": "shrunk_per_lane",
+                        "shrinkage_strength": 0.0,
+                    },
+                    "config_hash": "f" * 64,
+                }
+            ],
             "final_selection": {"candidate_id": "bbox_bottom-ols-gap20"},
-            "final_calibration": {"selection": {"candidate_id": "per_lane_0"}},
+            "final_calibration": {
+                "selection": {"candidate_id": "per_lane_0"},
+                "training_measurement_count": 1,
+                "training_measurement_ids_hash": "9" * 64,
+                "fit": {
+                    "mode": "shrunk_per_lane",
+                    "global_scale": 1.0,
+                    "lane_scales": {"1": 1.0},
+                    "lane_sample_counts": {"1": 1},
+                    "sample_count": 1,
+                    "shrinkage_strength": 0.0,
+                },
+            },
         }
 
     monkeypatch.setattr(tuning_runner, "write_base_trial_artifact", fake_write)
@@ -484,6 +528,164 @@ def test_runner_reloads_all_candidate_artifacts_before_evaluation_and_publish(
     manifest = json.loads((output_dir / "manifest.json").read_text())
     assert manifest["selected_candidate_id"] == "bbox_bottom-ols-gap20"
     assert manifest["selected_calibration_id"] == "per_lane_0"
+    point_path = output_dir / manifest["point_calibration_path"]
+    point_source = point_path.read_bytes()
+    point_calibration = json.loads(point_source)
+    assert manifest["point_calibration_sha256"] == hashlib.sha256(point_source).hexdigest()
+    assert manifest["point_calibration_hash"] == point_calibration["artifact_hash"]
+    assert point_calibration["fit_source"] == {
+        "set_id": "Set01",
+        "split": "dev",
+        "ledger_sha256": manifest["ledger_sha256"],
+        "ledger_hash": manifest["ledger_hash"],
+        "run_config_sha256": "8" * 64,
+        "tuning_protocol_sha256": "7" * 64,
+        "tuning_protocol_hash": "c" * 64,
+        "observation_cache_hash": "5" * 64,
+        "lanes_sha256": "3" * 64,
+        "matrix_sha256": "4" * 64,
+    }
+
+
+def test_point_calibration_artifact_is_deterministic_and_set01_only() -> None:
+    ledger = _point_calibration_ledger()
+    source_hashes = UTFPRTrialSourceHashes.from_mapping(ledger["source_hashes"])
+    ledger_bytes = tuning_runner._json_bytes(ledger)
+
+    first = tuning_runner.build_point_calibration_artifact(
+        ledger,
+        _run_config(Path("/tmp")),
+        source_hashes,
+        ledger_sha256=hashlib.sha256(ledger_bytes).hexdigest(),
+        ledger_hash=canonical_hash(ledger),
+    )
+    second = tuning_runner.build_point_calibration_artifact(
+        dict(reversed(tuple(ledger.items()))),
+        _run_config(Path("/tmp")),
+        source_hashes,
+        ledger_sha256=hashlib.sha256(ledger_bytes).hexdigest(),
+        ledger_hash=canonical_hash(ledger),
+    )
+
+    assert tuning_runner._json_bytes(first) == tuning_runner._json_bytes(second)
+    assert set(first) == {
+        "schema_version",
+        "artifact_kind",
+        "dataset_id",
+        "fit_source",
+        "selection",
+        "fit",
+        "application",
+        "artifact_hash",
+    }
+    assert first["schema_version"] == 1
+    assert first["artifact_kind"] == "utfpr_point_calibration"
+    assert first["dataset_id"] == "utfpr"
+    assert first["application"] == {
+        "stage": "post_profile_speed_estimation_pre_metrics_and_interval_calibration",
+        "scope": "all_speed_experiment_profiles",
+        "apply_once": True,
+        "contact_point_mode": "bbox_bottom",
+        "transform": "per_lane_speed_affine",
+    }
+    assert first["selection"] == {
+        "structure": {
+            "candidate_id": "bbox_bottom-ols-gap20",
+            "config": {
+                "contact_point_mode": "bbox_bottom",
+                "max_frame_gap": 20,
+                "method": "ols",
+            },
+            "config_hash": "7" * 64,
+            "effective_config": {
+                "contact_point_mode": "bbox_bottom",
+                "max_frame_gap": 20,
+                "method": "ols",
+            },
+            "effective_configuration_hash": "4" * 64,
+        },
+        "calibration": {
+            "candidate_id": "per_lane_0",
+            "config": {
+                "mode": "shrunk_per_lane",
+                "shrinkage_strength": 0.0,
+            },
+            "config_hash": "5" * 64,
+        },
+        "training_measurement_count": 48,
+        "training_measurement_ids_hash": "6" * 64,
+    }
+    encoded = json.dumps(first, sort_keys=True)
+    assert "Set03" not in encoded
+    assert "profile" not in first
+    assert "profile" not in first["fit_source"]
+    assert "profile" not in first["selection"]
+    without_hash = dict(first)
+    artifact_hash = without_hash.pop("artifact_hash")
+    assert artifact_hash == canonical_hash(without_hash)
+
+
+def test_point_calibration_artifact_preserves_affine_fit_exactly() -> None:
+    ledger = _point_calibration_ledger(affine=True)
+    source_hashes = UTFPRTrialSourceHashes.from_mapping(ledger["source_hashes"])
+
+    artifact = tuning_runner.build_point_calibration_artifact(
+        ledger,
+        _run_config(Path("/tmp")),
+        source_hashes,
+        ledger_sha256="a" * 64,
+        ledger_hash="b" * 64,
+    )
+
+    assert artifact["fit"] == ledger["final_calibration"]["fit"]
+    assert artifact["fit"]["lane_affines"] == {
+        "1": {"slope": 0.97, "offset": 4.9},
+        "2": {"slope": 0.95, "offset": 3.8},
+    }
+
+
+def test_point_calibration_loader_rejects_tampering_and_schema_drift(tmp_path) -> None:
+    ledger = _point_calibration_ledger()
+    source_hashes = UTFPRTrialSourceHashes.from_mapping(ledger["source_hashes"])
+    artifact = tuning_runner.build_point_calibration_artifact(
+        ledger,
+        _run_config(tmp_path),
+        source_hashes,
+        ledger_sha256="a" * 64,
+        ledger_hash="b" * 64,
+    )
+    path = tmp_path / "point_calibration.json"
+    source = tuning_runner._json_bytes(artifact)
+    path.write_bytes(source)
+
+    loaded = tuning_runner.load_point_calibration_artifact(
+        path,
+        expected_sha256=hashlib.sha256(source).hexdigest(),
+        expected_artifact_hash=artifact["artifact_hash"],
+    )
+    assert loaded == artifact
+
+    path.write_bytes(source.replace(b'"Set01"', b'"Set00"'))
+    with pytest.raises(ValueError, match="SHA256"):
+        tuning_runner.load_point_calibration_artifact(
+            path,
+            expected_sha256=hashlib.sha256(source).hexdigest(),
+            expected_artifact_hash=artifact["artifact_hash"],
+        )
+
+    drifted = dict(artifact)
+    drifted["profile"] = "full"
+    drifted_without_hash = dict(drifted)
+    drifted_without_hash.pop("artifact_hash")
+    drifted["artifact_hash"] = canonical_hash(drifted_without_hash)
+    drifted_source = tuning_runner._json_bytes(drifted)
+    path.write_bytes(drifted_source)
+    with pytest.raises(ValueError, match="fields differ"):
+        tuning_runner.load_point_calibration_artifact(
+            path,
+            expected_sha256=hashlib.sha256(drifted_source).hexdigest(),
+            expected_artifact_hash=drifted["artifact_hash"],
+        )
 
 
 def test_runner_loader_failure_leaves_no_published_or_staging_output(
@@ -706,3 +908,66 @@ def _run_config(root) -> Set01TuningRunConfig:
         config_sha256="8" * 64,
         geometry_asset_group="utfpr_official_set03_geometry",
     )
+
+
+def _point_calibration_ledger(*, affine: bool = False) -> dict[str, object]:
+    fit: dict[str, object] = {
+        "mode": "per_lane_affine" if affine else "shrunk_per_lane",
+        "global_scale": 1.0,
+        "lane_scales": {"1": 1.0, "2": 1.0},
+        "lane_sample_counts": {"1": 24, "2": 24},
+        "sample_count": 48,
+        "shrinkage_strength": 0.0,
+    }
+    calibration_id = "per_lane_affine" if affine else "per_lane_0"
+    calibration_config = {
+        "mode": "per_lane_affine" if affine else "shrunk_per_lane",
+        "shrinkage_strength": 0.0,
+    }
+    if affine:
+        fit["lane_affines"] = {
+            "1": {"slope": 0.97, "offset": 4.9},
+            "2": {"slope": 0.95, "offset": 3.8},
+        }
+        fit["lane_affine_fallbacks"] = {}
+    return {
+        "schema_version": 1,
+        "dataset_id": "utfpr",
+        "set_id": "Set01",
+        "split": "dev",
+        "candidate_space_hash": "1" * 64,
+        "calibration_space_hash": "2" * 64,
+        "tuning_protocol_hash": "3" * 64,
+        "source_hashes": next(iter(_candidate_source_hashes().values())),
+        "candidate_space": [
+            {
+                "candidate_id": "bbox_bottom-ols-gap20",
+                "scalar_config": {
+                    "contact_point_mode": "bbox_bottom",
+                    "max_frame_gap": 20,
+                    "method": "ols",
+                },
+                "effective_config": {
+                    "contact_point_mode": "bbox_bottom",
+                    "max_frame_gap": 20,
+                    "method": "ols",
+                },
+                "config_hash": "7" * 64,
+                "effective_configuration_hash": "4" * 64,
+            }
+        ],
+        "calibration_space": [
+            {
+                "candidate_id": calibration_id,
+                "scalar_config": calibration_config,
+                "config_hash": "5" * 64,
+            }
+        ],
+        "final_selection": {"candidate_id": "bbox_bottom-ols-gap20"},
+        "final_calibration": {
+            "selection": {"candidate_id": calibration_id},
+            "training_measurement_count": 48,
+            "training_measurement_ids_hash": "6" * 64,
+            "fit": fit,
+        },
+    }

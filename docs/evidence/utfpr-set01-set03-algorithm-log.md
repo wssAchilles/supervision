@@ -1,6 +1,6 @@
 # UTFPR Set01/Set03 算法研发记录
 
-日期：2026-07-15
+日期：2026-07-15（2026-07-16 更新）
 
 本文记录当前冻结协议下的算法结果和选择边界。Set01 是开发集。现行协议要求 Set03 只
 用于已冻结候选的验证和不确定性校准，但仓库历史中已有多次 Set03 运行，因此 Set03 已经
@@ -315,6 +315,59 @@ P50/P90 半径为 `0.096204/0.222615`，校准后覆盖率为 `0.502092/0.899582
 正式候选仍是 baseline。任何基于历史或当前 Set03 结果扩展搜索空间、改变参数或再次执行
 Set03 都会继续增加验证复用；探索性 OLS 不得据此晋级。下一次独立确认只能在算法、参数、
 关联规则和统计方法冻结后使用仍锁定的测试集，当前不得打开 Set02/04/05。
+
+### 5.1 interval OLS 单次受控复核（非独立验证）
+
+2026-07-16 在干净提交
+`24159255a749b00adac442b1bb0d84b2599de762`、Python `3.11.9` 和
+`uv --locked` 环境中，按冻结配置
+`data/tests/utfpr_set03_interval_ols_candidate_v1.yaml` 执行了一次且仅一次受控 Set03
+复核。配置 SHA256 为
+`ca7ed584468299cec45bab451119a3fa5a04ac5f2395168d3e25fd63f8769256`，run ID 为
+`utfpr-set03-interval-ols-prospective-v1`。内部 artifact 名称中的 `prospective` 只表示
+该候选及规则在本次执行前已经冻结；由于 Set03 历史结果早已暴露，本结果不是独立未见验证。
+
+运行前重新计算 Set01 nomination 和逐车道 affine，得到 `interval_ols`、固定 72 事件
+measurement hash
+`fccfcf7e8b89e84058336968d60e45e4d6e1ae13a37f208d216dd0592648b214` 与 calibration
+artifact hash
+`fa45debe0eae69d1bb1d360690fc89814e666a52cf10402f680834f3263899a6`。随后才原子创建
+attempt marker 并读取 Set03。最终 marker 为 `completed`；manifest SHA256 为
+`8a73f72701385c5b80cb91c7bbb769791b94d2fcdeebc8e0561fa3a7c96f8de3`，result contract
+hash 为
+`cc1af9cb8de0fe79687b34983747fc77879a15978c0bb15340ee6718eedd4fe8`。9 个输出文件的
+SHA256、marker 到 manifest 的绑定和 structure queue hash 均已独立复验。
+
+瀑布保持
+`409 eligible truth -> 256 frozen associated -> 239 structure eligible`。固定 239 分母上
+预测和匹配均为 `239/239`，无拒绝、失败、歧义或未匹配事件。point 结果为：
+
+| 方法 | n | MAE | RMSE | Median AE | P95 AE | bias | coverage |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 历史 baseline | 239 | 1.870971 | 3.302842 | 1.278326 | 4.880232 | -0.134655 | 1.000000 |
+| interval OLS | 239 | 1.118434 | 1.916848 | 0.709449 | 3.677293 | 0.041289 | 1.000000 |
+
+冻结 comparison 的 MAE/RMSE delta 为 `-0.752537/-1.385994 km/h`，coverage delta 为
+`0`，所以三个预注册 point 条件均通过，`advanced=true`。14 个 60 秒块的 macro
+MAE/RMSE 从 `2.004408/3.202836` 降到 `1.175012/1.772934`；14/14 个块的 MAE 和
+RMSE 都改善。lane 1/2/3、low/mid/high distance 与 new/established/mature track-age
+的每个分层也同时改善。剩余高误差集中在 high-y（92 个事件，MAE/RMSE
+`1.700061/2.837606`）和 mature track（97 个事件，`1.573973/2.725214`），这两个分层
+不得用于事后扩展参数网格。
+
+原始 OLS slope standard error 严重欠离散：未校准 P50/P90 覆盖率仅为
+`0.100418/0.221757`，平均区间宽度 `0.566863 km/h`，预测不确定性与实际 RMSE 的比值为
+`11.124150`。因此 raw uncertainty 不得进入论文可信区间主结论。Set03 同分割诊断以 14 个
+60 秒块、10,000 次 cluster bootstrap、seed 0 拟合 P50/P90 标准化半径
+`4.428559/15.237265`；校准后同分割覆盖为 `0.502092/0.899582`，平均宽度
+`5.251190 km/h`。该 artifact 的输入 hash 为
+`ac748580f0bf54c9ef9c4fc178c7238971407a56379c99dee3ea6b0630a45be9`，文件 SHA256 为
+`5486c9cdeede0c6cc4a53cadbcbf6725d0233c1d44f37f8f8b1caeba6b06417a`。
+
+结论边界：`advanced=true` 只把 interval OLS 提升为锁定测试候选，不证明跨 Set 泛化，
+也不把同分割校准覆盖当作独立测试覆盖率。自此禁止再运行 Set03、改变 OLS、逐车道 affine、
+关联、分层阈值、bootstrap 或区间半径。Set02/04/05 在本次实现、运行和审计中始终未打开；
+只有在上述 artifact 与正式测试协议一并冻结后，才允许执行一次锁定测试。
 
 ## 6. TUMTraf R2_S1 外部参考 inventory 预注册
 

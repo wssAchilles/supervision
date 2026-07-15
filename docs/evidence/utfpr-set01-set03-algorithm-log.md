@@ -223,7 +223,7 @@ Kalman 相对 baseline 的误差差距并非只在其 own affine 下出现。该
 
 下一项唯一算法假设冻结在
 `data/tests/utfpr_set01_lane_tail_scale_v1.yaml`，配置 SHA256 为
-`e79f708e445e6ef1cdf1c0dc5b982bf91f5caa245355f561a570d4043a824a1b`。它保留
+`4fb20166c32af86ccb0513943989ab4fa510c9103378e448ad63d0e3086749da`。它保留
 `kalman_q0.20_zero` 的检测、跟踪、FPS、关联、profile、q、初始化、逐车道 affine 和固定
 72 事件队列，只允许改变 V2 `world_covariance_m2` 的逐车道标量。
 
@@ -232,8 +232,10 @@ row 开始 warm-up，`MetricGroundSpeedFilter` 在每个观测更新前记录 pr
 仍以 nominal covariance 更新，包含所有高 NIS 观测，不做 accepted-only 截尾。对每个 V2
 lane，使用不插值的有限样本 `p=0.975` 阶统计量，按
 `clip(p975_NIS / 5.99, 0.5, 2.0)` 冻结一个倍率；每 lane 至少需要 9 个训练事件和 100 个
-innovation，否则整个 fold 失败且不 fallback。倍率随后应用到对应 validation tracker 的全部
-source rows（包含物理窗口前 warm-up），再按原流程回放、重建并仅应用一次冻结 affine。
+innovation，否则整个 fold 失败且不 fallback。倍率随后应用到该 outer fold 全部 tracker 的
+全部 source rows（包含物理窗口前 warm-up），同一份 scaled observations 同时用于该折
+training affine 拟合和 validation replay；最终只组合该折 validation rows，避免不同 fold 的
+scale 混入 OOF calibration。该语义修正发生在真实 run 前，并已更新协议哈希。
 
 该拟合函数禁止读取 `gt_speed_kmh`、truth lane、已校准速度或 profile 字段。真值只在全部
 倍率冻结、validation 点预测产生后用于既有 purged OOF 速度指标。验收仍使用固定 72 分母：

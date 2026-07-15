@@ -92,7 +92,9 @@ fit_contract:
 
 application_contract:
   scale_unit: scalar_multiplication_of_world_covariance_m2
-  apply_to: validation_tracker_all_source_rows_including_warmup
+  apply_to: every_outer_fold_tracker_all_source_rows_including_warmup
+  calibration_training_uses_same_fold_scaled_predictions: true
+  validation_metrics_use_only_outer_fold_validation_measurements: true
   state_reset: one_filter_per_tracker
   lane_must_be_v2_frozen: true
   truth_lane_forbidden: true

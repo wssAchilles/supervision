@@ -401,3 +401,56 @@ lane-tail，还必须在点指标、overall NIS P95/tail 及每个 distance band
 支持通过局部几何传播测量不确定性。Student-t 创新的门槛应使用缩放 F 分布而非当前
 `chi-square` 门槛（[Roth et al. 2013](https://doi.org/10.1109/ICASSP.2013.6638770)），
 因此本轮明确不实现 Student-t；若三带内仍重尾，必须另立预注册协议。
+
+### 7.1 实际结果、处理生效审计与协议偏差
+
+2026-07-15 在干净提交
+`1010c35a7a287279f0834c555bbd9cf1b596635f`、本地 Python 3.11、`uv --locked`
+环境中发布归档 run：
+`data/outputs/evidence/utfpr/set01_geometry_tail_scale_v1/`。manifest 记录
+`git_dirty=false`，绑定 14 个 Set01 输入文件、依赖锁哈希
+`8aff9917ce544314db7ba2223208968793fd32283b3327546dd79b6c64eb972d` 和 V2 cache
+哈希 `052a7d129531ce3d4d04c6e9a630f926021d69d8a1bfb7a13577349f03ff362a`。
+`manifest.json`、`audit.json`、`predictions.jsonl`、`stratified_metrics.json` 的 SHA256
+分别为：
+
+- `2b3dc76bd95bdb3872f24bf4e946cc979565090416258e84d197d45fb32379e8`
+- `df528e6b7ced672a3190a9efea17b7abb404036b90901ec9c016fdf951f86ce5`
+- `01fe52eefaff2b1ef399469bc7172d5c50acfeba729cc40434827711ae106f9d`
+- `78de72bf79c30895a408163fce86b28edf13130ea88a0d7f5bfa1244d449d064`
+
+瀑布和固定分母保持 `101 eligible -> 78 associated -> 72 structure eligible`，72 个事件均成功
+预测，coverage 为 `1.0`，无拒绝或失败。点指标为 MAE `0.813973`、RMSE
+`1.152885`、Median AE `0.643589`、P95 AE `2.031748`、bias `-0.009342`；四个
+60 秒块均优于 baseline，因此 point gate 通过。该数值与 frozen lane-tail 完全相同，且两个
+`predictions.jsonl` 逐字一致；不能将这组点指标归因于 distance-band covariance scale。
+
+处理生效审计给出了确定原因：`SpeedExperimentProfile.named("kalman")` 固定
+`use_adaptive_fusion=false`，`SpeedEstimator.update()` 因而进入 `_legacy_update()`；该路径
+只接收 process-noise 类别，不消费 replay 传入的 `pixel_covariance_px`。所以
+`world_covariance_m2` 缩放只进入独立的 pre-gate NIS replay，没有进入速度状态更新。点指标
+反映的是原有 `kalman q=0.20/zero` 候选，不是本次 covariance treatment 的速度收益；本次
+run 对“协方差缩放能否改善速度误差”没有处理效应识别能力。
+
+NIS 部分仍可解释。overall NIS mean/P95/tail 为
+`1.114192/5.315571/0.012957`：mean 和 P95 通过，但 tail 超过 `1%`。low band 的
+P95/tail 为 `5.835531/0.007716`，通过；high band 为 `5.224321/0.016867`，mid band 为
+`4.871041/0.013177`，两者 tail 失败。相对 lane-tail 的 overall
+P95/tail `4.858928/0.009255` 也退化。因此 point gate 虽为 true，overall NIS、per-band
+NIS 和 replacement gate 均为 false，最终 `hypothesis_passed=false`、
+`selection_eligible=false`、`may_trigger_set03=false`。不得据此打开或重跑 Set03。
+这里的 `hypothesis_passed=false` 是预注册 gate 的机械聚合结果：对 NIS endpoint 可判定
+distance-band 处理未达到门槛；对 point endpoint 应标为
+`partial treatment delivery / point-estimation no-op`，不能表述为协方差缩放科学假设被否证。
+
+执行纪律另有一项必须披露的偏差：早期
+`test_runner_publishes_fixed_queue_and_never_promotes` 实际调用了完整 runner。本次会话命令
+记录显示，在发现并删除该行为前发生 4 次临时 Set01 OOF 计算，其中 1 次在发布前因 helper
+签名失败，3 次写入 pytest 临时目录。测试输出没有展示 MAE、RMSE、NIS 或 gate，协议和参数
+也未依据这些临时结果改变，因此没有形成可见结果驱动的选择；但 `stop_after_one_set01_oof_run`
+的字面条件已经违反。上述归档 run 只能称为首次且唯一被读取、永久保留的 run，不能称为唯一
+计算。该测试现已替换为输入读取前的 existing-output 早拒绝测试，后续 pytest 不再执行 OOF。
+
+本假设到此停止，不提高 scale cap、不改变 band、不重跑。若继续研究 covariance-aware
+Kalman，必须先另立新协议并增加 treatment-engagement 单元测试，证明改变 R 会改变滤波状态或
+raw speed；新实验不得复用当前失败结果扩展参数网格，也不得触发 Set03。

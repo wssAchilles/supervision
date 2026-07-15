@@ -1137,13 +1137,33 @@ def test_corrective_success_uses_covariance_aware_control_as_primary_comparator(
     )
     control = SimpleNamespace(
         candidate_id=f"{config.experiment_id}_control",
-        pooled_metrics={"mae_kmh": 2.0, "rmse_kmh": 3.0, "coverage": 1.0},
-        block_metrics={"blocks": {}, "macro": {}},
+        pooled_metrics={
+            "mae_kmh": 2.0,
+            "rmse_kmh": 3.0,
+            "coverage": 1.0,
+            "denominator": 72,
+        },
+        block_metrics={
+            "blocks": {
+                block: {"mae_kmh": 2.0, "rmse_kmh": 3.0} for block in ("D0", "D1", "D2", "D3")
+            },
+            "macro": {},
+        },
     )
     treatment = SimpleNamespace(
         candidate_id=config.experiment_id,
-        pooled_metrics={"mae_kmh": 1.0, "rmse_kmh": 2.0, "coverage": 1.0},
-        block_metrics={"blocks": {}, "macro": {}},
+        pooled_metrics={
+            "mae_kmh": 1.0,
+            "rmse_kmh": 2.0,
+            "coverage": 1.0,
+            "denominator": 72,
+        },
+        block_metrics={
+            "blocks": {
+                block: {"mae_kmh": 1.0, "rmse_kmh": 2.0} for block in ("D0", "D1", "D2", "D3")
+            },
+            "macro": {},
+        },
     )
     monkeypatch.setattr(
         runner,
@@ -1160,13 +1180,6 @@ def test_corrective_success_uses_covariance_aware_control_as_primary_comparator(
         ),
         raising=False,
     )
-    captured_comparator: list[tuple[object, object]] = []
-
-    def fake_metric_gate(_treatment, _treatment_blocks, baseline, baseline_blocks):
-        captured_comparator.append((baseline, baseline_blocks))
-        return {"passed": True}
-
-    monkeypatch.setattr(runner.lane, "_metric_gate", fake_metric_gate)
     monkeypatch.setattr(
         runner.lane,
         "_baseline_metrics",
@@ -1185,7 +1198,6 @@ def test_corrective_success_uses_covariance_aware_control_as_primary_comparator(
 
     output = runner._run_corrective_effect_stage(config, blind, effect)
 
-    assert captured_comparator == [(control.pooled_metrics, control.block_metrics)]
     assert output == config.output_path
     assert {path.name for path in output.iterdir()} == {
         "engagement.json",
@@ -1201,6 +1213,7 @@ def test_corrective_success_uses_covariance_aware_control_as_primary_comparator(
     assert audit["engagement_hash"] == engagement["engagement_hash"]
     assert manifest["engagement_hash"] == engagement["engagement_hash"]
     assert audit["primary_comparison"] == ("covariance_aware_treatment_vs_covariance_aware_control")
+    assert audit["gates"]["primary_control"]["passed"] is True
     assert audit["selection_eligible"] is False
     assert manifest["may_trigger_set03"] is False
 

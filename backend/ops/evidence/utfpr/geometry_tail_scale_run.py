@@ -1437,11 +1437,14 @@ def _run_corrective_effect_stage(
     )
     engagement_bytes = lane._json_bytes(engagement)
     control, treatment = _evaluate_corrective_arms(config, blind, effect_inputs)
+    control_blocks = lane._mapping(
+        control.block_metrics.get("blocks"), "covariance-aware control blocks"
+    )
     primary_point_gate = lane._metric_gate(
         treatment.pooled_metrics,
         treatment.block_metrics,
         control.pooled_metrics,
-        control.block_metrics,
+        control_blocks,
     )
     baseline_pooled, baseline_blocks = lane._baseline_metrics(
         effect_inputs.candidate_metrics,

@@ -669,12 +669,16 @@ def build_nis_diagnostics(
     }:
         return {"applicable": False, "reason": "not_applicable"}
     rows = _observation_rows(observations)
-    tracker_ids = tuple(window.tracker_id for window in queue.eligible_windows)
+    frame_windows_by_tracker: dict[int, tuple[int, int]] = {}
+    for window in queue.eligible_windows:
+        if window.tracker_id in frame_windows_by_tracker:
+            raise ValueError("NIS diagnostics require one fixed window per tracker")
+        frame_windows_by_tracker[window.tracker_id] = (window.frame_start, window.frame_end)
     scales: dict[str, object] = {}
     for scale in (1.0, 2.0, 4.0):
         summary = summarize_pre_gate_nis(
             rows,
-            tracker_ids=tracker_ids,
+            frame_windows_by_tracker=frame_windows_by_tracker,
             q_low=candidate.q_low,
             velocity_initialization=candidate.velocity_initialization,
             covariance_scale=scale,

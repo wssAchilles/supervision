@@ -428,6 +428,24 @@ def test_nis_is_diagnostic_only_for_kalman_profiles() -> None:
     assert set(kalman_result["scales"]) == {"1", "2", "4"}
 
 
+def test_nis_diagnostics_do_not_count_post_window_observations() -> None:
+    queue = _queue(1)
+    observations = _window_rows(1, 0, lane_id="1")
+    candidate = next(row for row in development_candidates() if row.kind is CandidateKind.KALMAN)
+    post_window_outlier = replace(
+        observations[-1],
+        frame_index=16,
+        timestamp_s=16 / 30.15,
+        world_point_m=(1.0, 1000.0),
+    )
+
+    scoped = build_nis_diagnostics(candidate, queue, observations)
+    with_outlier = build_nis_diagnostics(candidate, queue, (*observations, post_window_outlier))
+
+    assert with_outlier == scoped
+    assert scoped["scales"]["1"]["sample_count"] == 15
+
+
 def test_set01_runner_publishes_exact_hashed_outputs_without_overwrite(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

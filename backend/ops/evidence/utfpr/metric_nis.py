@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from statistics import mean
 
@@ -21,7 +21,7 @@ class PreGateNISSummary:
 def summarize_pre_gate_nis(
     observations: Iterable[MetricObservationV2],
     *,
-    tracker_ids: Iterable[int],
+    frame_windows_by_tracker: Mapping[int, tuple[int, int]],
     q_low: float,
     velocity_initialization: str,
     covariance_scale: float,
@@ -33,7 +33,24 @@ def summarize_pre_gate_nis(
         raise ValueError("velocity_initialization must be zero or two_point")
     if covariance_scale not in {1.0, 2.0, 4.0}:
         raise ValueError("covariance_scale must be one of 1, 2, or 4")
-    selected = frozenset(int(tracker_id) for tracker_id in tracker_ids)
+    windows: dict[int, tuple[int, int]] = {}
+    for tracker_id, frame_window in frame_windows_by_tracker.items():
+        if isinstance(tracker_id, bool) or not isinstance(tracker_id, int):
+            raise TypeError("frame window tracker IDs must be integers")
+        if len(frame_window) != 2:
+            raise ValueError("frame windows must contain start and end")
+        frame_start, frame_end = frame_window
+        if (
+            isinstance(frame_start, bool)
+            or not isinstance(frame_start, int)
+            or isinstance(frame_end, bool)
+            or not isinstance(frame_end, int)
+            or frame_start < 0
+            or frame_end < frame_start
+        ):
+            raise ValueError("frame windows must be ordered non-negative integers")
+        windows[tracker_id] = (frame_start, frame_end)
+    selected = frozenset(windows)
     router = MotionRouter()
     filters: dict[int, MetricGroundSpeedFilter] = {}
     values: list[float] = []
@@ -70,7 +87,8 @@ def summarize_pre_gate_nis(
             row.timestamp_s,
             measurement_noise=covariance,
         )
-        if math.isfinite(prediction.mahalanobis_d2):
+        frame_start, frame_end = windows[row.tracker_id]
+        if frame_start <= row.frame_index <= frame_end and math.isfinite(prediction.mahalanobis_d2):
             values.append(float(prediction.mahalanobis_d2))
         tracker_filter.update(
             row.world_point_m,

@@ -15,14 +15,14 @@ def test_covariance_scale_changes_only_pre_gate_nis_diagnostics() -> None:
 
     scale_one = summarize_pre_gate_nis(
         observations,
-        tracker_ids=(7,),
+        frame_windows_by_tracker={7: (0, 19)},
         q_low=0.2,
         velocity_initialization="zero",
         covariance_scale=1.0,
     )
     scale_four = summarize_pre_gate_nis(
         observations,
-        tracker_ids=(7,),
+        frame_windows_by_tracker={7: (0, 19)},
         q_low=0.2,
         velocity_initialization="zero",
         covariance_scale=4.0,
@@ -32,6 +32,28 @@ def test_covariance_scale_changes_only_pre_gate_nis_diagnostics() -> None:
     assert scale_four.mean < scale_one.mean
     assert scale_four.p95 < scale_one.p95
     assert scale_four.above_9_21_ratio <= scale_one.above_9_21_ratio
+
+
+def test_nis_replays_warmup_but_counts_only_the_fixed_window() -> None:
+    observations = tuple(
+        _observation(frame_index=frame_index, world_y=frame_index * 0.2)
+        for frame_index in range(20)
+    )
+    arguments = {
+        "frame_windows_by_tracker": {7: (10, 19)},
+        "q_low": 0.2,
+        "velocity_initialization": "zero",
+        "covariance_scale": 1.0,
+    }
+
+    scoped = summarize_pre_gate_nis(observations, **arguments)
+    with_post_window_outlier = summarize_pre_gate_nis(
+        (*observations, _observation(frame_index=20, world_y=1000.0)),
+        **arguments,
+    )
+
+    assert scoped.sample_count == 10
+    assert with_post_window_outlier == scoped
 
 
 def _observation(*, frame_index: int, world_y: float) -> MetricObservationV2:

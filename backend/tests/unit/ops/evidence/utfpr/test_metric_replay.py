@@ -1,11 +1,19 @@
 from __future__ import annotations
 
+import json
 from copy import deepcopy
+from dataclasses import replace
 
 import pytest
 from domain.speed.evidence import SpeedExperimentProfile
 from domain.speed.interval_estimation import MetricObservationV2
+from domain.speed.kalman import (
+    KalmanFilter2D,
+    KalmanState,
+    MeasurementNoise,
+)
 from ops.evidence.utfpr.metric_replay import (
+    MetricReplayResult,
     MetricReplayTuning,
     apply_frozen_lane_affines,
     replay_metric_observations_v2,
@@ -18,6 +26,10 @@ def _observation(
     tracker_id: int = 7,
     lane_id: str | None = "1",
     world_point_m: tuple[float, float] = (3.0, 5.0),
+    world_covariance_m2: tuple[tuple[float, float], tuple[float, float]] = (
+        (0.04, 0.0),
+        (0.0, 0.09),
+    ),
 ) -> MetricObservationV2:
     return MetricObservationV2.from_mapping(
         {
@@ -33,13 +45,161 @@ def _observation(
             "ground_contact_source": "bbox_bottom",
             "ground_contact_sigma_px": [1.0, 1.0],
             "world_point_m": list(world_point_m),
-            "world_covariance_m2": [[0.04, 0.0], [0.0, 0.09]],
+            "world_covariance_m2": [list(row) for row in world_covariance_m2],
             "lane_id": lane_id,
             "auxiliary_velocity_mps": None,
             "auxiliary_velocity_covariance_m2ps2": None,
             "auxiliary_velocity_confidence": None,
         }
     )
+
+
+def _covariance_kalman_replay(
+    covariance: tuple[tuple[float, float], tuple[float, float]],
+    *,
+    enabled: bool | None,
+) -> MetricReplayResult:
+    points = (
+        (0.0, 0.0),
+        (0.1, 0.0),
+        (0.2, 0.0),
+        (0.6, 0.0),
+        (0.4, 0.0),
+        (0.5, 0.0),
+        (0.6, 0.0),
+        (0.7, 0.0),
+    )
+    observations = tuple(
+        _observation(
+            frame_index=frame_index,
+            world_point_m=point,
+            world_covariance_m2=covariance,
+        )
+        for frame_index, point in enumerate(points, start=1)
+    )
+    common = {
+        "observations": observations,
+        "profile": SpeedExperimentProfile.named("kalman"),
+        "lane_affines": {"1": (1.0, 0.0)},
+        "point_calibration_hash": "c" * 64,
+        "clip": "synthetic",
+        "camera_id": "synthetic",
+        "tuning": MetricReplayTuning(
+            q_low=0.20,
+            velocity_initialization="zero",
+            full_gap_fill_source_frames=0,
+        ),
+    }
+    if enabled is None:
+        return replay_metric_observations_v2(**common)  # type: ignore[arg-type]
+    return replay_metric_observations_v2(  # type: ignore[arg-type,call-arg]
+        **common,
+        covariance_aware_legacy_kalman=enabled,
+    )
+
+
+def _uncalibrated_speeds(result: MetricReplayResult) -> tuple[float, ...]:
+    return tuple(
+        float(track["uncalibrated_speed_kmh"])
+        for report in result.reports
+        for track in report["active_tracks"]
+        if track.get("uncalibrated_speed_kmh") is not None
+    )
+
+
+def _velocity_x_series(result: MetricReplayResult) -> tuple[float, ...]:
+    return tuple(
+        float(track["velocity_x_mps"])
+        for report in result.reports
+        for track in report["active_tracks"]
+        if track.get("velocity_x_mps") is not None
+    )
+
+
+def _canonical_reports(result: MetricReplayResult) -> bytes:
+    return json.dumps(
+        result.reports,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode("utf-8")
+
+
+def test_covariance_aware_legacy_kalman_changes_speed_response() -> None:
+    low = _covariance_kalman_replay(((0.01, 0.0), (0.0, 0.01)), enabled=True)
+    high = _covariance_kalman_replay(((1.0, 0.0), (0.0, 1.0)), enabled=True)
+
+    assert _uncalibrated_speeds(low) != _uncalibrated_speeds(high)
+    assert _velocity_x_series(low) != _velocity_x_series(high)
+
+
+def test_covariance_aware_legacy_kalman_is_default_off() -> None:
+    covariance = ((0.04, 0.01), (0.01, 0.09))
+    omitted = _covariance_kalman_replay(covariance, enabled=None)
+    explicit_false = _covariance_kalman_replay(covariance, enabled=False)
+    other_covariance = _covariance_kalman_replay(
+        ((1.0, 0.0), (0.0, 1.0)),
+        enabled=False,
+    )
+
+    assert _canonical_reports(omitted) == _canonical_reports(explicit_false)
+    assert _uncalibrated_speeds(omitted) == _uncalibrated_speeds(other_covariance)
+
+
+def test_covariance_aware_legacy_kalman_uses_full_matrix() -> None:
+    low_x = _covariance_kalman_replay(((0.01, 0.0), (0.0, 1.0)), enabled=True)
+    high_x = _covariance_kalman_replay(((1.0, 0.0), (0.0, 0.01)), enabled=True)
+
+    assert _uncalibrated_speeds(low_x) != _uncalibrated_speeds(high_x)
+    assert _velocity_x_series(low_x) != _velocity_x_series(high_x)
+
+
+def test_covariance_aware_legacy_kalman_passes_exact_metric_matrix(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    covariance = ((0.04, 0.01), (0.01, 0.09))
+    captured: list[MeasurementNoise | None] = []
+    original_update = KalmanFilter2D.update
+
+    def recording_update(
+        self: KalmanFilter2D,
+        position: tuple[float, float],
+        timestamp_sec: float,
+        measurement_noise: MeasurementNoise | None = None,
+    ) -> KalmanState:
+        captured.append(measurement_noise)
+        return original_update(self, position, timestamp_sec, measurement_noise)
+
+    monkeypatch.setattr(KalmanFilter2D, "update", recording_update)
+    _covariance_kalman_replay(covariance, enabled=True)
+
+    expected = [list(row) for row in covariance]
+    assert captured
+    assert captured == [expected] * len(captured)
+
+
+@pytest.mark.parametrize(
+    "profile",
+    (
+        SpeedExperimentProfile.named("baseline_regression"),
+        SpeedExperimentProfile.named("adaptive_fusion"),
+        SpeedExperimentProfile.named("full"),
+        replace(SpeedExperimentProfile.named("kalman"), use_adaptive_fusion=True),
+    ),
+)
+def test_covariance_aware_legacy_kalman_rejects_other_profiles(
+    profile: SpeedExperimentProfile,
+) -> None:
+    with pytest.raises(ValueError, match="only valid for the canonical kalman profile"):
+        replay_metric_observations_v2(
+            (_observation(),),
+            profile=profile,
+            lane_affines={"1": (1.0, 0.0)},
+            point_calibration_hash="c" * 64,
+            clip="synthetic",
+            camera_id="synthetic",
+            covariance_aware_legacy_kalman=True,
+        )
 
 
 def test_v2_replay_preserves_metric_covariance_and_fixed_confidence() -> None:

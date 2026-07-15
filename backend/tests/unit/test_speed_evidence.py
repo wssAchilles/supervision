@@ -299,6 +299,62 @@ def test_speed_estimator_profile_controls_kalman_stage() -> None:
     assert kalman._kalman_filters
 
 
+def test_legacy_kalman_rejects_invalid_covariance_before_state_mutation() -> None:
+    motion_profile = MotionRouter().route_class(2)
+    estimator = SpeedEstimator(
+        ViewTransformer(np.eye(3)),
+        experiment_profile=SpeedExperimentProfile.named("kalman"),
+    )
+
+    with pytest.raises(ValueError, match="shape"):
+        estimator.update(
+            1,
+            (0.0, 0.0),
+            0.0,
+            motion_profile=motion_profile,
+            legacy_kalman_measurement_covariance_m2=[[1.0]],
+        )
+
+    assert estimator._histories == {}
+    assert estimator._kalman_filters == {}
+
+
+def test_legacy_kalman_invalid_covariance_keeps_same_frame_retryable() -> None:
+    motion_profile = MotionRouter().route_class(2)
+    estimator = SpeedEstimator(
+        ViewTransformer(np.eye(3)),
+        experiment_profile=SpeedExperimentProfile.named("kalman"),
+    )
+    covariance = [[0.04, 0.0], [0.0, 0.04]]
+    estimator.update(
+        1,
+        (0.0, 0.0),
+        0.0,
+        motion_profile=motion_profile,
+        legacy_kalman_measurement_covariance_m2=covariance,
+    )
+
+    with pytest.raises(ValueError, match="shape"):
+        estimator.update(
+            1,
+            (10.0, 0.0),
+            1.0,
+            motion_profile=motion_profile,
+            legacy_kalman_measurement_covariance_m2=[[1.0]],
+        )
+
+    assert (
+        estimator.update(
+            1,
+            (10.0, 0.0),
+            1.0,
+            motion_profile=motion_profile,
+            legacy_kalman_measurement_covariance_m2=covariance,
+        )
+        is not None
+    )
+
+
 def test_trajectory_profile_reports_disabled_offline_stages() -> None:
     profile = SpeedExperimentProfile.named("baseline_regression")
 

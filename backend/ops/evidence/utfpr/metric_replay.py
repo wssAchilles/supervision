@@ -104,6 +104,7 @@ def replay_metric_observations_v2(
     clip: str,
     camera_id: str,
     tuning: MetricReplayTuning | None = None,
+    covariance_aware_legacy_kalman: bool = False,
 ) -> MetricReplayResult:
     rows = tuple(observations)
     tuning = tuning or MetricReplayTuning()
@@ -111,6 +112,10 @@ def replay_metric_observations_v2(
         raise TypeError("profile must be a SpeedExperimentProfile")
     if not isinstance(tuning, MetricReplayTuning):
         raise TypeError("tuning must be MetricReplayTuning")
+    if covariance_aware_legacy_kalman and profile != SpeedExperimentProfile.named("kalman"):
+        raise ValueError(
+            "covariance-aware legacy Kalman is only valid for the canonical kalman profile"
+        )
     if len(point_calibration_hash) != 64:
         raise ValueError("point_calibration_hash must be a SHA256")
     if not clip or not camera_id:
@@ -175,6 +180,9 @@ def replay_metric_observations_v2(
                 pixel_covariance_px=covariance,
                 bbox_xyxy=list(row.bbox_xyxy),
                 plane_id=lane_by_tracker[row.tracker_id],
+                legacy_kalman_measurement_covariance_m2=(
+                    covariance if covariance_aware_legacy_kalman else None
+                ),
             )
             record = estimator.get_record(row.tracker_id)
             track = asdict(record) if record is not None else {}

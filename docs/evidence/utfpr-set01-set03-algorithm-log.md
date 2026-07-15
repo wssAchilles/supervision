@@ -62,16 +62,17 @@ eligible truth 101 -> frozen associated 78 -> structure/common cohort 72
 `two_point`，以及 full gap fill 为 off 或 3 source frames。covariance scale
 `{1, 2, 4}` 只用于 NIS 诊断，没有按 MAE 选择。
 
-修正候选语义后的不可覆盖 v2 run 位于
-`data/outputs/evidence/utfpr/set01_metric_development_v2/`。manifest SHA256 为
-`2b89b6d69a31a7677f063b1069635bba42f0bbf8409031edd428d548618a05ec`，ledger SHA256 为
-`8e65048284b25a699d6f6b1aa11da7facc65e1f78008e201dea2386e2fa30491`。它绑定干净 commit
-`5f309527022f86a77bace76e0c6cb9c3c7dd565d`；除 ledger 外，其余 6 个结果文件与 v1
-逐字节一致。
+修正物理窗口 NIS 后的不可覆盖 v3 run 位于
+`data/outputs/evidence/utfpr/set01_metric_development_v3/`。manifest SHA256 为
+`0497550834adef37ba8f544a2f977d32f5353699b564db3ad1aa4a1257988865`，ledger SHA256 为
+`da10f9b6fc346c6c744a68776db8654050a6b20fcc0cda708d1714d15966b744`。它绑定干净 commit
+`609d01f8ddda60683c7eece74a4bc5497595d0b6`；预测、候选指标、block 指标、分层指标和
+固定队列与 v2 逐字节一致，只有 NIS、ledger 和 manifest 按正确窗口口径变化。
 
 误差最小的 Kalman 参数为 `q_low=0.20, zero`：MAE `0.813973`、RMSE
-`1.152885`、覆盖率 `1.0`。scale 1 的 NIS mean 为 `1.232004`，但 P95 为
-`6.592759`，`NIS > 9.21` 比例为 `2.7911%`，违反 `5.99` 和 `1%` 门槛，因此不晋级。
+`1.152885`、覆盖率 `1.0`。保留完整 warm-up、仅累计物理窗口的 scale 1 NIS mean 为
+`1.663155`，但 P95 为 `8.236393`，`NIS > 9.21` 比例为 `3.9334%`，违反 `5.99` 和
+`1%` 门槛，因此不晋级。
 adaptive fusion 没有候选同时改善误差并保持覆盖率；full 的最优候选也没有同时优于
 baseline 的 MAE 和 RMSE。正式选择因此保持 `baseline_regression`。
 
@@ -87,22 +88,22 @@ baseline 的 MAE 和 RMSE。正式选择因此保持 `baseline_regression`。
 | full gap 3 | 1.400450 | 2.491676 | 1.000000 | MAE 改善 0.003，RMSE 恶化 0.022 |
 
 Kalman 的 q 从 `.05` 增至 `.20` 时误差和 NIS 尾部持续下降，但网格上限仍未通过门槛。
-`.20/two_point` 的 NIS P95 `6.297434`、尾部 `2.7311%`，略好于 `.20/zero`，但点误差
+`.20/two_point` 的 NIS P95 `7.896541`、尾部 `3.8408%`，略好于 `.20/zero`，但点误差
 更差。covariance scale 2 将两者的 P95/尾部压到门槛内，却同时把 NIS mean 降为
-`0.608173/0.700903`，低于允许的 1；单一倍率不能同时修复中心和重尾。
+`0.811417/0.952859`，低于允许的 1；单一倍率不能同时修复中心和重尾。
 
-对 `.20/zero`、covariance scale 1 的 3,332 个 pre-gate innovation，按固定 72 事件的唯一
-tracker 做不参与 admission 的 Set01 NIS 分层诊断后，重尾呈明显异质性：
+对 `.20/zero`、covariance scale 1 的 2,161 个窗口内 pre-gate innovation，按固定 72
+事件的唯一 tracker 保留完整 warm-up 做 Set01 NIS 分层诊断后，重尾呈明显异质性：
 
 | 分层 | NIS mean | P95 | `>9.21` |
 |---|---:|---:|---:|
-| distance low/mid/high | 2.228 / 1.418 / 0.806 | 10.512 / 6.599 / 4.161 | 6.214% / 2.805% / 1.557% |
-| lane 1/2/3 | 1.196 / 0.704 / 1.678 | 6.950 / 3.347 / 8.396 | 2.921% / 0.411% / 4.330% |
-| age young/middle/mature | 0.792 / 1.322 / 1.383 | 3.987 / 6.515 / 8.061 | 0.647% / 2.008% / 4.029% |
-| block D0/D1/D2/D3 | 1.960 / 1.038 / 1.119 / 2.049 | 10.048 / 5.986 / 4.863 / 8.790 | 5.588% / 2.506% / 1.560% / 4.851% |
+| distance low/mid/high | 2.325 / 1.407 / 1.358 | 10.789 / 6.575 / 6.832 | 6.636% / 2.489% / 3.012% |
+| lane 1/2/3 | 2.759 / 0.713 / 1.710 | 11.480 / 3.481 / 8.647 | 7.270% / 0.432% / 4.545% |
+| age young/middle/mature | 0.796 / 1.322 / 2.962 | 4.009 / 6.591 / 13.715 | 0.659% / 1.975% / 9.524% |
+| block D0/D1/D2/D3 | 2.001 / 1.880 / 1.081 / 2.111 | 10.091 / 9.140 / 4.484 / 8.751 | 5.706% / 4.867% / 1.690% / 4.706% |
 
-该结果说明全局倍率会同时过度放大 lane 2、high-y 和 young-track 协方差，却仍难覆盖
-low-y、lane 3、mature-track 及 D0/D3 的重尾。下一轮算法假设应是预注册的几何条件化
+该结果说明全局倍率会同时过度放大 lane 2 和 young-track 协方差，却仍难覆盖 low-y、
+lane 1/3、mature-track 及 D0/D1/D3 的重尾。下一轮算法假设应是预注册的几何条件化
 重尾不确定性模型；本轮不据此新增候选或改变门槛。
 
 `Kalman .20/zero` 的点误差改善覆盖全部预注册分层：
@@ -118,7 +119,7 @@ q、初始化或 gap-fill 组合。
 
 `interval_ols` 和 `interval_huber` 是正式选择冻结后的探索性诊断，不属于本轮可触发
 Set03 的参数搜索。其 Set01 OOF 结果分别为 `0.682315/0.924291` 和
-`0.685842/0.923349`（MAE/RMSE）；v2 ledger 将二者固定为 `admitted=false`、
+`0.685842/0.923349`（MAE/RMSE）；v3 ledger 将二者固定为 `admitted=false`、
 `outside_preregistered_search_space`，并记录 `may_trigger_set03=false`。额外的
 inverse-variance WLS 内存诊断仅得到 `0.681247/0.921686`，但 D1、D2 同时退化，且
 covariance-error Spearman 为 `-0.045`，故不实现、不晋级。

@@ -347,7 +347,7 @@ trajectory-derived reference（CAR 30、TRUCK 5），211 个排除片段；速�
 0.545–67.452 km/h。外部验证门槛为 `35/30`，因此 inventory gate 通过。
 
 产物目录为
-`data/outputs/evidence/tumtraf/r2_s1_reference_inventory_v2/`，`inventory_hash` 为
+`data/outputs/evidence/tumtraf/r2_s1_reference_inventory_v3/`，`inventory_hash` 为
 `954cf6236cc6991a3812ab5c58cd08291b0b7b8ef78fa3100b26db8b2cd9cf4f`。其中
 `references.csv`、`exclusions.csv` 和 `manifest.json` 的哈希分别为
 `e73cee0ecd9bb400fad1d72f95662ef722c0db971222b1e073d78f5eee9acbfa`、
@@ -359,8 +359,9 @@ trajectory-derived reference（CAR 30、TRUCK 5），211 个排除片段；速�
 LiDAR 文件名时间差的 south1 范围为 -51.503–184.098 ms（中位数 -8.913 ms，绝对
 偏移 P95 29.799 ms），south2 范围为 -58.686–300.367 ms（中位数 80.178 ms，绝对
 偏移 P95 109.679 ms）。版本化元数据审计产物为
-`data/outputs/evidence/tumtraf/r2_s1_camera_linkage_audit_v3.json`，SHA256 为
-`1209efb3f77e2f114858812f82a2bbc7e689a78a40982ccd2a99cd9ba456d178`；它绑定配置、
+`data/outputs/evidence/tumtraf/r2_s1_camera_linkage_audit_v4.json`，SHA256 为
+`bbcacb53c615dbb4d64986a2c673173f6ef41518d9c10989efb850ebeac69072`；它由干净提交
+`fea28464f38d762d4265a26fe8056d9085a5c4d9` 生成，并绑定配置、
 inventory、282 个标签文件哈希和每帧 `camera -> south LiDAR -> base -> map` 坐标父链，
 并明确记录 `pixel_data_read=false`。这些结果只证明
 后续相机外部验证的帧、标定和候选时间链路可建立；由于同步偏移已经暴露且尚未预注册

@@ -1,0 +1,44 @@
+schema_version: 1
+protocol_id: utfpr_locked_interval_association_v1
+dataset_id: utfpr
+
+eligible_truth:
+  plate: true
+  radar: true
+  sema: false
+  loop_speed:
+    source_schema: legacy_xml_radar_element_speed_attribute
+    validity: present_numeric_finite_non_negative
+  physical_window:
+    source: radar_frame_start_frame_end
+    endpoint_policy: inclusive
+    require_frame_end_greater_than_frame_start: true
+  iframe_role: plate_region_image_anchor_only
+
+association:
+  input_observations: profile_independent_detection_tracking_cache
+  anchor_frame: iframe
+  spatial_score: plate_region_intersection_over_plate_region_area
+  minimum_anchor_coverage: 0.9
+  ambiguity_coverage_margin: 0.05
+  candidate_order: descending_coverage_then_ascending_tracker_id
+  class_compatibility:
+    vehicle: [bus, car, truck, van, vehicle]
+    motorcycle: [motorbike, motorcycle]
+  require_physical_window_overlap: true
+  require_one_to_one_tracker: true
+  shared_tracker_policy: ambiguous
+  unmatched_policy: retained_with_explicit_reason
+  output_order: [clip, camera_id, measurement_id]
+
+structure_queue:
+  truth_fields_allowed: [dataset_id, clip, camera_id, measurement_id, frame_start, frame_end]
+  truth_fields_forbidden: [gt_speed_kmh, lane_id]
+  observation_lane_source: unique_non_null_v2_observation_lane
+  min_samples: 8
+  min_span_s: 0.4
+  min_frame_coverage: 0.5
+  max_source_frame_gap: 20
+  fixed_denominator: all_structure_eligible_events
+
+parameter_tuning_performed_on_locked_test: false

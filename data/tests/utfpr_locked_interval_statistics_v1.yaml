@@ -1,0 +1,77 @@
+schema_version: 1
+protocol_id: utfpr_locked_interval_statistics_v1
+dataset_id: utfpr
+development_split: Set01
+validation_split: Set03
+locked_test_sets: [Set02, Set04, Set05]
+
+methods:
+  primary: interval_ols
+  comparators: [baseline_regression]
+  primary_selection:
+    classification: post_hoc
+    nomination_split: Set01
+    promotion_split: Set03
+    validation_claim: controlled_validation_not_independent
+  shared_inputs:
+    detector_model: yolo11n.pt
+    detector_confidence_threshold: 0.25
+    allowed_class_ids: [2, 3, 5, 7]
+    tracker: ByteTrack
+    fps: 30.15
+    geometry: official_ipm
+    association: frozen_before_method_execution
+
+point_metrics:
+  fixed_common_denominator: all_structure_eligible_events
+  missing_prediction_policy: rejection_or_failure_not_denominator_removal
+  report:
+    - mae_kmh
+    - rmse_kmh
+    - median_absolute_error_kmh
+    - p95_absolute_error_kmh
+    - signed_bias_kmh
+    - within_3_kmh
+    - within_5_kmh
+    - within_10_kmh
+    - prediction_success_count
+    - rejection_count
+    - failure_count
+    - eligible_truth_count
+    - associated_count
+    - structure_eligible_count
+    - fixed_denominator_coverage
+  all_available_cohort_reported_separately: true
+
+uncertainty:
+  profile: interval_ols
+  raw_scale: slope_standard_error
+  calibration_split: Set03
+  calibration_disclosure: same_split_diagnostic_for_locked_test_application
+  levels: [0.5, 0.9]
+  residual: absolute_error_divided_by_slope_standard_error
+  block_seconds: 60
+  cluster_bootstrap_iterations: 10000
+  cluster_bootstrap_seed: 0
+  report:
+    - p50_coverage
+    - p90_coverage
+    - mean_interval_width_kmh
+    - uncertainty_to_rmse_ratio
+
+stratification:
+  block_seconds: 60
+  block_summary: macro_average
+  dimensions: [test_set, lane_id, distance, track_age]
+  distance_thresholds_m: [8.424386653777736, 8.823666832684635]
+  track_age_thresholds_source_frames: [0.0, 4.0]
+  report_sample_count_for_every_metric: true
+
+acceptance:
+  minimum_matched_per_set: 50
+  minimum_total_matched: 300
+  primary_must_not_reduce_fixed_denominator_coverage: true
+  test_result_selection_or_retuning: forbidden
+  voided_attempts_are_retained: true
+
+parameter_tuning_performed_on_locked_test: false

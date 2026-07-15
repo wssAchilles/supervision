@@ -63,6 +63,7 @@ from ops.evidence.replay import (
     replay_observations,
     validate_interval_association_coverage,
 )
+from ops.evidence.utfpr.locked_test.contracts import LockedTestReadinessProtocol
 
 _PROFILES = ("baseline_regression", "kalman", "adaptive_fusion", "full")
 _BUNDLE_MANIFEST_FIELDS = {
@@ -198,6 +199,17 @@ def run_dataset_benchmark(
         assert args.locked_test_protocol_source_hash is not None
         assert args.algorithm_freeze_receipt is not None
         assert args.algorithm_freeze_receipt_source_hash is not None
+        try:
+            LockedTestReadinessProtocol.from_yaml(
+                args.locked_test_protocol,
+                expected_source_hash=args.locked_test_protocol_source_hash,
+            )
+        except ValueError:
+            pass
+        else:
+            raise ValueError(
+                "locked interval schema v2 requires the dedicated locked interval runner"
+            )
         locked_protocol = LockedTestProtocol.from_yaml(
             args.locked_test_protocol,
             expected_source_hash=args.locked_test_protocol_source_hash,
@@ -367,9 +379,7 @@ def run_dataset_benchmark(
             protocol is not None
             and metric_admission_contract_hash != protocol.metric_admission_contract_hash
         ):
-            raise SystemExit(
-                "formal metric admission contract differs from admitted bundles"
-            )
+            raise SystemExit("formal metric admission contract differs from admitted bundles")
         point_estimator_hash = (
             _common_point_estimator_hash(admissions) if freeze is not None else None
         )
@@ -436,9 +446,7 @@ def run_dataset_benchmark(
                 **formal_fields,
             }
         )
-        base_provenance["metric_admission_contract_hash"] = (
-            metric_admission_contract_hash
-        )
+        base_provenance["metric_admission_contract_hash"] = metric_admission_contract_hash
         if locked_protocol is not None:
             assert freeze_receipt is not None
             expected_locked_provenance = {
@@ -719,8 +727,7 @@ def _admit_bundles(
         manifest, manifest_hash = _load_json_object(manifest_path, "bundle manifest")
         missing_fields = sorted(_BUNDLE_MANIFEST_FIELDS - manifest.keys())
         extra_fields = sorted(
-            manifest.keys()
-            - (_BUNDLE_MANIFEST_FIELDS | _BUNDLE_MANIFEST_OPTIONAL_FIELDS)
+            manifest.keys() - (_BUNDLE_MANIFEST_FIELDS | _BUNDLE_MANIFEST_OPTIONAL_FIELDS)
         )
         if missing_fields or extra_fields:
             raise ValueError(
@@ -790,9 +797,7 @@ def _admit_bundles(
         if bundle_admission_hash != cache_admission_hash:
             raise ValueError("bundle and cache metric admission contract mismatch")
         if bundle_admission_hash != expected_admission_hash:
-            raise SystemExit(
-                "formal metric admission contract differs from admitted bundle"
-            )
+            raise SystemExit("formal metric admission contract differs from admitted bundle")
         cache_hash = _sha256_value(
             cache_manifest.get("observation_cache_hash"),
             "observation_cache_hash",
@@ -809,9 +814,7 @@ def _admit_bundles(
             bundle_point_estimator_hash is not None
             and bundle_point_estimator_hash != point_estimator_hash
         ):
-            raise ValueError(
-                "bundle candidate_parameters_sha256 differs from observation cache"
-            )
+            raise ValueError("bundle candidate_parameters_sha256 differs from observation cache")
         if manifest.get("observation_cache_hash") != cache_hash:
             raise ValueError("bundle observation cache hash differs from cache manifest")
         for field_name in ("video_hash", "truth_hash"):

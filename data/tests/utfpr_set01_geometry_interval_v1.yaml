@@ -1,0 +1,92 @@
+protocol_version: 1
+dataset_id: utfpr
+set_id: Set01
+split: dev
+claim_scope: predictive_interval_only
+
+dataset_access:
+  allowed: [Set01]
+  forbidden: [Set02, Set03, Set04, Set05]
+
+frozen_point_candidate:
+  candidate_id: kalman_q0.20_zero
+  profile: kalman
+  q_low: 0.20
+  velocity_initialization: zero
+  gap_fill_source_frames: 0
+  expected_success_count: 72
+  expected_rejected_count: 0
+  expected_failed_count: 0
+  expected_mae_kmh: 0.8139729043003532
+  expected_rmse_kmh: 1.1528847408711909
+  expected_coverage: 1.0
+
+inputs:
+  development_dir: data/outputs/evidence/utfpr/set01_metric_development_v3
+  development_manifest_sha256: 0497550834adef37ba8f544a2f977d32f5353699b564db3ad1aa4a1257988865
+  structure_queue_sha256: fe3bde2f3a1d3cbb8a425ee422901be8c20189b93151e655a825c17870be7dc8
+  predictions_sha256: f22e72ed0bafd54b7c0f3389bda751f8eb26cae08b23b4b92f2a0ce1327461bb
+  candidate_metrics_sha256: fcb83f5262ab621a73c127b08ecb845f60eb9a0f25674269ab8472820cb83c40
+  block_metrics_sha256: 1958a164cd033a867a8defee51de5b56d7806756e1fc16de8fb8f7a38d97b1e6
+  nis_diagnostics_sha256: 33c0b7977dfe50f4f9275f0d42994aba72816ad6b4f2f12066fbbf9fecc360f0
+  ledger_sha256: da10f9b6fc346c6c744a68776db8654050a6b20fcc0cda708d1714d15966b744
+  truth_events_path: data/cache/evidence/utfpr/Set01/pilot_bundle_protocol_v3_dev_v1/truth_events.csv
+  truth_events_sha256: 56923c408f78493d130bf8cc6b2bf48c766b0bdbc1a4e17821378863a78d5ade
+  metric_cache_path: data/cache/evidence/utfpr/Set01/metric_observation_v2_v1
+  metric_cache_hash: 052a7d129531ce3d4d04c6e9a630f926021d69d8a1bfb7a13577349f03ff362a
+  metric_observation_projection_hash: 6c01161f5e1006d5d99c1bbb8ee88e3cedb089ae65468a2d12e795263d2a9f75
+
+fixed_queue:
+  denominator: 72
+  measurement_ids_hash: fccfcf7e8b89e84058336968d60e45e4d6e1ae13a37f208d216dd0592648b214
+
+geometry_feature:
+  name: median_world_y_m
+  source: metric_observation_v2.world_point_m[1]
+  frame_window: inclusive_frame_start_frame_end
+  thresholds_m: [8.424386653777736, 8.823666832684635]
+  bands: [near, middle, far]
+
+blocked_oof:
+  purge_seconds: 5.0
+  blocks:
+    - {id: D0, start_s: 0.0, end_s: 60.0, include_end: false}
+    - {id: D1, start_s: 60.0, end_s: 120.0, include_end: false}
+    - {id: D2, start_s: 120.0, end_s: 180.0, include_end: false}
+    - {id: D3, start_s: 180.0, end_s: 229.45, include_end: true}
+
+interval_calibration:
+  nonconformity: absolute_speed_error_kmh
+  quantiles: [0.50, 0.90]
+  order_statistic: min_n_ceil_n_plus_1_times_p
+  interpolation: false
+  minimum_calibration_samples_per_band: 9
+  lower_speed_bound_kmh: 0.0
+  global_comparator: same_fold_single_global_quantile
+  fallback: forbidden
+
+acceptance:
+  point_prediction_identity_required: true
+  fixed_denominator_required: true
+  interval_availability_equals_point_success_rate: true
+  maximum_overall_coverage_error: 0.05
+  wilson_confidence_level: 0.95
+  wilson_must_contain_nominal_by_block: true
+  wilson_must_contain_nominal_by_band: true
+  weighted_band_calibration_error_not_above_global: true
+  p90_mean_width_global_ratio_max: 1.05
+  raw_nis:
+    status: failed
+    mean_range: [1.0, 3.0]
+    p95_max: 5.99
+    above_9_21_ratio_max: 0.01
+    expected_mean: 1.6631551052441496
+    expected_p95: 8.236392784505384
+    expected_above_9_21_ratio: 0.03933364183248496
+
+promotion:
+  selection_eligible_for_speed_algorithm: false
+  may_trigger_set03: false
+  reason: raw_nis_gate_failed
+
+output_path: data/outputs/evidence/utfpr/set01_geometry_interval_v1

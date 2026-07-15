@@ -117,6 +117,20 @@ lane 1/3、mature-track 及 D0/D1/D3 的重尾。下一轮算法假设应是预�
 因此停止继续扩大滤波网格：当前瓶颈是误差分布重尾和不确定性模型，而不是尚未搜索的
 q、初始化或 gap-fill 组合。
 
+### 3.1 几何分层预测区间预注册
+
+在不改变点估计的边界下，后验缩放 innovation score 不能称为 NIS，也不能用来绕过
+卡方门槛。下一项 Set01-only 研究因此限定为预测区间校准：固定
+`kalman_q0.20_zero` 的全部点预测、状态和 72 事件分母，只用物理窗口内 V2
+`world_point_m[1]` 中位数和 v3 已冻结阈值划分三个距离 band，再以四个 60 秒时间块做
+purged blocked OOF 的 P50/P90 绝对残差分位数校准。
+
+完整不可事后扩展的协议位于
+`data/tests/utfpr_set01_geometry_interval_v1.yaml`。它明确保留 raw NIS 失败状态，禁止把
+区间覆盖改善解释为 Kalman covariance 一致，也禁止该结果触发 Set03。若任一 fold/band
+校准样本少于 9、固定点预测发生变化或预注册覆盖/宽度门槛失败，研究在 Set01 停止，不做
+global fallback、不改 band，也不读取 Set03。
+
 `interval_ols` 和 `interval_huber` 是正式选择冻结后的探索性诊断，不属于本轮可触发
 Set03 的参数搜索。其 Set01 OOF 结果分别为 `0.682315/0.924291` 和
 `0.685842/0.923349`（MAE/RMSE）；v3 ledger 将二者固定为 `admitted=false`、

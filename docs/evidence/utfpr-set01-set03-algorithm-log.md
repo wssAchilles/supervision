@@ -219,6 +219,34 @@ Kalman 相对 baseline 的误差差距并非只在其 own affine 下出现。该
 `baseline_regression`。在 NIS 协议修复并重新预注册前，不得把 Kalman 结果升级为论文主结论，
 也不得打开 Set03 或锁定测试集。
 
+### 3.4 逐车道 gate 前重尾协方差缩放预注册
+
+下一项唯一算法假设冻结在
+`data/tests/utfpr_set01_lane_tail_scale_v1.yaml`，配置 SHA256 为
+`e79f708e445e6ef1cdf1c0dc5b982bf91f5caa245355f561a570d4043a824a1b`。它保留
+`kalman_q0.20_zero` 的检测、跟踪、FPS、关联、profile、q、初始化、逐车道 affine 和固定
+72 事件队列，只允许改变 V2 `world_covariance_m2` 的逐车道标量。
+
+每个 purged outer fold 只使用该 fold 的训练 measurement/tracker。训练 tracker 从首个 source
+row 开始 warm-up，`MetricGroundSpeedFilter` 在每个观测更新前记录 pre-gate NIS，并在记录后
+仍以 nominal covariance 更新，包含所有高 NIS 观测，不做 accepted-only 截尾。对每个 V2
+lane，使用不插值的有限样本 `p=0.975` 阶统计量，按
+`clip(p975_NIS / 5.99, 0.5, 2.0)` 冻结一个倍率；每 lane 至少需要 9 个训练事件和 100 个
+innovation，否则整个 fold 失败且不 fallback。倍率随后应用到对应 validation tracker 的全部
+source rows（包含物理窗口前 warm-up），再按原流程回放、重建并仅应用一次冻结 affine。
+
+该拟合函数禁止读取 `gt_speed_kmh`、truth lane、已校准速度或 profile 字段。真值只在全部
+倍率冻结、validation 点预测产生后用于既有 purged OOF 速度指标。验收仍使用固定 72 分母：
+总体 MAE/RMSE 必须同时严格优于 `baseline_regression`，覆盖率不得降低，D0--D3 任一 block
+的 MAE/RMSE 不得退化；scaled validation pre-gate NIS 必须满足 mean 位于 `[1,3]`、P95
+不高于 `5.99`、`>9.21` 比例不高于 `1%`。分块 NIS 只报告，不额外事后设门槛。
+
+该模型是 Set01 诊断后提出的经验 covariance-matching 假设，不是完整 Student-t filter，也不
+证明 Q/R 可辨识或跨数据集泛化。Student-t 重尾文献用于说明 Gaussian KF 在异常观测下的
+局限和为何必须使用 gate 前 innovation；本实现没有把 Student-t 的 F gate 或自由度参数伪装
+成卡方 NIS。协议固定 `selection_eligible=false`、`may_trigger_set03=false`，正式实现和唯一
+Set01 run 通过审查前不得读取 Set03 或锁定测试集。
+
 ## 4. Set01 误差审计
 
 审计包位于 `data/outputs/evidence/utfpr/set01_error_audit_v1/`。修正后的

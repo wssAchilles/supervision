@@ -716,6 +716,9 @@ def select_development_recommendation(
         reasons: list[str] = []
         if candidate.kind is CandidateKind.BASELINE:
             admitted_flag = True
+        elif candidate.is_interval:
+            reasons.append("outside_preregistered_search_space")
+            admitted_flag = False
         else:
             mae = _metric_float(evaluation.pooled_metrics, "mae_kmh")
             rmse = _metric_float(evaluation.pooled_metrics, "rmse_kmh")

@@ -387,6 +387,30 @@ def test_selection_uses_oof_only_and_enforces_profile_nis_and_each_block() -> No
     assert ledger["selection_basis"] == "candidate_specific_purged_oof_only"
 
 
+def test_selection_keeps_interval_estimators_outside_preregistered_admission() -> None:
+    baseline = _evaluation("baseline_regression", mae=2.0, rmse=3.0)
+    interval = _evaluation("interval_ols", mae=0.5, rmse=1.0)
+
+    ledger = select_development_recommendation(
+        (baseline, interval),
+        {
+            "baseline_regression": {"applicable": False, "reason": "not_applicable"},
+            "interval_ols": {"applicable": False, "reason": "not_applicable"},
+        },
+    )
+
+    assert ledger["development_recommendation"] == "baseline_regression"
+    by_id = {row["candidate_id"]: row for row in ledger["candidate_admission"]}
+    assert by_id["interval_ols"] == {
+        "candidate_id": "interval_ols",
+        "admitted": False,
+        "reasons": ["outside_preregistered_search_space"],
+        "oof_mae_kmh": 0.5,
+        "oof_rmse_kmh": 1.0,
+        "coverage": 1.0,
+    }
+
+
 def test_nis_is_diagnostic_only_for_kalman_profiles() -> None:
     queue = _queue(1)
     observations = _window_rows(1, 0, lane_id="1")

@@ -59,6 +59,61 @@ def test_load_r2_frame_parses_dynamic_objects_and_embedded_calibration(tmp_path:
     assert (intrinsics.width_px, intrinsics.height_px) == (1920, 1200)
 
 
+def test_load_r2_frame_accepts_flat_openlabel_matrices_and_omitted_coordinate_systems(
+    tmp_path: Path,
+) -> None:
+    payload = _r2_payload()
+    payload["openlabel"]["coordinate_systems"]["s110_base"]["pose_wrt_parent"]["matrix4x4"] = [
+        item for row in _matrix4() for item in row
+    ]
+    del payload["openlabel"]["streams"]["s110_camera_basler_south1_8mm"]["coordinate_system"]
+    del payload["openlabel"]["frames"]["321"]["objects"]["vehicle-1"]["object_data"]["cuboid"][
+        "coordinate_system"
+    ]
+    path = tmp_path / "1688626890_123456789_s110_lidar_ouster_south.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    frame = load_r2_frame(path, subset="R2_S1")
+
+    assert frame.calibration.coordinate_systems["s110_base"].matrix4x4 == _identity4()
+    assert (
+        frame.calibration.stream_coordinate_systems["s110_camera_basler_south1_8mm"]
+        == "s110_camera_basler_south1_8mm"
+    )
+    assert frame.samples[0].coordinate_system == "s110_lidar_ouster_south"
+
+
+def test_load_r2_frame_rejects_omitted_stream_coordinate_system_when_name_is_undeclared(
+    tmp_path: Path,
+) -> None:
+    payload = _r2_payload()
+    stream = payload["openlabel"]["streams"].pop("s110_camera_basler_south1_8mm")
+    del stream["coordinate_system"]
+    payload["openlabel"]["streams"]["camera_stream_alias"] = stream
+    path = tmp_path / "1688626890_123456789_s110_lidar_ouster_south.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="undeclared coordinate system"):
+        load_r2_frame(path, subset="R2_S1")
+
+
+def test_load_r2_frame_rejects_omitted_cuboid_coordinate_system_with_unknown_sensor(
+    tmp_path: Path,
+) -> None:
+    payload = _r2_payload()
+    cuboid = payload["openlabel"]["frames"]["321"]["objects"]["vehicle-1"]["object_data"]["cuboid"]
+    del cuboid["coordinate_system"]
+    sensor = next(
+        attribute for attribute in cuboid["attributes"]["text"] if attribute["name"] == "sensor_id"
+    )
+    sensor["val"] = "unknown_sensor"
+    path = tmp_path / "1688626890_123456789_s110_lidar_ouster_south.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="undeclared coordinate system"):
+        load_r2_frame(path, subset="R2_S1")
+
+
 def test_load_r2_frame_requires_one_dynamic_frame_and_timestamp_filename(
     tmp_path: Path,
 ) -> None:
@@ -168,13 +223,13 @@ def test_load_r2_frame_rejects_invalid_homogeneous_transform_matrices(
         ]
         expected = "homogeneous last row"
     if target == "pose":
-        payload["openlabel"]["coordinate_systems"]["s110_lidar_ouster_south"][
-            "pose_wrt_parent"
-        ]["matrix4x4"] = matrix
+        payload["openlabel"]["coordinate_systems"]["s110_lidar_ouster_south"]["pose_wrt_parent"][
+            "matrix4x4"
+        ] = matrix
     else:
-        payload["openlabel"]["frames"]["321"]["frame_properties"]["transforms"][
-            "south_to_base"
-        ]["transform_src_to_dst"]["matrix4x4"] = matrix
+        payload["openlabel"]["frames"]["321"]["frame_properties"]["transforms"]["south_to_base"][
+            "transform_src_to_dst"
+        ]["matrix4x4"] = matrix
     path = tmp_path / "1688626890_123456789_s110_lidar_ouster_south.json"
     path.write_text(json.dumps(payload), encoding="utf-8")
 
@@ -230,9 +285,7 @@ def test_load_r2_frame_accepts_current_frame_transform_without_static_pose(
     reverse: bool,
 ) -> None:
     payload = _r2_payload()
-    del payload["openlabel"]["coordinate_systems"]["s110_lidar_ouster_south"][
-        "pose_wrt_parent"
-    ]
+    del payload["openlabel"]["coordinate_systems"]["s110_lidar_ouster_south"]["pose_wrt_parent"]
     if reverse:
         transform = payload["openlabel"]["frames"]["321"]["frame_properties"]["transforms"][
             "south_to_base"
@@ -253,9 +306,7 @@ def test_load_r2_frame_rejects_non_root_without_pose_or_current_frame_transform(
     tmp_path: Path,
 ) -> None:
     payload = _r2_payload()
-    del payload["openlabel"]["coordinate_systems"]["s110_lidar_ouster_south"][
-        "pose_wrt_parent"
-    ]
+    del payload["openlabel"]["coordinate_systems"]["s110_lidar_ouster_south"]["pose_wrt_parent"]
     payload["openlabel"]["frames"]["321"]["frame_properties"]["transforms"] = {}
     path = tmp_path / "1688626890_123456789_s110_lidar_ouster_south.json"
     path.write_text(json.dumps(payload), encoding="utf-8")
@@ -272,9 +323,7 @@ def test_load_r2_frame_rejects_indirect_transform_for_missing_static_pose(
         "parent": "s110_base",
         "pose_wrt_parent": {"matrix4x4": _matrix4()},
     }
-    del payload["openlabel"]["coordinate_systems"]["s110_lidar_ouster_south"][
-        "pose_wrt_parent"
-    ]
+    del payload["openlabel"]["coordinate_systems"]["s110_lidar_ouster_south"]["pose_wrt_parent"]
     payload["openlabel"]["frames"]["321"]["frame_properties"]["transforms"]["south_to_base"][
         "dst"
     ] = "relay"
@@ -299,9 +348,7 @@ def test_load_r2_frame_rejects_undeclared_parent(tmp_path: Path) -> None:
 
 def test_load_r2_frame_rejects_coordinate_system_parent_cycle(tmp_path: Path) -> None:
     payload = _r2_payload()
-    payload["openlabel"]["coordinate_systems"]["s110_base"]["parent"] = (
-        "s110_lidar_ouster_south"
-    )
+    payload["openlabel"]["coordinate_systems"]["s110_base"]["parent"] = "s110_lidar_ouster_south"
     path = tmp_path / "1688626890_123456789_s110_lidar_ouster_south.json"
     path.write_text(json.dumps(payload), encoding="utf-8")
 
@@ -325,8 +372,15 @@ def test_load_r2_frame_rejects_transform_coordinate_system_not_declared(
         load_r2_frame(path, subset="R2_S1")
 
 
-@pytest.mark.parametrize("target", ["stream", "cuboid", "sample"])
-@pytest.mark.parametrize("failure", ["missing", "undeclared"])
+@pytest.mark.parametrize(
+    ("target", "failure"),
+    [
+        ("stream", "undeclared"),
+        ("cuboid", "undeclared"),
+        ("sample", "missing"),
+        ("sample", "undeclared"),
+    ],
+)
 def test_load_r2_frame_rejects_unclosed_coordinate_system_references(
     tmp_path: Path,
     target: str,
@@ -342,9 +396,9 @@ def test_load_r2_frame_rejects_unclosed_coordinate_system_references(
         ]
         field = "coordinate_system"
     else:
-        attributes = payload["openlabel"]["frames"]["321"]["objects"]["vehicle-1"][
-            "object_data"
-        ]["cuboid"]["attributes"]["text"]
+        attributes = payload["openlabel"]["frames"]["321"]["objects"]["vehicle-1"]["object_data"][
+            "cuboid"
+        ]["attributes"]["text"]
         owner = next(attribute for attribute in attributes if attribute["name"] == "sensor_id")
         field = "val"
     if failure == "missing":
@@ -617,7 +671,7 @@ def _r2_payload() -> dict[str, Any]:
                             "width_px": 1920,
                             "height_px": 1200,
                         }
-                    }
+                    },
                 }
             },
             "frames": {

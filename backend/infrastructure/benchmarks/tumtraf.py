@@ -134,6 +134,7 @@ def load_r2_frame(path: Path, *, subset: str) -> R2Frame:
     samples = tuple(
         _parse_object_sample(
             raw_object,
+            coordinate_systems=calibration.coordinate_systems,
             subset=subset,
             frame_id=str(frame_id),
             timestamp_ns=timestamp_ns,
@@ -222,6 +223,7 @@ def derive_lidar_annotation_speeds(
 def _parse_object_sample(
     raw_object: Any,
     *,
+    coordinate_systems: Mapping[str, CoordinateSystemPose],
     subset: str,
     frame_id: str,
     timestamp_ns: int,
@@ -246,6 +248,20 @@ def _parse_object_sample(
     if len(history) % 3:
         raise ValueError(f"object {uuid} track_history must contain complete 3D points")
 
+    if "coordinate_system" in cuboid:
+        coordinate_system = _require_declared_coordinate_system(
+            cuboid["coordinate_system"],
+            coordinate_systems,
+            f"object {uuid} cuboid",
+        )
+    else:
+        # TUMTraf R2 omits this field; sensor_id is the only permitted anchor.
+        coordinate_system = _require_declared_coordinate_system(
+            sensor_id,
+            coordinate_systems,
+            f"object {uuid} sensor_id",
+        )
+
     return R2ObjectSample(
         subset=subset,
         sensor_id=sensor_id,
@@ -256,10 +272,7 @@ def _parse_object_sample(
         center_m=(values[0], values[1], values[2]),
         quaternion_xyzw=(values[3], values[4], values[5], values[6]),
         size_lwh_m=(values[7], values[8], values[9]),
-        coordinate_system=_nonempty_text(
-            cuboid.get("coordinate_system"),
-            f"object {uuid} cuboid coordinate system",
-        ),
+        coordinate_system=coordinate_system,
         body_color=_optional_text(text.get("body_color"), "body_color"),
         occlusion_level=_optional_text(text.get("occlusion_level"), "occlusion_level"),
         num_points=_optional_nonnegative_int(numbers.get("num_points"), "num_points"),
@@ -332,11 +345,19 @@ def _parse_calibration(
     streams = _mapping(openlabel.get("streams", {}), "openlabel.streams")
     for name, raw_stream in sorted(streams.items()):
         stream = _mapping(raw_stream, f"stream {name}")
-        coordinate_system = _require_declared_coordinate_system(
-            stream.get("coordinate_system"),
-            coordinate_systems,
-            f"stream {name}",
-        )
+        if "coordinate_system" in stream:
+            coordinate_system = _require_declared_coordinate_system(
+                stream["coordinate_system"],
+                coordinate_systems,
+                f"stream {name}",
+            )
+        else:
+            # R2 may omit this field when the stream name is the declared CS.
+            coordinate_system = _require_declared_coordinate_system(
+                name,
+                coordinate_systems,
+                f"stream {name}",
+            )
         stream_coordinate_systems[str(name)] = coordinate_system
         properties = _mapping(stream.get("stream_properties", {}), f"stream {name} properties")
         raw_intrinsics = properties.get("intrinsics_pinhole")
@@ -568,6 +589,11 @@ def _matrix(
     columns: int,
 ) -> tuple[float, ...]:
     raw_rows = _sequence(value, field)
+    if len(raw_rows) == rows * columns and all(
+        not isinstance(item, Sequence) or isinstance(item, (str, bytes, bytearray))
+        for item in raw_rows
+    ):
+        return tuple(_finite_float(item, field) for item in raw_rows)
     if len(raw_rows) != rows or any(
         not isinstance(row, Sequence)
         or isinstance(row, (str, bytes, bytearray))

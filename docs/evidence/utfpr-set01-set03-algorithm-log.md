@@ -315,3 +315,58 @@ P50/P90 半径为 `0.096204/0.222615`，校准后覆盖率为 `0.502092/0.899582
 正式候选仍是 baseline。任何基于历史或当前 Set03 结果扩展搜索空间、改变参数或再次执行
 Set03 都会继续增加验证复用；探索性 OLS 不得据此晋级。下一次独立确认只能在算法、参数、
 关联规则和统计方法冻结后使用仍锁定的测试集，当前不得打开 Set02/04/05。
+
+## 6. TUMTraf R2_S1 外部参考 inventory 预注册
+
+Set01 的限定搜索已停止，历史 Set03 不再复用为新的盲验证。下一步先对 TUMTraf R2_S1
+执行一次只读 reference inventory pilot；其角色固定为
+`lidar_annotation_trajectory_derived_reference`，不得称为直接 LiDAR 真值，也不得用于改变
+UTFPR 的算法、profile、参数、关联规则或统计门槛。该阶段不运行相机速度、四 profile、MAE
+或不确定性校准。
+
+读取 OpenLABEL 内容前只允许检查 ZIP 成员路径，以冻结唯一标签目录和 `openlabel_glob`。
+随后一次性解析该目录中的全部时间戳 JSON，复用既有 `load_r2_frame()` 和
+`derive_lidar_annotation_speeds()`；输出只包含 `references.csv`、`exclusions.csv` 和绑定
+配置、归档、源文件树及输出文件哈希的 `manifest.json`。任一源文件解析失败、subset 漂移、
+哈希缺失或 reference/exclusion 计数不守恒时，不发布 inventory。
+
+进入后续相机外部验证的预注册门槛固定为：派生 reference 不少于 30；R2_S1 同时存在与
+标签时间重叠的相机帧、明确的 camera stream 和可复验标定。任一条件不满足时，研究在
+descriptive inventory 处停止。即使全部通过，TUMTraf 也只运行已冻结的 UTFPR 方法并单独
+报告，禁止依据其误差继续调参，禁止与 UTFPR 合并总体 MAE。
+
+### 6.1 R2_S1 inventory 实际结果
+
+2026-07-15 在本地 Python 3.11、`uv --locked` 环境中完成一次性 inventory。归档文件
+`a9_dataset_r02_s01.zip` 的 Drive MD5 为
+`ecf5821be5baf8845223c128803ceb0e`，下载后 SHA256 为
+`38ec70cb5efd12a948179dd7fb1595bf3328072666e0e671f90702bd5500eda5`；源 OpenLABEL
+目录包含 282 个时间戳文件。输入共 5,178 个样本、41 条 `(sensor_id, uuid)` 轨迹，守恒
+校验通过（无未记账轨迹）。按已冻结的点数、持续时间、路径长度和类别规则得到 35 条
+trajectory-derived reference（CAR 30、TRUCK 5），211 个排除片段；速度范围为
+0.545–67.452 km/h。外部验证门槛为 `35/30`，因此 inventory gate 通过。
+
+产物目录为
+`data/outputs/evidence/tumtraf/r2_s1_reference_inventory_v2/`，`inventory_hash` 为
+`954cf6236cc6991a3812ab5c58cd08291b0b7b8ef78fa3100b26db8b2cd9cf4f`。其中
+`references.csv`、`exclusions.csv` 和 `manifest.json` 的哈希分别为
+`e73cee0ecd9bb400fad1d72f95662ef722c0db971222b1e073d78f5eee9acbfa`、
+`c234ab303f1bc77a9af099f196c35d3e7ec9cbaf725ecc235d450d8bcde0b776` 和
+`9b31820ed68878c796e59bccc3fd3e86a54cb9fc7b0f23b8f387fc6caf6d7ec2`。
+
+只读相机链路审计显示：282 个 LiDAR 标签均能关联 south1 与 south2 图像（各 282
+张），两路 stream 的内参与相机坐标系位姿均存在，标签时间跨度约 29.901 s。图像与
+LiDAR 文件名时间差的 south1 范围为 -51.503–184.098 ms（中位数 -8.913 ms，绝对
+偏移 P95 29.799 ms），south2 范围为 -58.686–300.367 ms（中位数 80.178 ms，绝对
+偏移 P95 109.679 ms）。版本化元数据审计产物为
+`data/outputs/evidence/tumtraf/r2_s1_camera_linkage_audit_v3.json`，SHA256 为
+`1209efb3f77e2f114858812f82a2bbc7e689a78a40982ccd2a99cd9ba456d178`；它绑定配置、
+inventory、282 个标签文件哈希和每帧 `camera -> south LiDAR -> base -> map` 坐标父链，
+并明确记录 `pixel_data_read=false`。这些结果只证明
+后续相机外部验证的帧、标定和候选时间链路可建立；由于同步偏移已经暴露且尚未预注册
+质量阈值，不能将其表述为同步门禁通过，也没有运行相机速度或把该参考当作直接 LiDAR
+真值。
+
+因此本次研究状态是“R2_S1 描述性 inventory 通过、相机外部验证可行性待冻结方法后
+单独执行”。该结果不回写 UTFPR 参数，不改变 Set01/Set03 结论，也不打开
+Set02/Set04/Set05。

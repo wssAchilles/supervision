@@ -274,6 +274,7 @@ datasets:
         local_path: tumtraf/R2/R2_S1/a9_dataset_r02_s01.zip
         size_bytes: 841710200
         drive_md5: ecf5821be5baf8845223c128803ceb0e
+        sha256: 38ec70cb5efd12a948179dd7fb1595bf3328072666e0e671f90702bd5500eda5
         role: lidar_annotation_derived_reference
         split: external_validation
         max_uncompressed_bytes: 3366840800

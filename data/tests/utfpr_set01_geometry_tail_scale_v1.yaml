@@ -1,0 +1,192 @@
+protocol_version: 1
+dataset_id: utfpr
+set_id: Set01
+split: dev
+
+claim_scope: set01_geometry_tail_covariance_development_only
+
+dataset_access:
+  allowed: [Set01]
+  forbidden: [Set02, Set03, Set04, Set05]
+
+frozen_point_candidate:
+  candidate_id: kalman_q0.20_zero
+  profile: kalman
+  q_low: 0.20
+  velocity_initialization: zero
+  full_gap_fill_source_frames: 0
+  detector_tracker_fps_geometry_frozen: true
+  lane_affine_application: after_replay_once
+
+inputs:
+  development_dir: data/outputs/evidence/utfpr/set01_metric_development_v3
+  development_manifest_sha256: 0497550834adef37ba8f544a2f977d32f5353699b564db3ad1aa4a1257988865
+  structure_queue_sha256: fe3bde2f3a1d3cbb8a425ee422901be8c20189b93151e655a825c17870be7dc8
+  predictions_sha256: f22e72ed0bafd54b7c0f3389bda751f8eb26cae08b23b4b92f2a0ce1327461bb
+  block_metrics_sha256: 1958a164cd033a867a8defee51de5b56d7806756e1fc16de8fb8f7a38d97b1e6
+  candidate_metrics_sha256: fcb83f5262ab621a73c127b08ecb845f60eb9a0f25674269ab8472820cb83c40
+  nis_diagnostics_sha256: 33c0b7977dfe50f4f9275f0d42994aba72816ad6b4f2f12066fbbf9fecc360f0
+  truth_events_path: data/cache/evidence/utfpr/Set01/pilot_bundle_protocol_v3_dev_v1/truth_events.csv
+  truth_events_sha256: 56923c408f78493d130bf8cc6b2bf48c766b0bdbc1a4e17821378863a78d5ade
+  metric_cache_path: data/cache/evidence/utfpr/Set01/metric_observation_v2_v1
+  metric_cache_hash: 052a7d129531ce3d4d04c6e9a630f926021d69d8a1bfb7a13577349f03ff362a
+  metric_observation_projection_hash: 6c01161f5e1006d5d99c1bbb8ee88e3cedb089ae65468a2d12e795263d2a9f75
+  point_calibration_path: data/outputs/evidence/utfpr/set01_point_calibration_replay/point_calibration.json
+  point_calibration_sha256: 9e40d2d16076f835ec50bb446449ea069d01c5fa3ea5e4dc24d8139fa8a15280
+  point_calibration_hash: dcdb1f8aa4248c4d8149db8d075c027505d543cfc609a82f6d08f9f6bd749576
+  lane_tail_audit_path: data/outputs/evidence/utfpr/set01_lane_tail_scale_v1/audit.json
+  lane_tail_audit_sha256: c7654edd79467903b9de99ccdb91fae33ce8f12a766b82063935977a796058a4
+
+fixed_queue:
+  eligible_truth_count: 101
+  frozen_associated_count: 78
+  common_cohort_count: 72
+  measurement_ids_hash: fccfcf7e8b89e84058336968d60e45e4d6e1ae13a37f208d216dd0592648b214
+
+blocked_oof:
+  fps: 30.15
+  event_time_s: (frame_start + frame_end) / (2 * fps)
+  block_assignment: assign_set01_block
+  purge_seconds: 5.0
+  fold_membership:
+    source: block_metrics.json.candidates.kalman_q0.20_zero.folds
+    require_exact_training_ids: true
+    require_exact_validation_ids: true
+  tracker_scope:
+    cache_scope: single_frozen_set01_clip_camera
+    dataset_clip_camera_identity_source: queue_and_metric_cache_manifest
+    tracker_key_within_cache: tracker_id
+    require_one_to_one_measurement_tracker: true
+    fit_uses_only_training_measurement_ids: true
+    validation_measurement_nis_not_used_for_fit: true
+
+conditioning_feature:
+  name: median_world_y_m_inclusive_window
+  source: metric_observation_v2.world_point_m[1]
+  window: inclusive_frame_start_frame_end
+  thresholds_m: [8.424386653777736, 8.823666832684635]
+  bands: [low, mid, high]
+  boundary_rule: low_if_less_or_equal_first_mid_if_less_or_equal_second_else_high
+  threshold_provenance: utfpr_set01_metric_development_v3_frozen_gt_blind_strata
+  threshold_selection: fixed_before_this_hypothesis_without_gt_speed
+  missing_or_nonfinite_policy: reject
+  forbidden_features:
+    - gt_speed_kmh
+    - truth_lane_id
+    - calibrated_speed_kmh
+    - detection_threshold
+    - tracking_parameters
+
+fit_contract:
+  hypothesis: distance_band_conditioned_pre_gate_tail_covariance_scale
+  group_assignment:
+    statistic: median_metric_observation_v2_world_point_m_y
+    compute_once_per_measurement: true
+    source_rows: inclusive_frame_start_frame_end
+    training_nis_assignment: all_measurement_window_innovations_to_its_single_band
+    validation_nis_assignment: same_gt_blind_v2_geometry_rule
+  innovation_source: nominal_metric_ground_speed_filter_pre_gate
+  innovation_dimension: 2
+  filter_q_low: 0.20
+  velocity_initialization: zero
+  covariance_source: metric_observation_v2.world_covariance_m2
+  row_order: tracker_id_frame_index_timestamp_s
+  warmup: all_source_rows_for_training_tracker_before_inclusive_window
+  window: inclusive_frame_start_frame_end
+  gate: none_for_fit_include_rejected_innovations
+  state_update_for_fit: nominal_covariance_after_every_pre_gate_innovation
+  tail_quantile: 0.975
+  quantile_rule: min_n_ceil_n_plus_1_times_p_no_interpolation
+  target_nis_p95: 5.99
+  scale_formula: clip(finite_sample_p975_nis / target_nis_p95, 0.5, 2.0)
+  scale_bounds: [0.5, 2.0]
+  minimum_training_events_per_band: 9
+  minimum_training_innovations_per_band: 100
+  no_fallback: true
+  report_scale_at_bound_counts: true
+
+application_contract:
+  scale_unit: scalar_multiplication_of_world_covariance_m2
+  assign_band_once_per_measurement_from_v2_window: true
+  apply_to: every_outer_fold_fixed_queue_tracker_all_source_rows_including_warmup
+  outer_fold_training_order:
+    - fit_band_scales_from_training_nominal_nis_only
+    - replay_fixed_queue_with_training_derived_scales
+    - fit_lane_affine_from_training_scaled_predictions_and_training_truth_only
+    - apply_fitted_affine_to_validation_scaled_predictions
+  validation_nis_or_truth_used_for_scale_or_affine_fit: false
+  validation_metrics_use_only_outer_fold_validation_measurements: true
+  state_reset: one_filter_per_tracker
+  association_unchanged: true
+  affine_unchanged: true
+  only_algorithm_change: distance_band_conditioned_world_covariance_scale
+
+evaluation:
+  denominator: 72
+  metrics:
+    - mae_kmh
+    - rmse_kmh
+    - median_ae_kmh
+    - p95_ae_kmh
+    - bias_kmh
+    - coverage
+    - rejection_rate
+    - failure_rate
+    - sample_count
+  stratify_by: [validation_block, lane_id, distance_band, track_age_band]
+  common_cohort_required: true
+  missing_prediction_policy: retain_denominator_and_fail_gate
+  primary_comparator: baseline_regression
+  secondary_comparator: kalman_q0.20_zero_lane_tail_scale_v1
+  point_gate:
+    mae_strictly_below_baseline: true
+    rmse_strictly_below_baseline: true
+    coverage_not_below_baseline: true
+    every_block_mae_not_above_baseline: true
+    every_block_rmse_not_above_baseline: true
+  replacement_gate:
+    mae_not_above_lane_tail_scale: true
+    rmse_not_above_lane_tail_scale: true
+    coverage_not_below_lane_tail_scale: true
+    overall_nis_p95_not_above_lane_tail_scale: 4.858927606842621
+    overall_nis_above_9_21_ratio_not_above_lane_tail_scale: 0.00925497454881999
+  nis_gate:
+    source: scaled_validation_pre_gate_innovations_inclusive_window
+    p95_rule: existing_metric_nis_linear_interpolation
+    mean_range: [1.0, 3.0]
+    p95_max: 5.99
+    above_9_21_ratio_max: 0.01
+    each_distance_band:
+      p95_max: 5.99
+      above_9_21_ratio_max: 0.01
+    block_reporting: descriptive_60_second_blocks_not_an_additional_gate
+
+multiplicity_and_stop:
+  single_hypothesis_only: true
+  no_parameter_grid: true
+  no_post_result_changes:
+    - thresholds
+    - bands
+    - quantile
+    - scale_bounds
+    - minimum_counts
+    - lane_distance_interaction
+    - track_age_interaction
+    - student_t_degrees_of_freedom
+    - scale_cap_after_observed_saturation
+  stop_after_one_set01_oof_run: true
+
+claim_limit:
+  allowed: descriptive_set01_oof_evidence_for_fixed_geometry_conditioned_covariance_scale
+  forbidden:
+    - full_student_t_filter_claim
+    - identified_sensor_noise_claim
+    - independent_generalization_claim
+    - set03_or_locked_test_claim
+
+promotion:
+  selection_eligible: false
+  may_trigger_set03: false
+  reason: sequential_set01_only_hypothesis_requires_review
+
+output_path: data/outputs/evidence/utfpr/set01_geometry_tail_scale_v1

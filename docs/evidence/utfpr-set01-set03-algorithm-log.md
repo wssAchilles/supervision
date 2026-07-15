@@ -371,3 +371,33 @@ inventory、282 个标签文件哈希和每帧 `camera -> south LiDAR -> base ->
 因此本次研究状态是“R2_S1 描述性 inventory 通过、相机外部验证可行性待冻结方法后
 单独执行”。该结果不回写 UTFPR 参数，不改变 Set01/Set03 结论，也不打开
 Set02/Set04/Set05。
+
+## 7. Set01 几何条件化尾部协方差缩放预注册
+
+下一项且唯一一项 Set01 算法假设冻结在
+`data/tests/utfpr_set01_geometry_tail_scale_v1.yaml`，配置 SHA256 为
+`ef217c6c5b7cdd69b4936726c3878b72be41c209ea324aa83613096d4e738ae6`。它保持
+`kalman q=0.20/zero`、检测器、跟踪器、FPS、V2 cache、101/78/72 队列、关联和逐车道
+affine 评估流程不变，只改变 `world_covariance_m2` 的一个 GT-blind 标量。
+
+每个 measurement 只在 inclusive `[frame_start, frame_end]` 内计算一次
+`median(world_point_m[1])`，使用已冻结且不读 `gt_speed` 的阈值
+`8.4243866538/8.8236668327 m` 分为 low/mid/high；边界规则固定为 `<=`。每个 outer fold
+只从 training measurement 的 nominal pre-gate NIS 按 band 拟合有限样本 P97.5，缩放值为
+`clip(P97.5 / 5.99, 0.5, 2.0)`。随后按
+`training NIS 拟合 scale -> scaled replay -> outer-training truth 拟合 affine ->
+outer-validation 评估` 执行，validation NIS 和真值不进入任何拟合。
+
+四折最小 training 支持为 10 个事件、312 个 innovation，超过冻结的 `9/100` 门槛，
+不允许 fallback。预审已发现部分 fold/band 的 scale 会触及 2.0 上界；这被视为模型结果，
+运行后不得提高上界、改变阈值、增加 lane×distance×age 交互或重跑。主门槛仍为固定 72
+分母上同时改善 baseline MAE/RMSE 且不降低 coverage，并要求每个时间块不退化；若要替代
+lane-tail，还必须在点指标、overall NIS P95/tail 及每个 distance band 的 NIS 门槛上通过。
+无论结果如何，`selection_eligible=false`、`may_trigger_set03=false`。
+
+该假设保持高斯创新与二维 `chi-square` 一致性门槛；NIS 只用于一致性诊断，不按 MAE
+选择协方差。[Piche 2015](https://doi.org/10.1002/acs.2571) 支持 NIS 一致性检验，
+[JCGM 100:2008](https://www.bipm.org/documents/20126/2071204/JCGM_100_2008_E.pdf)
+支持通过局部几何传播测量不确定性。Student-t 创新的门槛应使用缩放 F 分布而非当前
+`chi-square` 门槛（[Roth et al. 2013](https://doi.org/10.1109/ICASSP.2013.6638770)），
+因此本轮明确不实现 Student-t；若三带内仍重尾，必须另立预注册协议。

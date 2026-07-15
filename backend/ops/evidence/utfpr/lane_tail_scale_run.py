@@ -717,6 +717,8 @@ def _combine_fold_evaluations(
     queue: StructureEvaluationQueue,
     fold_evaluations: Sequence[CandidateOOFEvaluation],
     validation_blocks: Sequence[str],
+    *,
+    diagnostic_kind: str = "fold_consistent_lane_tail_scale_resubstitution_diagnostic",
 ) -> CandidateOOFEvaluation:
     if len(fold_evaluations) != len(validation_blocks):
         raise ValueError("one fold evaluation is required for each validation block")
@@ -757,7 +759,7 @@ def _combine_fold_evaluations(
         pooled_metrics=_measurement_metrics(oof_predictions, _DENOMINATOR),
         block_metrics=block_metrics,
         resubstitution_diagnostic={
-            "kind": "fold_consistent_lane_tail_scale_resubstitution_diagnostic",
+            "kind": diagnostic_kind,
             "selection_eligible": False,
             "fold_diagnostics": diagnostics,
         },

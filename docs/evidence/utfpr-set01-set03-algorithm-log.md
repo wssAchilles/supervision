@@ -247,6 +247,12 @@ source rows（包含物理窗口前 warm-up），再按原流程回放、重建�
 成卡方 NIS。协议固定 `selection_eligible=false`、`may_trigger_set03=false`，正式实现和唯一
 Set01 run 通过审查前不得读取 Set03 或锁定测试集。
 
+方法依据记录：Roth、Ardeshiri、Özkan 与 Gustafsson 的 Student-t filter 工作说明重尾观测
+会改变 Gaussian KF 的更新行为；Tronarp、Karvonen 与 Särkkä 的工作将 gate 前 innovation
+用于尺度重估，并提醒结构性 Q/R 错配不能由单一 NIS 唯一辨识；Piché 将 pre-gate NIS
+作为无需真值的滤波一致性检验。实现因此只采用一个可审计的 lane scalar，不引入自由度
+在线估计、VB/IMM 或 Q/R 联合拟合。
+
 ## 4. Set01 误差审计
 
 审计包位于 `data/outputs/evidence/utfpr/set01_error_audit_v1/`。修正后的

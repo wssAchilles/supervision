@@ -133,6 +133,26 @@ purged nested blocked OOF 的 P50/P90 绝对残差分位数校准。每个外层
 校准样本少于 9、固定点预测发生变化或预注册覆盖/宽度门槛失败，研究在 Set01 停止，不做
 global fallback、不改 band，也不读取 Set03。
 
+该协议的唯一正式 Set01 run 位于
+`data/outputs/evidence/utfpr/set01_geometry_interval_v1/`。运行绑定干净 commit
+`416686b73537283972dcec2f66164fffc6e77f4a`，manifest SHA256 为
+`8d921e5131ef8517a4dbb25fdea5a5514d7463c0354d7fd0cc6eeae8cd41610c`，配置 SHA256 为
+`9ebc7322300e303e27a95223aa9ad4183a53a99229a97c6a43c4fee03e49ff42`，点预测 hash 为
+`6cd4ca0a040e6a4312a900fffd4f8f63b44a686c2801149b3606a9786a9b5551`。区间层逐值保持
+72 个点预测不变，MAE/RMSE 仍为 `0.813973/1.152885` km/h，预测成功率为 1.0。
+
+| 区间方法 | P50 覆盖率 | P50 平均宽度 | P90 覆盖率 | P90 平均宽度 |
+|---|---:|---:|---:|---:|
+| distance-conditioned | 0.652778 | 2.094735 km/h | 0.944444 | 7.743263 km/h |
+| single-global comparator | 0.652778 | 1.691205 km/h | 0.944444 | 5.192968 km/h |
+
+该假设未通过预注册门槛。P50 总体覆盖误差为 `0.152778`，超过 `0.05`；分块和分距离
+band 的 Wilson 门槛均失败；P50 加权 band 校准误差为 `0.180556`，差于 global 的
+`0.152778`；P90 平均宽度比为 `1.491105`，超过 `1.05`。raw NIS 仍为 mean
+`1.663155`、P95 `8.236393`、`>9.21` 比例 `3.9334%`，没有被预测区间结果掩盖。
+因此该 geometry-conditioned interval 不晋级、不触发 Set03，也不事后修改 band、分位数或
+fallback；当前正式速度选择继续保持 `baseline_regression`。
+
 `interval_ols` 和 `interval_huber` 是正式选择冻结后的探索性诊断，不属于本轮可触发
 Set03 的参数搜索。其 Set01 OOF 结果分别为 `0.682315/0.924291` 和
 `0.685842/0.923349`（MAE/RMSE）；v3 ledger 将二者固定为 `admitted=false`、

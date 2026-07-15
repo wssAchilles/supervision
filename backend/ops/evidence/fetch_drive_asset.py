@@ -144,6 +144,17 @@ def load_manifest(path: Path) -> ThesisDatasetManifest:
     return _parse_manifest(path.read_bytes())
 
 
+def verify_drive_asset_metadata(
+    *,
+    config_path: Path,
+    dataset_id: str,
+    asset_id: str,
+) -> DriveAsset:
+    asset = load_manifest(config_path).asset(dataset_id, asset_id)
+    _verify_remote_metadata(asset, _drive_file_metadata(asset.file_id))
+    return asset
+
+
 def _parse_manifest(config_bytes: bytes) -> ThesisDatasetManifest:
     try:
         config_text = config_bytes.decode("utf-8")

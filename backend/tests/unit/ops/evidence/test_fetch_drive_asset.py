@@ -292,6 +292,87 @@ def test_fetch_verifies_remote_metadata_before_download(
     assert result.config_sha256 == hashlib.sha256(config.read_bytes()).hexdigest()
 
 
+def test_verify_drive_asset_metadata_returns_manifest_asset_without_downloading(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = _write_manifest(tmp_path / "assets.yaml")
+    expected = fetch_drive_asset.load_manifest(config).asset("utfpr", "Set01_video01.h264")
+    monkeypatch.setattr(
+        fetch_drive_asset,
+        "_drive_file_metadata",
+        lambda file_id: {
+            "id": file_id,
+            "name": expected.remote_name,
+            "size": str(expected.size_bytes),
+            "md5Checksum": expected.drive_md5,
+            "mimeType": "video/H264",
+            "trashed": False,
+        },
+    )
+    monkeypatch.setattr(
+        fetch_drive_asset,
+        "download",
+        lambda *_args, **_kwargs: pytest.fail("metadata verification must not download"),
+    )
+
+    result = fetch_drive_asset.verify_drive_asset_metadata(
+        config_path=config,
+        dataset_id="utfpr",
+        asset_id="Set01_video01.h264",
+    )
+
+    assert result == expected
+    assert not (tmp_path / "raw").exists()
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("id", "unexpected-file-id", "file ID"),
+        ("name", "unexpected.h264", "name"),
+        ("size", "8", "size"),
+        ("md5Checksum", "0" * 32, "MD5"),
+        ("trashed", True, "trashed"),
+        ("mimeType", "application/vnd.google-apps.document", "Workspace"),
+    ],
+)
+def test_verify_drive_asset_metadata_rejects_remote_mismatch_without_downloading(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    field: str,
+    value: object,
+    message: str,
+) -> None:
+    config = _write_manifest(tmp_path / "assets.yaml")
+    asset = fetch_drive_asset.load_manifest(config).asset("utfpr", "Set01_video01.h264")
+    metadata: dict[str, object] = {
+        "id": asset.file_id,
+        "name": asset.remote_name,
+        "size": str(asset.size_bytes),
+        "md5Checksum": asset.drive_md5,
+        "mimeType": "video/H264",
+        "trashed": False,
+    }
+    metadata[field] = value
+    monkeypatch.setattr(
+        fetch_drive_asset,
+        "_drive_file_metadata",
+        lambda _file_id: metadata,
+    )
+    monkeypatch.setattr(
+        fetch_drive_asset,
+        "download",
+        lambda *_args, **_kwargs: pytest.fail("metadata verification must not download"),
+    )
+
+    with pytest.raises(RuntimeError, match=message):
+        fetch_drive_asset.verify_drive_asset_metadata(
+            config_path=config,
+            dataset_id="utfpr",
+            asset_id="Set01_video01.h264",
+        )
+
+
 def test_fetch_rejects_remote_metadata_mismatch_without_downloading(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

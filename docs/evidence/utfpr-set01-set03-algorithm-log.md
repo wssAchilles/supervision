@@ -249,6 +249,32 @@ scale 混入 OOF calibration。该语义修正发生在真实 run 前，并已�
 成卡方 NIS。协议固定 `selection_eligible=false`、`may_trigger_set03=false`，正式实现和唯一
 Set01 run 通过审查前不得读取 Set03 或锁定测试集。
 
+唯一 Set01 run 已在干净 commit `fe8caed3c1be01d698738b1b19691da6d12e2f1e` 上完成，输出目录为
+`data/outputs/evidence/utfpr/set01_lane_tail_scale_v1/`。manifest SHA256 为
+`8e88a162e05264c6454f68b556841fa45bb0f66e51d98b059eba0bcaed1bcfd1`，其中
+`git_dirty=false`、固定分母为 72，配置 SHA256 为
+`4fb20166c32af86ccb0513943989ab4fa510c9103378e448ad63d0e3086749da`。audit、prediction 和
+分层结果的 SHA256 分别为
+`c7654edd79467903b9de99ccdb91fae33ce8f12a766b82063935977a796058a4`、
+`01fe52eefaff2b1ef399469bc7172d5c50acfeba729cc40434827711ae106f9d` 和
+`1fe334b29de23a7ba527f46ceeb04fa8fb4aead7db459138496a8cd386a26e32`。
+
+该 run 的共同 72 事件结果为 MAE `0.813973`、RMSE `1.152885`、Median AE `0.643589`、
+P95 AE `2.031748`、bias `-0.009342`、成功 `72/72`；baseline 的对应 MAE/RMSE 为
+`1.228721/1.577704`。验证窗口内 2,161 个 scaled pre-gate innovation 的 NIS mean 为
+`1.070638`、P95 为 `4.858928`、`>9.21` 比例为 `0.9255%`。点误差、覆盖率、D0--D3
+分块门槛和三项 NIS 门槛全部通过，但 `hypothesis_passed` 只表示该 Set01 诊断假设通过，
+`selection_eligible=false`、`may_trigger_set03=false` 仍保持；不得将它写成独立泛化或
+直接 LiDAR 真值结论。
+
+分层误差的剩余高点是 high-y（24 事件，MAE/RMSE `0.995496/1.500342`）、lane 1
+（18 事件，`1.045319/1.566585`）和 mature track（21 事件，`0.939950/1.500432`）。
+60 秒块的描述性 NIS 中，D0 与 D3 的 `>9.21` 比例仍为 `1.5015%/1.5686%`，D2 的 mean
+则为 `0.700898`；这些分层高度重叠，且 block 不是预注册的额外 gate。总体 NIS 和全部点
+误差门槛已经通过后，不再据此增加 distance×lane×age 或 time-block 条件网格，否则会在同一
+72 事件上追逐小样本噪声。下一项科学动作应是独立验证，而不是继续扩大 Set01 调参空间；
+由于历史 Set03 已暴露，本轮不把它重新包装成未见验证集。
+
 方法依据记录：Roth、Ardeshiri、Özkan 与 Gustafsson 的 Student-t filter 工作说明重尾观测
 会改变 Gaussian KF 的更新行为；Tronarp、Karvonen 与 Särkkä 的工作将 gate 前 innovation
 用于尺度重估，并提醒结构性 Q/R 错配不能由单一 NIS 唯一辨识；Piché 将 pre-gate NIS

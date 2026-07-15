@@ -49,6 +49,9 @@ geometry_feature:
 
 blocked_oof:
   purge_seconds: 5.0
+  point_prediction_crossfit: nested_outer_inner
+  outer_validation_truth_excluded_from_all_inner_fits: true
+  inner_residual_pool: cross_fitted_within_outer_training_blocks
   blocks:
     - {id: D0, start_s: 0.0, end_s: 60.0, include_end: false}
     - {id: D1, start_s: 60.0, end_s: 120.0, include_end: false}

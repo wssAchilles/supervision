@@ -123,7 +123,9 @@ q、初始化或 gap-fill 组合。
 卡方门槛。下一项 Set01-only 研究因此限定为预测区间校准：固定
 `kalman_q0.20_zero` 的全部点预测、状态和 72 事件分母，只用物理窗口内 V2
 `world_point_m[1]` 中位数和 v3 已冻结阈值划分三个距离 band，再以四个 60 秒时间块做
-purged blocked OOF 的 P50/P90 绝对残差分位数校准。
+purged nested blocked OOF 的 P50/P90 绝对残差分位数校准。每个外层验证块完全排除在
+对应的内层点 affine 与残差半径拟合之外，避免外层真值通过其他块的 cross-fit 残差间接
+回流；最终 72 个外层点预测仍须逐值复现 v3 OOF 结果。
 
 完整不可事后扩展的协议位于
 `data/tests/utfpr_set01_geometry_interval_v1.yaml`。它明确保留 raw NIS 失败状态，禁止把

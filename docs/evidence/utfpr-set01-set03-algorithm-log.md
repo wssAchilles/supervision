@@ -153,6 +153,31 @@ band 的 Wilson 门槛均失败；P50 加权 band 校准误差为 `0.180556`，�
 因此该 geometry-conditioned interval 不晋级、不触发 Set03，也不事后修改 band、分位数或
 fallback；当前正式速度选择继续保持 `baseline_regression`。
 
+### 3.2 候选共享校准归因预注册
+
+固定 72 事件的 paired decomposition 显示，未校准 raw estimator 上 baseline 的
+MAE/RMSE 为 `2.143059/2.732895`，优于 Kalman `.20/zero` 的
+`2.409489/2.941035`；Kalman 只在 25/72 个事件上有更小 raw 绝对误差。各自执行 purged
+OOF 逐车道 affine 后，结果反转为 baseline `1.228721/1.577704`、Kalman
+`0.813973/1.152885`，Kalman 在 52/72 个事件上更好。affine 分别降低二者 MAE
+`0.914338/1.595516`，所以最终优势不能单独归因于滤波器，而是 estimator 与候选专属
+calibration 的交互。
+
+下一项审计协议冻结在 `data/tests/utfpr_set01_shared_calibration_audit_v1.yaml`。它在相同
+purged outer folds 上比较 raw、各自 affine、baseline-shared、Kalman-shared 和等权 pooled
+shared affine。协议只读取 `predictions.jsonl.raw_speed_kmh`，以
+`(frame_start + frame_end) / (2 * 30.15)` 分块，并要求 training/validation ID 与已哈希的
+`block_metrics.json` 完全一致。baseline 与 Kalman 的 outer-training affine 组成显式 2×2
+交叉应用；pooled affine 对每个候选赋予总权重 1/2，所有比较必须逐 measurement、逐 fold、
+逐场景共享同一成功掩码。
+
+只有当 Kalman 在三个 shared 场景的总体 MAE/RMSE 均严格低于 baseline，且每个 block 的
+MAE/RMSE 均不高于 baseline（绝对浮点容差 `1e-12`）时，才记录“共享校准下仍有描述性
+优势”。同时报告 MAE 与 MSE 尺度的四格交互，RMSE 只展示各 cell，不在 RMSE 尺度计算
+交互。该结论仅限固定 Set01 72 事件和此前已选定的 `.20/zero` 候选，不构成独立或可推广的
+算法效应确认。该审计固定 `selection_eligible=false`、`may_trigger_set03=false`；
+`interval_huber` 仍不晋级。
+
 `interval_ols` 和 `interval_huber` 是正式选择冻结后的探索性诊断，不属于本轮可触发
 Set03 的参数搜索。其 Set01 OOF 结果分别为 `0.682315/0.924291` 和
 `0.685842/0.923349`（MAE/RMSE）；v3 ledger 将二者固定为 `admitted=false`、

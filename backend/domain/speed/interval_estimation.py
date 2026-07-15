@@ -281,6 +281,7 @@ class IntervalSpeedEstimate:
     tracker_ids: tuple[int, ...]
     component_id: int
     predicted_speed_kmh: float | None
+    speed_uncertainty_kmh: float | None
     velocity_mps: tuple[float, float] | None
     sample_count: int
     span_s: float
@@ -401,7 +402,8 @@ def estimate_interval_speed(
     ]
     if not all(math.isfinite(value) for value in residuals):
         return _excluded_estimate(common, IntervalSpeedExclusionReason.NON_FINITE_FIT)
-    residual_rms = math.sqrt(sum(value * value for value in residuals) / sample_count)
+    residual_sse = sum(value * value for value in residuals)
+    residual_rms = math.sqrt(residual_sse / sample_count)
     lane_scale = config.lane_speed_scale(lane_id)
     scaled_slope = slope * lane_scale
     predicted_speed_kmh = abs(scaled_slope) * 3.6
@@ -413,9 +415,27 @@ def estimate_interval_speed(
     active_stages = ["longitudinal_projection", config.method.value]
     if lane_scale != 1.0:
         active_stages.append("lane_speed_scale")
+    speed_uncertainty_kmh = None
+    if config.method is IntervalSpeedMethod.OLS and sample_count > 2:
+        time_mean = sum(timestamps) / sample_count
+        time_sum_of_squares = sum((timestamp - time_mean) ** 2 for timestamp in timestamps)
+        if (
+            residual_sse > 0.0
+            and math.isfinite(residual_sse)
+            and time_sum_of_squares > 0.0
+            and math.isfinite(time_sum_of_squares)
+        ):
+            uncertainty = (
+                math.sqrt((residual_sse / (sample_count - 2)) / time_sum_of_squares)
+                * 3.6
+                * abs(lane_scale)
+            )
+            if uncertainty > 0.0 and math.isfinite(uncertainty):
+                speed_uncertainty_kmh = uncertainty
     return IntervalSpeedEstimate(
         **common,
         predicted_speed_kmh=predicted_speed_kmh,
+        speed_uncertainty_kmh=speed_uncertainty_kmh,
         velocity_mps=velocity_mps,
         residual_rms_m=residual_rms,
         exclusion_reason=None,
@@ -430,6 +450,7 @@ def _excluded_estimate(
     return IntervalSpeedEstimate(
         **common,
         predicted_speed_kmh=None,
+        speed_uncertainty_kmh=None,
         velocity_mps=None,
         residual_rms_m=None,
         exclusion_reason=reason,

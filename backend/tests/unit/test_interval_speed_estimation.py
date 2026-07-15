@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from dataclasses import fields, replace
 from typing import Any
 
@@ -134,6 +135,101 @@ def test_ols_uses_real_timestamps_and_inclusive_frame_boundaries() -> None:
     assert estimate.sample_count == 5
     assert estimate.span_s == pytest.approx(0.6)
     assert estimate.frame_coverage == 1.0
+
+
+def test_ols_reports_classic_slope_standard_error_without_changing_point_speed() -> None:
+    observations = _observations(
+        [
+            (0, 0.0, 1.0),
+            (1, 1.0, 3.2),
+            (2, 2.0, 4.8),
+            (3, 3.0, 7.4),
+            (4, 4.0, 8.9),
+        ]
+    )
+    common: dict[str, Any] = {
+        "frame_start": 0,
+        "frame_end": 4,
+        "tracker_ids": (7,),
+        "component_id": 70,
+    }
+
+    estimate = estimate_interval_speed(
+        observations,
+        config=IntervalSpeedMethodConfig(
+            method=IntervalSpeedMethod.OLS,
+            longitudinal_axis=(1.0, 0.0),
+            min_samples=5,
+            min_span_s=4.0,
+        ),
+        **common,
+    )
+    scaled = estimate_interval_speed(
+        observations,
+        config=IntervalSpeedMethodConfig(
+            method=IntervalSpeedMethod.OLS,
+            longitudinal_axis=(1.0, 0.0),
+            min_samples=5,
+            min_span_s=4.0,
+            lane_speed_scales=(("1", 1.25),),
+        ),
+        **common,
+    )
+
+    expected_uncertainty = math.sqrt((0.232 / 3) / 10) * 3.6
+    assert estimate.predicted_speed_kmh is not None
+    assert estimate.predicted_speed_kmh.hex() == "0x1.ccccccccccccdp+2"
+    assert estimate.speed_uncertainty_kmh == pytest.approx(expected_uncertainty)
+    assert scaled.speed_uncertainty_kmh == pytest.approx(expected_uncertainty * 1.25)
+
+
+def test_slope_standard_error_is_absent_without_noise_or_ols_degrees_of_freedom() -> None:
+    noiseless = estimate_interval_speed(
+        _observations([(index, float(index), 2.0 * index) for index in range(4)]),
+        frame_start=0,
+        frame_end=3,
+        tracker_ids=(7,),
+        component_id=70,
+        config=IntervalSpeedMethodConfig(
+            method=IntervalSpeedMethod.OLS,
+            longitudinal_axis=(1.0, 0.0),
+            min_samples=4,
+            min_span_s=3.0,
+        ),
+    )
+    huber = estimate_interval_speed(
+        _observations([(index, float(index), 2.0 * index + index % 2) for index in range(4)]),
+        frame_start=0,
+        frame_end=3,
+        tracker_ids=(7,),
+        component_id=70,
+        config=IntervalSpeedMethodConfig(
+            method=IntervalSpeedMethod.HUBER,
+            longitudinal_axis=(1.0, 0.0),
+            min_samples=4,
+            min_span_s=3.0,
+        ),
+    )
+    two_samples = estimate_interval_speed(
+        _observations([(0, 0.0, 0.0), (1, 1.0, 2.1)]),
+        frame_start=0,
+        frame_end=1,
+        tracker_ids=(7,),
+        component_id=70,
+        config=IntervalSpeedMethodConfig(
+            method=IntervalSpeedMethod.OLS,
+            longitudinal_axis=(1.0, 0.0),
+            min_samples=2,
+            min_span_s=1.0,
+        ),
+    )
+
+    assert noiseless.exclusion_reason is None
+    assert noiseless.speed_uncertainty_kmh is None
+    assert huber.exclusion_reason is None
+    assert huber.speed_uncertainty_kmh is None
+    assert two_samples.exclusion_reason is None
+    assert two_samples.speed_uncertainty_kmh is None
 
 
 def test_lane_scale_changes_only_final_velocity() -> None:

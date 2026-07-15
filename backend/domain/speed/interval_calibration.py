@@ -12,6 +12,7 @@ _PROFILE_NAMES = (
     "adaptive_fusion",
     "full",
 )
+_CALIBRATION_PROFILE_NAMES = (*_PROFILE_NAMES, "interval_ols")
 _BOOTSTRAP_ITERATIONS = 10_000
 _BOOTSTRAP_SEED = 0
 
@@ -311,7 +312,7 @@ def _linear_quantile(ordered: list[float], quantile: float) -> float:
 
 
 def _validated_profile(value: object) -> str:
-    if not isinstance(value, str) or value not in _PROFILE_NAMES:
+    if not isinstance(value, str) or value not in _CALIBRATION_PROFILE_NAMES:
         raise ValueError(f"unknown calibration profile: {value}")
     return value
 

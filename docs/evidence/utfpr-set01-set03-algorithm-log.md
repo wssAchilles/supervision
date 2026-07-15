@@ -185,6 +185,40 @@ Set03 的参数搜索。其 Set01 OOF 结果分别为 `0.682315/0.924291` 和
 inverse-variance WLS 内存诊断仅得到 `0.681247/0.921686`，但 D1、D2 同时退化，且
 covariance-error Spearman 为 `-0.045`，故不实现、不晋级。
 
+### 3.3 共享校准归因结果
+
+正式审计目录为 `data/outputs/evidence/utfpr/set01_shared_calibration_audit_v1/`。
+它绑定干净 commit `443e2a2d5b332bb0e416259351fe6faef61d5204`（`git_dirty=false`）、
+配置 SHA256 `df9d8e6e1ceb4b20c5586bc8ad9d384a2e71e252d2cb8e232404b5602bcd2cc3`、
+固定队列 hash `fccfcf7e8b89e84058336968d60e45e4d6e1ae13a37f208d216dd0592648b214` 和
+V2 cache hash `052a7d129531ce3d4d04c6e9a630f926021d69d8a1bfb7a13577349f03ff362a`。
+`audit.json` SHA256 为
+`42eeadc18461a4189f38d62b736e775822f12882588ba07d3b21c229f7ce7baf`，manifest SHA256
+为 `8b4c26d53485a57f5085e32ed889f25b752860563c7939c60add8ca8a2a22437`。
+
+五个场景的固定 72 事件总体结果如下；每个场景 baseline 和 Kalman 均为 72/72
+成功，未因失败而缩小分母。
+
+| 校准场景 | baseline MAE/RMSE | Kalman `.20/zero` MAE/RMSE | Kalman 改善事件 |
+|---|---:|---:|---:|
+| raw none | 2.143059 / 2.732895 | 2.409489 / 2.941035 | 25/72 |
+| candidate own | 1.228721 / 1.577704 | 0.813973 / 1.152885 | 52/72 |
+| baseline shared | 1.228721 / 1.577704 | 0.999466 / 1.322533 | 47/72 |
+| Kalman shared | 1.332697 / 1.696599 | 0.813973 / 1.152885 | 52/72 |
+| pooled shared (等权) | 1.247531 / 1.595351 | 0.840797 / 1.193231 | 49/72 |
+
+三个 shared 场景均通过预注册 gate：Kalman 总体 MAE/RMSE 严格更低，D0–D3 每个
+block 的两项误差均不高于 baseline，且逐 measurement 成功掩码一致。四格交互为
+MAE `-0.289469`、MSE `-0.809249`（RMSE 不计算交互）；负值表示在本固定队列中，
+Kalman 相对 baseline 的误差差距并非只在其 own affine 下出现。该结果缓解了“优势完全由
+候选专属校准造成”的疑虑，但仍不能区分更广泛数据上的算法因果效应。
+
+因此，本审计只支持“固定 Set01、已选定 `.20/zero` 候选上的描述性共享校准优势”。
+`selection_eligible=false`、`may_trigger_set03=false` 保持不变；先前 raw NIS
+`P95=8.236393`、尾部 `3.9334%` 的不确定性门禁仍失败，正式主方法仍为
+`baseline_regression`。在 NIS 协议修复并重新预注册前，不得把 Kalman 结果升级为论文主结论，
+也不得打开 Set03 或锁定测试集。
+
 ## 4. Set01 误差审计
 
 审计包位于 `data/outputs/evidence/utfpr/set01_error_audit_v1/`。修正后的

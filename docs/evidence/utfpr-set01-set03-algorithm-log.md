@@ -62,15 +62,50 @@ eligible truth 101 -> frozen associated 78 -> structure/common cohort 72
 `two_point`，以及 full gap fill 为 off 或 3 source frames。covariance scale
 `{1, 2, 4}` 只用于 NIS 诊断，没有按 MAE 选择。
 
+修正候选语义后的不可覆盖 v2 run 位于
+`data/outputs/evidence/utfpr/set01_metric_development_v2/`。manifest SHA256 为
+`2b89b6d69a31a7677f063b1069635bba42f0bbf8409031edd428d548618a05ec`，ledger SHA256 为
+`8e65048284b25a699d6f6b1aa11da7facc65e1f78008e201dea2386e2fa30491`。它绑定干净 commit
+`5f309527022f86a77bace76e0c6cb9c3c7dd565d`；除 ledger 外，其余 6 个结果文件与 v1
+逐字节一致。
+
 误差最小的 Kalman 参数为 `q_low=0.20, zero`：MAE `0.813973`、RMSE
 `1.152885`、覆盖率 `1.0`。scale 1 的 NIS mean 为 `1.232004`，但 P95 为
 `6.592759`，`NIS > 9.21` 比例为 `2.7911%`，违反 `5.99` 和 `1%` 门槛，因此不晋级。
 adaptive fusion 没有候选同时改善误差并保持覆盖率；full 的最优候选也没有同时优于
 baseline 的 MAE 和 RMSE。正式选择因此保持 `baseline_regression`。
 
+允许参数的敏感性结果为：
+
+| 候选 | MAE | RMSE | coverage | 结论 |
+|---|---:|---:|---:|---|
+| Kalman `.05/zero` | 1.291319 | 2.033410 | 1.000000 | 误差不优于 baseline |
+| Kalman `.10/zero` | 0.828352 | 1.333023 | 1.000000 | D1 与 NIS 失败 |
+| Kalman `.20/zero` | 0.813973 | 1.152885 | 1.000000 | 点误差最佳，但 NIS 失败 |
+| adaptive `.20/zero` | 2.391470 | 3.692075 | 0.763889 | 误差、覆盖率和 NIS 均失败 |
+| full gap off | 1.403501 | 2.469771 | 1.000000 | q/init 对结果几乎无影响 |
+| full gap 3 | 1.400450 | 2.491676 | 1.000000 | MAE 改善 0.003，RMSE 恶化 0.022 |
+
+Kalman 的 q 从 `.05` 增至 `.20` 时误差和 NIS 尾部持续下降，但网格上限仍未通过门槛。
+`.20/two_point` 的 NIS P95 `6.297434`、尾部 `2.7311%`，略好于 `.20/zero`，但点误差
+更差。covariance scale 2 将两者的 P95/尾部压到门槛内，却同时把 NIS mean 降为
+`0.608173/0.700903`，低于允许的 1；单一倍率不能同时修复中心和重尾。
+
+`Kalman .20/zero` 的点误差改善覆盖全部预注册分层：
+
+| 分层 | baseline MAE/RMSE | Kalman MAE/RMSE |
+|---|---:|---:|
+| distance low/mid/high | 0.973/1.345, 1.285/1.480, 1.428/1.862 | 0.663/0.863, 0.783/0.996, 0.995/1.500 |
+| lane 1/2/3 | 1.303/1.614, 1.006/1.265, 1.363/1.769 | 1.045/1.567, 0.773/0.993, 0.708/0.964 |
+| age young/middle/mature | 0.968/1.189, 1.515/1.939, 1.210/1.520 | 0.565/0.823, 0.967/1.110, 0.940/1.500 |
+
+因此停止继续扩大滤波网格：当前瓶颈是误差分布重尾和不确定性模型，而不是尚未搜索的
+q、初始化或 gap-fill 组合。
+
 `interval_ols` 和 `interval_huber` 是正式选择冻结后的探索性诊断，不属于本轮可触发
 Set03 的参数搜索。其 Set01 OOF 结果分别为 `0.682315/0.924291` 和
-`0.685842/0.923349`（MAE/RMSE）；ledger 明确记录 `may_trigger_set03=false`。额外的
+`0.685842/0.923349`（MAE/RMSE）；v2 ledger 将二者固定为 `admitted=false`、
+`outside_preregistered_search_space`，并记录 `may_trigger_set03=false`。额外的
 inverse-variance WLS 内存诊断仅得到 `0.681247/0.921686`，但 D1、D2 同时退化，且
 covariance-error Spearman 为 `-0.045`，故不实现、不晋级。
 

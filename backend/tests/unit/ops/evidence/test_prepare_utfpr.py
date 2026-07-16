@@ -389,9 +389,7 @@ def test_load_utfpr_pilot_config_requires_integer_schema_version(
     schema_version: object,
 ) -> None:
     source_dir = Path("data/tests")
-    payload = yaml.safe_load(
-        (source_dir / "utfpr_evidence.yaml").read_text(encoding="utf-8")
-    )
+    payload = yaml.safe_load((source_dir / "utfpr_evidence.yaml").read_text(encoding="utf-8"))
     payload["schema_version"] = schema_version
     config_path = tmp_path / "utfpr_evidence.yaml"
     config_path.write_text(yaml.safe_dump(payload, sort_keys=False), encoding="utf-8")
@@ -422,9 +420,7 @@ def test_load_utfpr_pilot_config_rejects_non_numeric_or_non_finite_fps(
     fps_override: object,
 ) -> None:
     source_dir = Path("data/tests")
-    payload = yaml.safe_load(
-        (source_dir / "utfpr_evidence.yaml").read_text(encoding="utf-8")
-    )
+    payload = yaml.safe_load((source_dir / "utfpr_evidence.yaml").read_text(encoding="utf-8"))
     payload["protocol"]["fps_override"] = fps_override
     config_path = tmp_path / "utfpr_evidence.yaml"
     config_path.write_text(yaml.safe_dump(payload, sort_keys=False), encoding="utf-8")
@@ -469,9 +465,7 @@ def test_load_utfpr_pilot_config_rejects_protocol_semantic_drift(
     value: str,
 ) -> None:
     source_dir = Path("data/tests")
-    payload = yaml.safe_load(
-        (source_dir / "utfpr_evidence.yaml").read_text(encoding="utf-8")
-    )
+    payload = yaml.safe_load((source_dir / "utfpr_evidence.yaml").read_text(encoding="utf-8"))
     payload["protocol"][field] = value
     config_path = tmp_path / "utfpr_evidence.yaml"
     config_path.write_text(yaml.safe_dump(payload, sort_keys=False), encoding="utf-8")
@@ -488,12 +482,8 @@ def test_load_utfpr_pilot_config_rejects_legacy_radar_truth_role(
 ) -> None:
     source_dir = Path("data/tests")
     config_path = tmp_path / "utfpr_evidence.yaml"
-    config_path.write_bytes(
-        (source_dir / "utfpr_evidence.yaml").read_bytes()
-    )
-    manifest = yaml.safe_load(
-        (source_dir / "utfpr_public_assets.yaml").read_text(encoding="utf-8")
-    )
+    config_path.write_bytes((source_dir / "utfpr_evidence.yaml").read_bytes())
+    manifest = yaml.safe_load((source_dir / "utfpr_public_assets.yaml").read_text(encoding="utf-8"))
     manifest["datasets"]["utfpr"]["assets"]["Set01_video01.xml"]["role"] = (
         "official_radar_annotation"
     )
@@ -580,9 +570,7 @@ def test_load_utfpr_pilot_config_requires_adjacent_canonical_manifest(
         ),
         encoding="utf-8",
     )
-    (tmp_path / "assets.yaml").write_bytes(
-        (source_dir / "thesis_datasets.yaml").read_bytes()
-    )
+    (tmp_path / "assets.yaml").write_bytes((source_dir / "thesis_datasets.yaml").read_bytes())
 
     with pytest.raises(ValueError, match="adjacent thesis_datasets.yaml"):
         prepare_utfpr.load_utfpr_pilot_config(config_path, set_id="Set01")
@@ -817,6 +805,75 @@ def test_cli_prepares_single_frame_set01_pilot_cache(
     assert not list(tmp_path.glob(".cache.*.part"))
 
 
+def test_prepare_observation_cache_allows_locked_test_mode(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    config_path = config_dir / "utfpr_evidence.yaml"
+    config_path.write_bytes(Path("data/tests/utfpr_evidence.yaml").read_bytes())
+    (config_dir / "utfpr_public_assets.yaml").write_bytes(
+        Path("data/tests/utfpr_public_assets.yaml").read_bytes()
+    )
+    (config_dir / "thesis_datasets.yaml").write_bytes(
+        Path("data/tests/thesis_datasets.yaml").read_bytes()
+    )
+    data_root = tmp_path / "data"
+    video_path = data_root / "utfpr/Set02/Set02_video01.h264"
+    truth_path = data_root / "utfpr/Set02/Set02_video01.xml"
+    video_path.parent.mkdir(parents=True)
+    video_path.write_bytes(b"set02-video")
+    truth_path.write_bytes(b"set02-truth")
+    model_path = tmp_path / "yolo11n.pt"
+    model_path.write_bytes(b"model")
+    processor = FakeEvidenceProcessor()
+
+    class FakeFrameSource:
+        def __init__(
+            self,
+            _video_path: str,
+            max_frames: int | None = None,
+            frame_stride: int = 1,
+            fps_override: float | None = None,
+        ) -> None:
+            self.max_frames = max_frames
+
+        def frames(self) -> Iterable[VideoFrame]:
+            return iter(_observation_frames()[: self.max_frames])
+
+    monkeypatch.setattr(
+        prepare_utfpr,
+        "build_utfpr_pilot_processor",
+        lambda *args, **kwargs: processor,
+    )
+    monkeypatch.setattr(prepare_utfpr, "OpenCVVideoFrameSource", FakeFrameSource)
+    monkeypatch.setattr(
+        prepare_utfpr,
+        "_verify_and_hash_local_asset",
+        lambda path, _asset: prepare_utfpr.sha256_file(path),
+    )
+
+    output_dir = tmp_path / "cache"
+    prepare_utfpr.prepare_observation_cache(
+        config_path,
+        data_root=data_root,
+        model_path=model_path,
+        output_dir=output_dir,
+        set_id="Set02",
+        max_frames=1,
+        pilot_only=False,
+    )
+
+    manifest = json.loads((output_dir / "cache_manifest.json").read_text(encoding="utf-8"))
+    assert manifest["set_id"] == "Set02"
+    assert manifest["split"] == "test"
+    assert manifest["camera_id"] == "utfpr_set02"
+    assert manifest["clip"] == "Set02_video01.h264"
+    assert manifest["pilot_only"] is False
+    assert manifest["metric_speed_admitted"] is False
+
+
 def test_cli_prepares_set01_truth_association_bundle(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -827,9 +884,7 @@ def test_cli_prepares_set01_truth_association_bundle(
     config_path = config_dir / "utfpr_evidence.yaml"
     config_path.write_bytes(Path("data/tests/utfpr_evidence.yaml").read_bytes())
     asset_manifest_path = config_dir / "utfpr_public_assets.yaml"
-    asset_manifest_path.write_bytes(
-        Path("data/tests/utfpr_public_assets.yaml").read_bytes()
-    )
+    asset_manifest_path.write_bytes(Path("data/tests/utfpr_public_assets.yaml").read_bytes())
     expected_video_hash = hashlib.sha256(b"set01-video").hexdigest()
     asset_manifest = yaml.safe_load(asset_manifest_path.read_text(encoding="utf-8"))
     asset_manifest["datasets"]["utfpr"]["assets"]["Set01_video01.h264"]["sha256"] = (
@@ -897,12 +952,8 @@ def test_cli_prepares_set01_truth_association_bundle(
                 "split": "dev",
                 "camera_id": "utfpr_set01",
                 "model_hash": sha256_file(model_path),
-                "video_hash": sha256_file(
-                    data_root / "utfpr/Set01/Set01_video01.h264"
-                ),
-                "truth_hash": sha256_file(
-                    data_root / "utfpr/Set01/Set01_video01.xml"
-                ),
+                "video_hash": sha256_file(data_root / "utfpr/Set01/Set01_video01.h264"),
+                "truth_hash": sha256_file(data_root / "utfpr/Set01/Set01_video01.xml"),
                 "calibration_config_hash": sha256_file(_config_path),
                 "detector_config": {
                     "model_name": model_path.name,
@@ -949,9 +1000,7 @@ def test_cli_prepares_set01_truth_association_bundle(
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     truths = load_truth_events_csv(output_dir / "truth_events.csv")
     associations = load_ground_truth_associations_csv(output_dir / "associations.csv")
-    association_manifest = load_ground_truth_association_manifest(
-        output_dir / "associations.csv"
-    )
+    association_manifest = load_ground_truth_association_manifest(output_dir / "associations.csv")
     with (output_dir / "audit" / "association_sample.csv").open(
         newline="",
         encoding="utf-8",
@@ -993,9 +1042,7 @@ def test_cli_rebuilds_set01_bundle_from_frozen_observation_cache(
     config_path = config_dir / "utfpr_evidence.yaml"
     config_path.write_bytes(Path("data/tests/utfpr_evidence.yaml").read_bytes())
     asset_manifest_path = config_dir / "utfpr_public_assets.yaml"
-    asset_manifest_path.write_bytes(
-        Path("data/tests/utfpr_public_assets.yaml").read_bytes()
-    )
+    asset_manifest_path.write_bytes(Path("data/tests/utfpr_public_assets.yaml").read_bytes())
     expected_video_hash = hashlib.sha256(b"set01-video").hexdigest()
     asset_manifest = yaml.safe_load(asset_manifest_path.read_text(encoding="utf-8"))
     asset_manifest["datasets"]["utfpr"]["assets"]["Set01_video01.h264"]["sha256"] = (
@@ -1019,9 +1066,7 @@ def test_cli_rebuilds_set01_bundle_from_frozen_observation_cache(
     model_path = tmp_path / "yolo11n.pt"
     model_path.write_bytes(b"model")
     config_payload = yaml.safe_load(config_path.read_text(encoding="utf-8"))
-    reusable_cache_config_sha256 = config_payload["observation"][
-        "reusable_cache_config_sha256"
-    ]
+    reusable_cache_config_sha256 = config_payload["observation"]["reusable_cache_config_sha256"]
     source_cache = tmp_path / "source-cache"
     source_cache_hash = write_observation_cache(
         source_cache,
@@ -1391,10 +1436,7 @@ def test_cli_rejects_source_observation_cache_with_max_frames(
             ]
         )
 
-    assert (
-        "--max-frames cannot be used with --source-observation-cache"
-        in capsys.readouterr().err
-    )
+    assert "--max-frames cannot be used with --source-observation-cache" in capsys.readouterr().err
 
 
 def test_bundle_publish_does_not_clobber_concurrent_empty_directory(

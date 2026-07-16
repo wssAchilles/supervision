@@ -11,7 +11,7 @@ import stat
 import tempfile
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import islice
 from pathlib import Path
 from typing import Any, Protocol
@@ -153,11 +153,9 @@ class EvidenceObservationProcessor(Protocol):
         frames: Iterable[VideoFrame],
         *,
         reset_evidence_geometry_state: bool = True,
-    ) -> object:
-        ...
+    ) -> object: ...
 
-    def evidence_observations(self) -> list[dict[str, object]]:
-        ...
+    def evidence_observations(self) -> list[dict[str, object]]: ...
 
 
 def _validate_utfpr_config_schema(payload: Mapping[str, Any]) -> None:
@@ -173,11 +171,7 @@ def _validate_utfpr_config_schema(payload: Mapping[str, Any]) -> None:
 def _validate_utfpr_protocol(payload: Mapping[str, Any]) -> float:
     protocol = _mapping(payload.get("protocol"), "UTFPR protocol")
     eligible_cohort = protocol.get("eligible_cohort")
-    loop_speed = (
-        eligible_cohort.get("loop_speed")
-        if isinstance(eligible_cohort, Mapping)
-        else None
-    )
+    loop_speed = eligible_cohort.get("loop_speed") if isinstance(eligible_cohort, Mapping) else None
     if (
         set(protocol)
         != {
@@ -202,8 +196,7 @@ def _validate_utfpr_protocol(payload: Mapping[str, Any]) -> float:
         or eligible_cohort.get("sema") is not False
         or not isinstance(loop_speed, Mapping)
         or set(loop_speed) != {"source_schema", "physical_meaning", "validity"}
-        or loop_speed.get("source_schema")
-        != "legacy_xml_radar_element_speed_attribute"
+        or loop_speed.get("source_schema") != "legacy_xml_radar_element_speed_attribute"
         or loop_speed.get("physical_meaning") != "inductive_loop_scalar_speed"
         or loop_speed.get("validity") != "present_numeric_finite_non_negative"
     ):
@@ -307,10 +300,7 @@ def load_utfpr_pilot_config(config_path: Path, *, set_id: str) -> UTFPRPilotConf
     if reusable_cache_config_sha256 is not None and (
         not isinstance(reusable_cache_config_sha256, str)
         or len(reusable_cache_config_sha256) != 64
-        or any(
-            character not in "0123456789abcdef"
-            for character in reusable_cache_config_sha256
-        )
+        or any(character not in "0123456789abcdef" for character in reusable_cache_config_sha256)
     ):
         raise ValueError("UTFPR reusable cache config SHA256 must be lowercase hex")
     if observation.get("calibration_mode") != "utfpr_pixel_proxy":
@@ -509,12 +499,32 @@ def prepare_observation_cache(
     output_dir: Path,
     set_id: str = "Set01",
     max_frames: int | None = None,
+    pilot_only: bool = True,
 ) -> str:
     if max_frames is not None and max_frames <= 0:
         raise ValueError("max_frames must be positive")
     if output_dir.exists() or output_dir.is_symlink():
         raise ValueError(f"output already exists: {output_dir}")
-    config = load_utfpr_pilot_config(config_path, set_id=set_id)
+    if pilot_only:
+        config = load_utfpr_pilot_config(config_path, set_id=set_id)
+    else:
+        if set_id not in {"Set02", "Set04", "Set05"}:
+            raise ValueError("non-pilot preparation is restricted to locked test sets")
+        runtime = load_utfpr_pilot_config(config_path, set_id="Set01")
+        selected = next(
+            item
+            for item in load_utfpr_dataset_sets(config_path, split="test")
+            if item.set_id == set_id
+        )
+        config = replace(
+            runtime,
+            set_id=selected.set_id,
+            split=selected.split,
+            camera_id=selected.camera_id,
+            pilot_only=False,
+            video_asset=selected.video_asset,
+            truth_asset=selected.truth_asset,
+        )
     if model_path.name != config.model_name:
         raise ValueError(f"model file name must be {config.model_name}")
     video_path = data_root / config.video_asset.local_path
@@ -580,7 +590,7 @@ def prepare_observation_cache(
             "tracker_config": {"type": "ByteTrack", "frame_rate": config.fps_override},
             "frame_range": [first_frame_index, last_frame_index],
             "command": "python -m ops.evidence.prepare_utfpr",
-            "pilot_only": True,
+            "pilot_only": pilot_only,
             "calibration_source": "utfpr_pixel_proxy",
             "calibration_mode": "utfpr_pixel_proxy",
             "metric_speed_admitted": False,
@@ -791,10 +801,7 @@ def _open_directory_nofollow(path: Path) -> int:
         raise ValueError(f"observation cache must be a regular directory: {path}")
     absolute_path = Path(os.path.abspath(path))
     flags = (
-        os.O_RDONLY
-        | os.O_NOFOLLOW
-        | getattr(os, "O_DIRECTORY", 0)
-        | getattr(os, "O_CLOEXEC", 0)
+        os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0)
     )
     descriptor: int | None = None
     try:
@@ -870,9 +877,7 @@ def _association_audit_selection_key(
     *,
     seed: int,
 ) -> tuple[str, str]:
-    identity = "\x1f".join(
-        (truth.dataset_id, truth.clip, truth.camera_id, truth.measurement_id)
-    )
+    identity = "\x1f".join((truth.dataset_id, truth.clip, truth.camera_id, truth.measurement_id))
     digest = hashlib.sha256(f"{seed}\x1f{identity}".encode()).hexdigest()
     return digest, identity
 
@@ -930,9 +935,7 @@ def _validate_set01_bundle_cache_manifest(
         type(source_config_hash) is not str
         or source_config_hash not in allowed_source_config_hashes
     ):
-        raise ValueError(
-            "UTFPR bundle cache calibration_config_hash differs from frozen contract"
-        )
+        raise ValueError("UTFPR bundle cache calibration_config_hash differs from frozen contract")
     detector_config = manifest.get("detector_config")
     if not isinstance(detector_config, Mapping):
         raise ValueError("UTFPR bundle cache detector_config must be a mapping")

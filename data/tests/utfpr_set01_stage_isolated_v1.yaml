@@ -1,0 +1,41 @@
+schema_version: 2
+dataset_id: utfpr
+set_id: Set01
+split: dev
+
+inputs:
+  bundle_manifest_path: data/cache/evidence/utfpr/Set01/pilot_bundle_protocol_v3_dev_v1/bundle_manifest.json
+  bundle_manifest_sha256: b4c4246ea37aad142f6bf1edfc377757a32d602217951a98c3464e23247de20f
+  truth_events_path: data/cache/evidence/utfpr/Set01/pilot_bundle_protocol_v3_dev_v1/truth_events.csv
+  truth_events_sha256: 56923c408f78493d130bf8cc6b2bf48c766b0bdbc1a4e17821378863a78d5ade
+  associations_path: data/cache/evidence/utfpr/Set01/pilot_bundle_protocol_v3_dev_v1/associations.csv
+  association_artifact_hash: 30b86d13f900c8c8c5c40c8a499263d417523877dc6071dc8a3357c3253fc0eb
+  metric_cache_path: data/cache/evidence/utfpr/Set01/metric_observation_v2_v1
+  metric_cache_hash: 052a7d129531ce3d4d04c6e9a630f926021d69d8a1bfb7a13577349f03ff362a
+  metric_observation_projection_hash: 6c01161f5e1006d5d99c1bbb8ee88e3cedb089ae65468a2d12e795263d2a9f75
+  point_calibration_path: data/outputs/evidence/utfpr/set01_point_calibration_replay/point_calibration.json
+  point_calibration_sha256: 9e40d2d16076f835ec50bb446449ea069d01c5fa3ea5e4dc24d8139fa8a15280
+  point_calibration_hash: dcdb1f8aa4248c4d8149db8d075c027505d543cfc609a82f6d08f9f6bd749576
+  local_asset_receipt_path: data/cache/evidence/local_sync/main_1a31d7c_set01_set03_v1/manifest.json
+  local_asset_receipt_sha256: 02e60109e8407bc7f845b589e545376c1be90db9bd1936c24d4339909d762826
+
+fixed_queue:
+  eligible_truth_count: 101
+  frozen_associated_count: 78
+  common_cohort_count: 72
+  measurement_ids_hash: fccfcf7e8b89e84058336968d60e45e4d6e1ae13a37f208d216dd0592648b214
+
+protocol:
+  fps: 30.15
+  distance_thresholds_m: [8.424386653777736, 8.823666832684635]
+  track_age_thresholds_source_frames: [0.0, 4.0]
+
+candidate_protocol:
+  id: utfpr_stage_isolated_v1
+  speed_lineage_schema_version: 1
+  stage_boundary_contract_hash: bd3255795e48487bc64bbeba23879789c94fff26a56f383afb15f192e1e96722
+  uncertainty_model_id: offline_covariance_delta_method_v1
+  uncertainty_formula_hash: ef90c0c745245fe3cf5af0b5fb63f4e35e4ae1d419b60d35f3ba2d0744c95b70
+  uncertainty_calibration_split: set01_60s_block_oof
+
+output_path: data/outputs/evidence/utfpr/set01_stage_isolated_v1

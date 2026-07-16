@@ -6,6 +6,7 @@ from ops.evidence.utfpr.metric_development.runner import (
     development_candidates,
     predict_interval_candidate,
     run_set01_metric_development,
+    stage_isolated_candidates,
 )
 
 __all__ = [
@@ -16,4 +17,5 @@ __all__ = [
     "development_candidates",
     "predict_interval_candidate",
     "run_set01_metric_development",
+    "stage_isolated_candidates",
 ]

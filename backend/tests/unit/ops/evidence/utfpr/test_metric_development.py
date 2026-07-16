@@ -5,6 +5,7 @@ import inspect
 import json
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from domain.speed.evidence import SpeedGroundTruthEvent
@@ -26,6 +27,7 @@ from ops.evidence.utfpr.metric_development.runner import (
     predict_interval_candidate,
     run_set01_metric_development,
     select_development_recommendation,
+    stage_isolated_candidates,
 )
 
 _QUEUE_HASH = "f" * 64
@@ -49,6 +51,32 @@ def test_prediction_api_is_gt_blind_and_candidate_grid_is_exact() -> None:
     assert len(candidates) == 27
     assert all(row.gap_fill_source_frames == 0 for row in by_kind[CandidateKind.KALMAN])
     assert all(row.gap_fill_source_frames == 0 for row in by_kind[CandidateKind.ADAPTIVE_FUSION])
+    assert (
+        metric_runner.canonical_hash([metric_runner._candidate_mapping(row) for row in candidates])
+        == "223f40737bcdd986b9b4b17b9943c065b65baa9953da7f5b9c8f05b5530c7eec"
+    )
+
+
+def test_stage_isolated_candidate_grid_has_exact_19_offline_policies() -> None:
+    candidates = stage_isolated_candidates()
+    by_kind = {kind: [row for row in candidates if row.kind is kind] for kind in CandidateKind}
+
+    assert len(candidates) == 19
+    assert len(by_kind[CandidateKind.BASELINE]) == 1
+    assert len(by_kind[CandidateKind.KALMAN]) == 6
+    assert len(by_kind[CandidateKind.FULL]) == 12
+    assert not by_kind[CandidateKind.ADAPTIVE_FUSION]
+    assert not by_kind[CandidateKind.INTERVAL_OLS]
+    assert not by_kind[CandidateKind.INTERVAL_HUBER]
+    assert {row.speed_source_policy for row in by_kind[CandidateKind.BASELINE]} == {"raw_position"}
+    assert {row.speed_source_policy for row in by_kind[CandidateKind.KALMAN]} == {
+        "filtered_velocity"
+    }
+    assert {row.speed_source_policy for row in by_kind[CandidateKind.FULL]} == {
+        "reconstructed_position"
+    }
+    assert sum(row.gap_fill_source_frames == 0 for row in by_kind[CandidateKind.FULL]) == 6
+    assert sum(row.gap_fill_source_frames == 3 for row in by_kind[CandidateKind.FULL]) == 6
 
 
 def test_interval_prediction_keeps_fixed_denominator_and_rejects_nonunique_lanes() -> None:
@@ -140,6 +168,60 @@ def test_profile_aggregation_uses_uncalibrated_speed_and_rejects_unfrozen_lane()
     assert predictions[0].calibrated_speed_kmh == pytest.approx(27.0)
     assert predictions[1].status == "rejected"
     assert predictions[1].reason == "unfrozen_lane"
+
+
+def test_stage_profile_aggregation_requires_lineage_and_counts_selected_sources() -> None:
+    queue = _queue(1)
+    observations = _window_rows(1, 0, lane_id="1")
+    candidate = next(
+        row for row in stage_isolated_candidates() if row.kind is CandidateKind.BASELINE
+    )
+
+    def report(frame_index: int, raw_speed: float, source: str) -> dict[str, object]:
+        return {
+            "frame_index": frame_index,
+            "active_tracks": [
+                {
+                    "tracker_id": 1,
+                    "lane_id": "1",
+                    "physics_valid": True,
+                    "raw_position_speed_kmh": raw_speed,
+                    "filtered_velocity_speed_kmh": None,
+                    "reconstructed_position_speed_kmh": None,
+                    "final_speed_kmh": raw_speed + 3.0,
+                    "metric_speed_source": source,
+                    "speed_window_frame_start": 0,
+                    "speed_window_frame_end": frame_index + 1,
+                    "speed_window_duration_s": (frame_index + 1) / 30.15,
+                    "uncalibrated_speed_kmh": raw_speed,
+                    "speed_calibration_applied": True,
+                    "point_calibration_hash": _POINT_HASH,
+                }
+            ],
+        }
+
+    prediction = aggregate_profile_predictions(
+        queue,
+        observations,
+        (report(0, 10.0, "raw_position"), report(1, 14.0, "raw_position")),
+        candidate=candidate,
+        lane_affines={"1": (1.0, 3.0)},
+        point_calibration_hash=_POINT_HASH,
+    )[0]
+    invalid = aggregate_profile_predictions(
+        queue,
+        observations,
+        (report(0, 10.0, "filtered_velocity"),),
+        candidate=candidate,
+        lane_affines={"1": (1.0, 3.0)},
+        point_calibration_hash=_POINT_HASH,
+    )[0]
+
+    assert prediction.status == "success"
+    assert prediction.raw_speed_kmh == pytest.approx(12.0)
+    assert prediction.speed_source_counts == {"raw_position": 2}
+    assert invalid.status == "failed"
+    assert invalid.reason == "invalid_metric_speed_lineage"
 
 
 def test_prediction_contract_rejects_duplicate_or_missing_queue_records() -> None:
@@ -241,6 +323,44 @@ def test_oof_projects_truth_superset_and_rejects_duplicate_or_missing_queue_trut
         evaluate_oof_candidate(queue, predictions, observations, (*truths, truths[0]))
     with pytest.raises(ValueError, match="missing fixed-queue truth"):
         evaluate_oof_candidate(queue, predictions, observations, truths[:-1])
+
+
+def test_stage_scoring_uses_frozen_affine_without_candidate_specific_refit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    queue = _queue(2)
+    truths = tuple(
+        _truth(window, gt_speed_kmh=20.0 + index, lane_id="1")
+        for index, window in enumerate(queue.eligible_windows)
+    )
+    predictions = tuple(
+        DevelopmentPrediction.success(
+            candidate_id="baseline_regression",
+            window=window,
+            lane_id="1",
+            raw_speed_kmh=100.0,
+            calibrated_speed_kmh=truths[index].gt_speed_kmh + 1.0,
+            point_calibration_hash=_POINT_HASH,
+            speed_source_counts={"raw_position": 1},
+        )
+        for index, window in enumerate(queue.eligible_windows)
+    )
+    monkeypatch.setattr(
+        metric_runner,
+        "_fit_oof_affine",
+        lambda *_args, **_kwargs: pytest.fail("stage scoring refit the lane affine"),
+    )
+
+    result = metric_runner.evaluate_frozen_calibration_candidate(
+        queue,
+        predictions,
+        truths,
+    )
+
+    assert result.pooled_metrics["mae_kmh"] == pytest.approx(1.0)
+    assert result.pooled_metrics["rmse_kmh"] == pytest.approx(1.0)
+    assert result.pooled_metrics["coverage"] == 1.0
+    assert result.folds == ()
 
 
 def test_only_full_profile_aggregates_connected_child_tracklet_speed() -> None:
@@ -446,6 +566,38 @@ def test_nis_diagnostics_do_not_count_post_window_observations() -> None:
     assert scoped["scales"]["1"]["sample_count"] == 15
 
 
+def test_post_gate_nis_uses_explicit_replay_admission_and_rejection() -> None:
+    queue = _queue(1)
+    candidate = next(row for row in stage_isolated_candidates() if row.kind is CandidateKind.KALMAN)
+    reports = (
+        {
+            "frame_index": 1,
+            "active_tracks": [{"tracker_id": 1, "innovation_nis": 2.0, "rejection_reason": None}],
+        },
+        {
+            "frame_index": 2,
+            "active_tracks": [
+                {
+                    "tracker_id": 1,
+                    "innovation_nis": 10.0,
+                    "rejection_reason": "mahalanobis_gate",
+                }
+            ],
+        },
+        {
+            "frame_index": 16,
+            "active_tracks": [{"tracker_id": 1, "innovation_nis": 999.0, "rejection_reason": None}],
+        },
+    )
+
+    result = metric_runner.build_post_gate_nis(candidate, queue, reports)
+
+    assert result["admitted"]["sample_count"] == 1
+    assert result["admitted"]["mean"] == 2.0
+    assert result["rejected"]["sample_count"] == 1
+    assert result["rejected"]["mean"] == 10.0
+
+
 def test_set01_runner_publishes_exact_hashed_outputs_without_overwrite(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -577,6 +729,59 @@ def test_set01_manifest_includes_repository_provenance(
     assert captured["random_seed"] == 0
 
 
+def test_stage_runner_publishes_frozen_lineage_and_separate_nis_contracts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config_path = tmp_path / "stage.yaml"
+    config_path.write_text(
+        _stage_development_config_yaml("e" * 64),
+        encoding="utf-8",
+    )
+    payloads = {
+        "structure_queue.json": b"{}\n",
+        "predictions.jsonl": b"",
+        "candidate_metrics.json": b"{}\n",
+        "block_metrics.json": b"{}\n",
+        "stratified_metrics.json": b"{}\n",
+        "nis_pre_gate.json": b'{"pre":true}\n',
+        "nis_post_gate.json": b'{"post":true}\n',
+        "lineage_audit.json": b'{"candidates":{}}\n',
+        "ledger.json": b"{}\n",
+    }
+    monkeypatch.setattr(metric_runner, "_build_development_outputs", lambda _config: payloads)
+    monkeypatch.setattr(
+        metric_runner,
+        "repository_provenance",
+        lambda *_args, **_kwargs: {
+            "git_commit": "b" * 40,
+            "git_dirty": True,
+            "dependency_lock_hash": "c" * 64,
+            "configuration_hash": "d" * 64,
+            "dataset_file_hashes": {},
+            "command": "stage-command",
+            "random_seed": 0,
+            "observation_cache_hash": "a" * 64,
+        },
+    )
+
+    output_dir = run_set01_metric_development(config_path, tmp_path)
+    manifest = json.loads((output_dir / "manifest.json").read_text(encoding="utf-8"))
+
+    assert {path.name for path in output_dir.iterdir()} == {"manifest.json", *payloads}
+    assert manifest["schema_version"] == 2
+    assert manifest["candidate_count"] == 19
+    assert manifest["stage_boundary_contract_hash"] == metric_runner._STAGE_BOUNDARY_CONTRACT_HASH
+    assert manifest["local_asset_receipt_sha256"] == "e" * 64
+    assert (
+        manifest["pre_gate_nis_hash"] == hashlib.sha256(payloads["nis_pre_gate.json"]).hexdigest()
+    )
+    assert (
+        manifest["post_gate_nis_hash"] == hashlib.sha256(payloads["nis_post_gate.json"]).hexdigest()
+    )
+    assert "uncertainty_model_id" not in manifest
+
+
 def test_bundle_model_provenance_is_bound_to_manifest_hash(tmp_path: Path) -> None:
     bundle_manifest = tmp_path / "bundle_manifest.json"
     model_hash = "f" * 64
@@ -668,6 +873,206 @@ def test_point_calibration_source_must_match_v2_cache_source_and_geometry() -> N
         changed = {"fit_source": {**artifact["fit_source"], field_name: value}}
         with pytest.raises(ValueError, match="point calibration source differs from metric cache"):
             metric_runner._validate_point_calibration_source(changed, cache_manifest)
+
+
+def test_stage_config_and_local_asset_receipt_are_hash_bound_and_set_scoped(
+    tmp_path: Path,
+) -> None:
+    asset = tmp_path / "data/cache/evidence/utfpr/Set01/asset.bin"
+    asset.parent.mkdir(parents=True)
+    asset.write_bytes(b"set01")
+    receipt_path = (
+        tmp_path / "data/cache/evidence/local_sync/main_1a31d7c_set01_set03_v1/manifest.json"
+    )
+    receipt_path.parent.mkdir(parents=True)
+    unsigned = {
+        "actual_file_count": 1,
+        "actual_total_bytes": asset.stat().st_size,
+        "entries": [
+            {
+                "relative_path": "data/cache/evidence/utfpr/Set01/asset.bin",
+                "size_bytes": asset.stat().st_size,
+                "sha256": hashlib.sha256(asset.read_bytes()).hexdigest(),
+            }
+        ],
+        "forbidden_reference_strings": ["data/utfpr/Set02/path-string-only"],
+    }
+    receipt_hash = metric_runner.canonical_hash(unsigned)
+    receipt_path.write_text(
+        json.dumps({**unsigned, "receipt_sha256": receipt_hash}),
+        encoding="utf-8",
+    )
+    config_path = tmp_path / "stage.yaml"
+    config_path.write_text(
+        _stage_development_config_yaml(receipt_hash),
+        encoding="utf-8",
+    )
+    config = metric_runner._load_development_config(config_path, tmp_path)
+
+    metric_runner._verify_local_asset_receipt(config)
+
+    assert config.schema_version == 2
+    assert config.candidate_protocol_id == "utfpr_stage_isolated_v1"
+    assert config.stage_boundary_contract_hash == metric_runner._STAGE_BOUNDARY_CONTRACT_HASH
+
+    forbidden = {
+        **unsigned,
+        "entries": [
+            {
+                **unsigned["entries"][0],
+                "relative_path": "data/cache/evidence/utfpr/Set02/never-open.bin",
+            }
+        ],
+    }
+    forbidden_hash = metric_runner.canonical_hash(forbidden)
+    receipt_path.write_text(
+        json.dumps({**forbidden, "receipt_sha256": forbidden_hash}),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="forbidden UTFPR test set"):
+        metric_runner._verify_local_asset_receipt(
+            replace(config, local_asset_receipt_sha256=forbidden_hash)
+        )
+
+
+def test_stage_build_produces_19_candidates_on_fixed_72_queue(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config_path = tmp_path / "stage.yaml"
+    config_path.write_text(_stage_development_config_yaml("e" * 64), encoding="utf-8")
+    config = metric_runner._load_development_config(config_path, tmp_path)
+    times = tuple(
+        block_start + offset for block_start in (10.0, 70.0, 130.0, 190.0) for offset in range(18)
+    )
+    queue = replace(
+        _queue_at_times(times),
+        eligible_truth_count=101,
+        frozen_associated_count=78,
+        measurement_ids_hash="a" * 64,
+    )
+    observations = tuple(
+        _single_observation(window, lane_id="1") for window in queue.eligible_windows
+    )
+    queue_truths = tuple(
+        replace(
+            _truth(window, gt_speed_kmh=20.0, lane_id="1"),
+            eligible_group="Set01",
+        )
+        for window in queue.eligible_windows
+    )
+    extra_truths = tuple(
+        replace(
+            _truth(
+                FrozenAssociationWindow(
+                    dataset_id="utfpr",
+                    clip="Set01_video01.h264",
+                    camera_id="utfpr_set01",
+                    measurement_id=f"extra-{index}",
+                    frame_start=8000 + index,
+                    frame_end=8000 + index,
+                    tracker_id=8000 + index,
+                    component_id=8000 + index,
+                ),
+                gt_speed_kmh=20.0,
+                lane_id="1",
+            ),
+            eligible_group="Set01",
+        )
+        for index in range(29)
+    )
+    cache = SimpleNamespace(
+        observations=observations,
+        manifest={
+            "set_id": "Set01",
+            "split": "dev",
+            "metric_observation_projection_hash": "a" * 64,
+        },
+    )
+
+    def fake_replay(
+        _observations: object,
+        *,
+        speed_source_policy: str,
+        **_kwargs: object,
+    ) -> SimpleNamespace:
+        reports = []
+        for row in observations:
+            selected_field = {
+                "raw_position": "raw_position_speed_kmh",
+                "filtered_velocity": "filtered_velocity_speed_kmh",
+                "reconstructed_position": "reconstructed_position_speed_kmh",
+            }[speed_source_policy]
+            track = {
+                "tracker_id": row.tracker_id,
+                "lane_id": "1",
+                "physics_valid": True,
+                "raw_position_speed_kmh": None,
+                "filtered_velocity_speed_kmh": None,
+                "reconstructed_position_speed_kmh": None,
+                "final_speed_kmh": 20.0,
+                "metric_speed_source": speed_source_policy,
+                "speed_window_frame_start": max(0, row.frame_index - 1),
+                "speed_window_frame_end": row.frame_index,
+                "speed_window_duration_s": 1 / 30.15,
+                "uncalibrated_speed_kmh": 20.0,
+                "speed_calibration_applied": True,
+                "point_calibration_hash": "a" * 64,
+                "innovation_nis": 2.0,
+                "rejection_reason": None,
+            }
+            track[selected_field] = 20.0
+            reports.append({"frame_index": row.frame_index, "active_tracks": [track]})
+        return SimpleNamespace(
+            reports=reports,
+            speed_lineage_schema_version=1,
+            stage_boundary_contract_hash=metric_runner._STAGE_BOUNDARY_CONTRACT_HASH,
+        )
+
+    monkeypatch.setattr(metric_runner, "_verify_local_asset_receipt", lambda _config: None)
+    monkeypatch.setattr(metric_runner, "sha256_file", lambda _path: "a" * 64)
+    monkeypatch.setattr(metric_runner, "association_artifact_hash", lambda _path: "a" * 64)
+    monkeypatch.setattr(
+        metric_runner,
+        "load_truth_events_csv",
+        lambda _path: (*queue_truths, *extra_truths),
+    )
+    monkeypatch.setattr(metric_runner, "load_ground_truth_associations_csv", lambda _path: ())
+    monkeypatch.setattr(metric_runner, "load_metric_observation_cache", lambda *_a, **_k: cache)
+    monkeypatch.setattr(
+        metric_runner,
+        "load_point_calibration_artifact",
+        lambda *_a, **_k: {},
+    )
+    monkeypatch.setattr(metric_runner, "_validate_point_calibration_source", lambda *_a: None)
+    monkeypatch.setattr(
+        metric_runner, "_artifact_lane_affines", lambda _artifact: {"1": (1.0, 0.0)}
+    )
+    monkeypatch.setattr(metric_runner, "freeze_association_windows", lambda *_a: ())
+    monkeypatch.setattr(metric_runner, "build_structure_evaluation_queue", lambda *_a: queue)
+    monkeypatch.setattr(metric_runner, "replay_metric_observations_v2", fake_replay)
+    monkeypatch.setattr(
+        metric_runner,
+        "build_nis_diagnostics",
+        lambda candidate, *_a: (
+            {"applicable": False, "reason": "not_applicable"}
+            if candidate.kind is CandidateKind.BASELINE
+            else _passing_nis()
+        ),
+    )
+
+    outputs = metric_runner._build_development_outputs(config)
+    metrics = json.loads(outputs["candidate_metrics.json"])
+    lineage = json.loads(outputs["lineage_audit.json"])
+
+    assert set(outputs) == metric_runner._STAGE_ISOLATED_OUTPUT_FILES
+    assert len(metrics["candidates"]) == 19
+    assert metrics["denominator"] == 72
+    assert lineage["fixed_denominator"] == 72
+    assert lineage["stage_boundary_contract_hash"] == metric_runner._STAGE_BOUNDARY_CONTRACT_HASH
+    assert lineage["candidates"]["baseline_regression"]["speed_source_counts"] == {
+        "raw_position": 72
+    }
 
 
 def _queue(count: int) -> StructureEvaluationQueue:
@@ -764,6 +1169,48 @@ protocol:
   distance_thresholds_m: [8.4, 8.8]
   track_age_thresholds_source_frames: [0.0, 4.0]
 output_path: outputs/set01_metric_development_v1
+"""
+
+
+def _stage_development_config_yaml(receipt_hash: str) -> str:
+    digest = "a" * 64
+    return f"""\
+schema_version: 2
+dataset_id: utfpr
+set_id: Set01
+split: dev
+inputs:
+  bundle_manifest_path: data/cache/evidence/utfpr/Set01/bundle_manifest.json
+  bundle_manifest_sha256: {digest}
+  truth_events_path: data/cache/evidence/utfpr/Set01/truth_events.csv
+  truth_events_sha256: {digest}
+  associations_path: data/cache/evidence/utfpr/Set01/associations.csv
+  association_artifact_hash: {digest}
+  metric_cache_path: data/cache/evidence/utfpr/Set01/metric_observation_v2_v1
+  metric_cache_hash: {digest}
+  metric_observation_projection_hash: {digest}
+  point_calibration_path: data/outputs/evidence/utfpr/Set01/point_calibration.json
+  point_calibration_sha256: {digest}
+  point_calibration_hash: {digest}
+  local_asset_receipt_path: data/cache/evidence/local_sync/main_1a31d7c_set01_set03_v1/manifest.json
+  local_asset_receipt_sha256: {receipt_hash}
+fixed_queue:
+  eligible_truth_count: 101
+  frozen_associated_count: 78
+  common_cohort_count: 72
+  measurement_ids_hash: {digest}
+protocol:
+  fps: 30.15
+  distance_thresholds_m: [8.4, 8.8]
+  track_age_thresholds_source_frames: [0.0, 4.0]
+candidate_protocol:
+  id: utfpr_stage_isolated_v1
+  speed_lineage_schema_version: 1
+  stage_boundary_contract_hash: {metric_runner._STAGE_BOUNDARY_CONTRACT_HASH}
+  uncertainty_model_id: {metric_runner._UNCERTAINTY_MODEL_ID}
+  uncertainty_formula_hash: {metric_runner._UNCERTAINTY_FORMULA_HASH}
+  uncertainty_calibration_split: set01_60s_block_oof
+output_path: outputs/set01_stage_isolated_v1
 """
 
 

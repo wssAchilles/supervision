@@ -15,6 +15,7 @@ from domain.speed.filters import max_speed_filter, min_displacement_filter
 from domain.speed.kalman import (
     ConstantAccelerationKalmanFilter2D,
     KalmanFilter2D,
+    KalmanState,
     MetricGroundSpeedFilter,
     kalman_config_for_motion_profile,
 )
@@ -869,6 +870,29 @@ class SpeedEstimator:
 
     def get_record(self, tracker_id: int) -> SpeedRecord | None:
         return self._latest_records.get(tracker_id)
+
+    def get_filtered_kalman_state(
+        self,
+        tracker_id: int,
+        *,
+        timestamp_sec: float | None = None,
+    ) -> KalmanState | None:
+        kalman_filter = self._kalman_filters.get(tracker_id)
+        if timestamp_sec is not None and (
+            kalman_filter is None
+            or kalman_filter._last_timestamp is None
+            or not math.isclose(
+                kalman_filter._last_timestamp,
+                timestamp_sec,
+                rel_tol=0.0,
+                abs_tol=1e-12,
+            )
+        ):
+            return None
+        state = kalman_filter.state if kalman_filter is not None else None
+        if state is None:
+            return None
+        return replace(state, covariance=state.covariance.copy())
 
     def get_all_records(self) -> dict[int, SpeedRecord]:
         return dict(self._latest_records)

@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import json
+import math
 from copy import deepcopy
 from dataclasses import replace
 
+import numpy as np
 import pytest
+from domain.speed.estimator import SpeedEstimator
 from domain.speed.evidence import SpeedExperimentProfile
 from domain.speed.interval_estimation import MetricObservationV2
 from domain.speed.kalman import (
@@ -13,6 +16,7 @@ from domain.speed.kalman import (
     MeasurementNoise,
 )
 from ops.evidence.utfpr.metric_replay import (
+    STAGE_BOUNDARY_CONTRACT_HASH,
     MetricReplayResult,
     MetricReplayTuning,
     apply_frozen_lane_affines,
@@ -23,6 +27,7 @@ from ops.evidence.utfpr.metric_replay import (
 def _observation(
     *,
     frame_index: int = 10,
+    timestamp_s: float | None = None,
     tracker_id: int = 7,
     lane_id: str | None = "1",
     world_point_m: tuple[float, float] = (3.0, 5.0),
@@ -35,7 +40,7 @@ def _observation(
         {
             "schema_version": 2,
             "frame_index": frame_index,
-            "timestamp_s": frame_index / 30.15,
+            "timestamp_s": frame_index / 30.15 if timestamp_s is None else timestamp_s,
             "tracker_id": tracker_id,
             "component_id": tracker_id,
             "class_id": 2,
@@ -372,3 +377,377 @@ def test_full_replay_tuning_can_disable_three_source_frame_gap_fill() -> None:
     unfilled_frame = next(report for report in unfilled.reports if report["frame_index"] == 3)
     assert {track["tracker_id"] for track in filled_frame["active_tracks"]} == {7, 8}
     assert {track["tracker_id"] for track in unfilled_frame["active_tracks"]} == {8}
+
+
+def _track_at(
+    result: MetricReplayResult,
+    *,
+    frame_index: int,
+    tracker_id: int = 7,
+) -> dict[str, object]:
+    report = next(item for item in result.reports if item["frame_index"] == frame_index)
+    return next(
+        track for track in report["active_tracks"] if int(track["tracker_id"]) == tracker_id
+    )
+
+
+def test_stage_isolated_raw_position_uses_adjacent_source_time_and_one_affine() -> None:
+    observations = (
+        _observation(
+            frame_index=1,
+            timestamp_s=1.0,
+            world_point_m=(0.0, 0.0),
+        ),
+        _observation(
+            frame_index=4,
+            timestamp_s=1.2,
+            world_point_m=(0.3, 0.4),
+        ),
+    )
+
+    result = replay_metric_observations_v2(
+        observations,
+        profile=SpeedExperimentProfile.named("baseline_regression"),
+        speed_source_policy="raw_position",
+        lane_affines={"1": (2.0, 3.0)},
+        point_calibration_hash="d" * 64,
+        clip="synthetic",
+        camera_id="synthetic",
+    )
+
+    first = _track_at(result, frame_index=1)
+    assert first["raw_position_speed_kmh"] is None
+    assert first["final_speed_kmh"] is None
+    assert first["speed_kmh"] is None
+    assert first["metric_lineage_valid"] is False
+    assert first["speed_calibration_applied"] is False
+
+    track = _track_at(result, frame_index=4)
+    expected_raw = 3.6 * 0.5 / 0.2
+    assert track["raw_position_speed_kmh"] == pytest.approx(expected_raw)
+    assert track["filtered_velocity_speed_kmh"] is None
+    assert track["reconstructed_position_speed_kmh"] is None
+    assert track["metric_speed_source"] == "raw_position"
+    assert track["speed_window_frame_start"] == 1
+    assert track["speed_window_frame_end"] == 4
+    assert track["speed_window_duration_s"] == pytest.approx(0.2)
+    assert track["uncalibrated_speed_kmh"] == pytest.approx(expected_raw)
+    assert track["final_speed_kmh"] == pytest.approx(2.0 * expected_raw + 3.0)
+    assert track["speed_kmh"] == track["final_speed_kmh"]
+    assert track["raw_position_start_world_covariance_m2"] == [
+        [0.04, 0.0],
+        [0.0, 0.09],
+    ]
+    assert track["raw_position_end_world_covariance_m2"] == [
+        [0.04, 0.0],
+        [0.0, 0.09],
+    ]
+    assert result.stage_boundary_contract_hash == STAGE_BOUNDARY_CONTRACT_HASH
+    assert STAGE_BOUNDARY_CONTRACT_HASH == (
+        "bd3255795e48487bc64bbeba23879789c94fff26a56f383afb15f192e1e96722"
+    )
+
+
+def test_stage_isolated_filtered_velocity_uses_kalman_state_copy() -> None:
+    observations = tuple(
+        _observation(
+            frame_index=frame_index,
+            timestamp_s=frame_index * 0.1,
+            world_point_m=(frame_index * 0.2, 0.0),
+        )
+        for frame_index in range(1, 6)
+    )
+
+    result = replay_metric_observations_v2(
+        observations,
+        profile=SpeedExperimentProfile.named("kalman"),
+        speed_source_policy="filtered_velocity",
+        lane_affines={"1": (1.5, 2.0)},
+        point_calibration_hash="e" * 64,
+        clip="synthetic",
+        camera_id="synthetic",
+        tuning=MetricReplayTuning(velocity_initialization="two_point"),
+    )
+
+    track = _track_at(result, frame_index=5)
+    velocity = track["filtered_velocity_mps"]
+    covariance = track["filtered_velocity_covariance_m2ps2"]
+    assert isinstance(velocity, list) and len(velocity) == 2
+    assert isinstance(covariance, list)
+    assert len(covariance) == 2 and all(len(row) == 2 for row in covariance)
+    expected = math.hypot(float(velocity[0]), float(velocity[1])) * 3.6
+    assert track["filtered_velocity_speed_kmh"] == pytest.approx(expected)
+    assert track["metric_speed_source"] == "filtered_velocity"
+    assert track["speed_window_frame_start"] == 1
+    assert track["speed_window_frame_end"] == 5
+    assert track["speed_window_duration_s"] == pytest.approx(0.4)
+    assert track["final_speed_kmh"] == pytest.approx(1.5 * expected + 2.0)
+
+
+def test_filtered_velocity_covariance_is_exact_kalman_velocity_block(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original_get_state = SpeedEstimator.get_filtered_kalman_state
+    full_covariance = np.array(
+        [
+            [101.0, 102.0, 103.0, 104.0],
+            [102.0, 105.0, 106.0, 107.0],
+            [103.0, 106.0, 11.0, 12.0],
+            [104.0, 107.0, 12.0, 13.0],
+        ],
+        dtype=np.float64,
+    )
+
+    def fixed_covariance_state(
+        self: SpeedEstimator,
+        tracker_id: int,
+        *,
+        timestamp_sec: float | None = None,
+    ) -> KalmanState | None:
+        state = original_get_state(self, tracker_id, timestamp_sec=timestamp_sec)
+        return None if state is None else replace(state, covariance=full_covariance.copy())
+
+    monkeypatch.setattr(
+        SpeedEstimator,
+        "get_filtered_kalman_state",
+        fixed_covariance_state,
+    )
+    observations = tuple(
+        _observation(
+            frame_index=frame_index,
+            timestamp_s=frame_index * 0.1,
+            world_point_m=(frame_index * 0.2, 0.0),
+        )
+        for frame_index in range(1, 4)
+    )
+
+    result = replay_metric_observations_v2(
+        observations,
+        profile=SpeedExperimentProfile.named("kalman"),
+        speed_source_policy="filtered_velocity",
+        lane_affines={"1": (1.0, 0.0)},
+        point_calibration_hash="e" * 64,
+        clip="synthetic",
+        camera_id="synthetic",
+    )
+
+    assert _track_at(result, frame_index=3)["filtered_velocity_covariance_m2ps2"] == [
+        [11.0, 12.0],
+        [12.0, 13.0],
+    ]
+
+
+def test_full_reconstruction_keeps_the_estimator_speed_it_replaces() -> None:
+    xs = (0.0, 0.2, 0.1, 0.8, 0.4, 1.3, 0.7, 1.6, 1.0, 2.0, 1.2, 2.4, 1.4)
+    observations = tuple(
+        _observation(
+            frame_index=frame_index,
+            timestamp_s=frame_index * 0.1,
+            world_point_m=(x, 0.0),
+        )
+        for frame_index, x in enumerate(xs, start=1)
+    )
+
+    result = replay_metric_observations_v2(
+        observations,
+        profile=SpeedExperimentProfile.named("full"),
+        speed_source_policy="reconstructed_position",
+        lane_affines={"1": (1.0, 0.0)},
+        point_calibration_hash="e" * 64,
+        clip="synthetic",
+        camera_id="synthetic",
+    )
+
+    track = _track_at(result, frame_index=len(xs))
+    assert track["filtered_velocity_speed_kmh"] != pytest.approx(
+        track["reconstructed_position_speed_kmh"]
+    )
+    assert track["uncalibrated_speed_kmh"] == track["reconstructed_position_speed_kmh"]
+    assert track["final_speed_kmh"] == track["reconstructed_position_speed_kmh"]
+
+
+def test_stage_isolated_full_marks_gap_and_reconstruction_support() -> None:
+    observations = tuple(
+        _observation(
+            frame_index=frame_index,
+            timestamp_s=frame_index * 0.1,
+            tracker_id=7,
+            world_point_m=(frame_index * 0.2, 0.0),
+        )
+        for frame_index in (1, 2, 4, 5)
+    ) + (
+        _observation(
+            frame_index=3,
+            timestamp_s=0.3,
+            tracker_id=8,
+            world_point_m=(8.0, 0.0),
+        ),
+    )
+
+    result = replay_metric_observations_v2(
+        observations,
+        profile=SpeedExperimentProfile.named("full"),
+        speed_source_policy="reconstructed_position",
+        lane_affines={"1": (1.0, 0.0)},
+        point_calibration_hash="f" * 64,
+        clip="synthetic",
+        camera_id="synthetic",
+        tuning=MetricReplayTuning(full_gap_fill_source_frames=3),
+    )
+
+    source = _track_at(result, frame_index=4)
+    assert source["metric_speed_source"] == "reconstructed_position"
+    assert source["speed_window_frame_start"] == 1
+    assert source["speed_window_frame_end"] == 5
+    assert source["speed_window_duration_s"] == pytest.approx(0.4)
+    assert source["speed_source"] in {
+        "fixed_lag_rts_refined",
+        "fixed_lag_rts_backfill",
+    }
+
+    gap = _track_at(result, frame_index=3)
+    assert gap["reconstructed"] is True
+    assert gap["raw_position_speed_kmh"] is None
+    assert gap["filtered_velocity_speed_kmh"] is None
+    assert gap["reconstructed_position_speed_kmh"] == pytest.approx(gap["uncalibrated_speed_kmh"])
+    assert gap["metric_speed_source"] == "reconstructed_gap_fill"
+    assert gap["speed_window_frame_start"] == 2
+    assert gap["speed_window_frame_end"] == 4
+    assert gap["speed_window_duration_s"] == pytest.approx(0.2)
+
+
+def test_stage_isolated_lineage_fails_closed_for_invalid_window() -> None:
+    observations = (
+        _observation(frame_index=1, timestamp_s=1.0, world_point_m=(0.0, 0.0)),
+        _observation(frame_index=2, timestamp_s=1.0, world_point_m=(1.0, 0.0)),
+    )
+
+    result = replay_metric_observations_v2(
+        observations,
+        profile=SpeedExperimentProfile.named("baseline_regression"),
+        speed_source_policy="raw_position",
+        lane_affines={"1": (1.0, 0.0)},
+        point_calibration_hash="a" * 64,
+        clip="synthetic",
+        camera_id="synthetic",
+    )
+
+    track = _track_at(result, frame_index=2)
+    assert track["raw_position_speed_kmh"] is None
+    assert track["metric_lineage_valid"] is False
+    assert track["metric_lineage_rejection_reason"] == "missing_source_speed"
+    assert track["final_speed_kmh"] is None
+    assert track["speed_kmh"] is None
+
+
+def test_raw_position_is_preserved_before_speed_gate_rejection() -> None:
+    observations = (
+        _observation(frame_index=1, timestamp_s=0.1, world_point_m=(0.0, 0.0)),
+        _observation(frame_index=2, timestamp_s=0.2, world_point_m=(0.1, 0.0)),
+        _observation(frame_index=3, timestamp_s=0.3, world_point_m=(100.0, 0.0)),
+    )
+
+    result = replay_metric_observations_v2(
+        observations,
+        profile=SpeedExperimentProfile.named("baseline_regression"),
+        speed_source_policy="raw_position",
+        lane_affines={"1": (1.0, 0.0)},
+        point_calibration_hash="a" * 64,
+        clip="synthetic",
+        camera_id="synthetic",
+    )
+
+    track = _track_at(result, frame_index=3)
+    assert track["raw_position_speed_kmh"] == pytest.approx(3596.4)
+    assert track["metric_lineage_rejection_reason"] == "physics_gate"
+    assert track["uncalibrated_speed_kmh"] is None
+    assert track["final_speed_kmh"] is None
+    assert track["speed_kmh"] is None
+
+
+def test_stage_isolated_replay_is_deterministic_and_rejects_unknown_policy() -> None:
+    observations = tuple(
+        _observation(
+            frame_index=frame_index,
+            timestamp_s=frame_index * 0.1,
+            world_point_m=(frame_index * 0.1, 0.0),
+        )
+        for frame_index in range(1, 5)
+    )
+    kwargs = {
+        "observations": observations,
+        "profile": SpeedExperimentProfile.named("kalman"),
+        "speed_source_policy": "filtered_velocity",
+        "lane_affines": {"1": (1.0, 0.0)},
+        "point_calibration_hash": "a" * 64,
+        "clip": "synthetic",
+        "camera_id": "synthetic",
+    }
+
+    first = replay_metric_observations_v2(**kwargs)  # type: ignore[arg-type]
+    second = replay_metric_observations_v2(**kwargs)  # type: ignore[arg-type]
+    assert _canonical_reports(first) == _canonical_reports(second)
+
+    with pytest.raises(ValueError, match="speed_source_policy"):
+        replay_metric_observations_v2(  # type: ignore[call-overload]
+            observations,
+            profile=SpeedExperimentProfile.named("kalman"),
+            speed_source_policy="legacy_estimator",
+            lane_affines={"1": (1.0, 0.0)},
+            point_calibration_hash="a" * 64,
+            clip="synthetic",
+            camera_id="synthetic",
+        )
+
+
+@pytest.mark.parametrize(
+    ("profile_name", "policy"),
+    (
+        ("baseline_regression", "filtered_velocity"),
+        ("kalman", "raw_position"),
+        ("full", "filtered_velocity"),
+        ("adaptive_fusion", "raw_position"),
+        ("adaptive_fusion", "filtered_velocity"),
+        ("adaptive_fusion", "reconstructed_position"),
+    ),
+)
+def test_stage_isolated_policy_profile_matrix_is_closed(
+    profile_name: str,
+    policy: str,
+) -> None:
+    with pytest.raises(ValueError, match="speed_source_policy"):
+        replay_metric_observations_v2(
+            (_observation(),),
+            profile=SpeedExperimentProfile.named(profile_name),
+            speed_source_policy=policy,
+            lane_affines={"1": (1.0, 0.0)},
+            point_calibration_hash="a" * 64,
+            clip="synthetic",
+            camera_id="synthetic",
+        )
+
+
+def test_omitted_stage_policy_matches_explicit_none() -> None:
+    observations = tuple(
+        _observation(
+            frame_index=frame_index,
+            timestamp_s=frame_index * 0.1,
+            world_point_m=(frame_index * 0.1, 0.0),
+        )
+        for frame_index in range(1, 5)
+    )
+    common = {
+        "observations": observations,
+        "profile": SpeedExperimentProfile.named("kalman"),
+        "lane_affines": {"1": (1.0, 0.0)},
+        "point_calibration_hash": "a" * 64,
+        "clip": "synthetic",
+        "camera_id": "synthetic",
+    }
+
+    omitted = replay_metric_observations_v2(**common)  # type: ignore[arg-type]
+    explicit_none = replay_metric_observations_v2(  # type: ignore[arg-type]
+        **common,
+        speed_source_policy=None,
+    )
+    assert _canonical_reports(omitted) == _canonical_reports(explicit_none)

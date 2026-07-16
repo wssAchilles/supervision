@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+from inspect import signature
+
 from domain.speed.interval_estimation import MetricObservationV2
-from ops.evidence.utfpr.metric_nis import summarize_pre_gate_nis
+from ops.evidence.utfpr.metric_nis import summarize_post_gate_nis, summarize_pre_gate_nis
 
 
 def test_covariance_scale_changes_only_pre_gate_nis_diagnostics() -> None:
@@ -54,6 +56,27 @@ def test_nis_replays_warmup_but_counts_only_the_fixed_window() -> None:
 
     assert scoped.sample_count == 10
     assert with_post_window_outlier == scoped
+
+
+def test_post_gate_nis_summarizes_explicit_admitted_and_rejected_samples() -> None:
+    summary = summarize_post_gate_nis(
+        admitted_nis=(1.0, 2.0, 3.0),
+        rejected_nis=(10.0, 12.0),
+    )
+
+    assert summary.admitted.sample_count == 3
+    assert summary.admitted.mean == 2.0
+    assert summary.admitted.p95 == 2.9
+    assert summary.admitted.above_9_21_ratio == 0.0
+    assert summary.rejected.sample_count == 2
+    assert summary.rejected.mean == 11.0
+    assert summary.rejected.p95 == 11.9
+    assert summary.rejected.above_9_21_ratio == 1.0
+
+
+def test_covariance_scale_remains_pre_gate_diagnostic_only() -> None:
+    assert "covariance_scale" in signature(summarize_pre_gate_nis).parameters
+    assert "covariance_scale" not in signature(summarize_post_gate_nis).parameters
 
 
 def _observation(*, frame_index: int, world_y: float) -> MetricObservationV2:

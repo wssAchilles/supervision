@@ -18,6 +18,20 @@ class PreGateNISSummary:
     above_9_21_ratio: float | None
 
 
+@dataclass(frozen=True)
+class NISObservationSummary:
+    sample_count: int
+    mean: float | None
+    p95: float | None
+    above_9_21_ratio: float | None
+
+
+@dataclass(frozen=True)
+class PostGateNISSummary:
+    admitted: NISObservationSummary
+    rejected: NISObservationSummary
+
+
 def summarize_pre_gate_nis(
     observations: Iterable[MetricObservationV2],
     *,
@@ -98,6 +112,40 @@ def summarize_pre_gate_nis(
     if not values:
         return PreGateNISSummary(0, None, None, None)
     return PreGateNISSummary(
+        sample_count=len(values),
+        mean=float(mean(values)),
+        p95=_percentile(values, 0.95),
+        above_9_21_ratio=sum(value > 9.21 for value in values) / len(values),
+    )
+
+
+def summarize_post_gate_nis(
+    *,
+    admitted_nis: Iterable[float],
+    rejected_nis: Iterable[float],
+) -> PostGateNISSummary:
+    """Summarize explicit replay gate outcomes without selecting a covariance scale."""
+    return PostGateNISSummary(
+        admitted=_summarize_explicit_nis(admitted_nis, "admitted_nis"),
+        rejected=_summarize_explicit_nis(rejected_nis, "rejected_nis"),
+    )
+
+
+def _summarize_explicit_nis(
+    observations: Iterable[float],
+    label: str,
+) -> NISObservationSummary:
+    values: list[float] = []
+    for observation in observations:
+        if isinstance(observation, bool) or not isinstance(observation, int | float):
+            raise TypeError(f"{label} must contain numeric NIS observations")
+        value = float(observation)
+        if not math.isfinite(value) or value < 0.0:
+            raise ValueError(f"{label} must contain finite non-negative NIS observations")
+        values.append(value)
+    if not values:
+        return NISObservationSummary(0, None, None, None)
+    return NISObservationSummary(
         sample_count=len(values),
         mean=float(mean(values)),
         p95=_percentile(values, 0.95),

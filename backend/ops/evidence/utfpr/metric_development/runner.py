@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 import shutil
 import statistics
 import tempfile
@@ -796,6 +797,47 @@ _DEVELOPMENT_OUTPUT_FILES = frozenset(
     }
 )
 
+_MODEL_HASH_PATTERN = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _bundle_model_provenance(
+    bundle_manifest_path: Path,
+    *,
+    expected_sha256: str | None = None,
+) -> tuple[str | None, str | None]:
+    """Read the model identity anchored by the validated Set01 bundle manifest.
+
+    The evidence-chain worktree intentionally does not carry the large model
+    weights file.  The bundle manifest is already SHA256-bound by
+    ``_build_development_outputs`` and therefore provides the reproducible
+    model hash for a clean run.  Unit fixtures may omit the bundle file; in
+    that case provenance remains absent rather than inventing an identity.
+    """
+
+    try:
+        raw = bundle_manifest_path.read_bytes()
+    except FileNotFoundError:
+        return None, None
+    except OSError as exc:
+        raise ValueError("Set01 bundle manifest cannot be read") from exc
+    if expected_sha256 is not None and hashlib.sha256(raw).hexdigest() != expected_sha256:
+        raise ValueError("Set01 bundle manifest changed before model provenance read")
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError("Set01 bundle manifest is not valid JSON") from exc
+    if not isinstance(payload, dict):
+        raise ValueError("Set01 bundle manifest must be a JSON object")
+    model_hash = payload.get("model_hash")
+    if model_hash is None:
+        return None, None
+    if not isinstance(model_hash, str) or _MODEL_HASH_PATTERN.fullmatch(model_hash) is None:
+        raise ValueError("Set01 bundle manifest model_hash must be a lowercase SHA256")
+    model_name = payload.get("model_name", "yolo11n.pt")
+    if not isinstance(model_name, str) or not model_name or Path(model_name).name != model_name:
+        raise ValueError("Set01 bundle manifest model_name must be a plain filename")
+    return model_name, model_hash
+
 
 def run_set01_metric_development(config_path: Path, repo_root: Path) -> Path:
     config = _load_development_config(config_path, repo_root)
@@ -828,6 +870,16 @@ def run_set01_metric_development(config_path: Path, repo_root: Path) -> Path:
         ),
         random_seed=0,
     )
+    bundle_model_name, bundle_model_hash = _bundle_model_provenance(
+        config.bundle_manifest_path,
+        expected_sha256=config.bundle_manifest_sha256,
+    )
+    if bundle_model_hash is not None:
+        recorded_model_hash = provenance.get("model_weights_hash")
+        if recorded_model_hash not in {None, bundle_model_hash}:
+            raise ValueError("model hash differs from the Set01 bundle manifest")
+        provenance["model_name"] = bundle_model_name
+        provenance["model_weights_hash"] = bundle_model_hash
     manifest = {
         **provenance,
         "schema_version": 1,

@@ -577,6 +577,41 @@ def test_set01_manifest_includes_repository_provenance(
     assert captured["random_seed"] == 0
 
 
+def test_bundle_model_provenance_is_bound_to_manifest_hash(tmp_path: Path) -> None:
+    bundle_manifest = tmp_path / "bundle_manifest.json"
+    model_hash = "f" * 64
+    bundle_manifest.write_text(
+        json.dumps({"model_hash": model_hash}),
+        encoding="utf-8",
+    )
+    expected_sha256 = hashlib.sha256(bundle_manifest.read_bytes()).hexdigest()
+
+    assert metric_runner._bundle_model_provenance(
+        bundle_manifest,
+        expected_sha256=expected_sha256,
+    ) == (
+        "yolo11n.pt",
+        model_hash,
+    )
+
+    bundle_manifest.write_text(
+        json.dumps({"model_hash": model_hash, "changed": True}),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="changed"):
+        metric_runner._bundle_model_provenance(
+            bundle_manifest,
+            expected_sha256=expected_sha256,
+        )
+
+    bundle_manifest.write_text(
+        json.dumps({"model_hash": "not-a-sha256"}),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="model_hash"):
+        metric_runner._bundle_model_provenance(bundle_manifest)
+
+
 def test_point_calibration_path_is_case_insensitive_set01_only(tmp_path: Path) -> None:
     valid_path = tmp_path / "valid.yaml"
     valid_path.write_text(

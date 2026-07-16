@@ -1,0 +1,62 @@
+protocol_version: 2
+
+dataset_access:
+  development:
+    - Set01
+  validation:
+    - Set03
+  locked_test:
+    - Set02
+    - Set04
+    - Set05
+
+measurement_time:
+  definition: (frame_start + frame_end) / (2 * fps)
+  fps: 30.15
+
+nested_cv:
+  outer: four blocked folds
+  inner: leave-one-block-out within each outer training fold
+  blocks:
+    - id: D0
+      start_s: 0.0
+      end_s: 60.0
+      include_end: false
+    - id: D1
+      start_s: 60.0
+      end_s: 120.0
+      include_end: false
+    - id: D2
+      start_s: 120.0
+      end_s: 180.0
+      include_end: false
+    - id: D3
+      start_s: 180.0
+      end_s: 229.45
+      include_end: true
+  purge_seconds: 5.0
+  purge_scope: all non-training block boundaries
+  inner_candidate_selection_blocks: 3
+  minimum_common_cohort_per_block: 10
+  candidate_admission_order:
+    - minimum usable measurements per candidate and block
+    - common cohort intersection across eligible candidates
+
+selection:
+  primary: block_macro_mae_kmh
+  common_cohort: derived intersection of sorted measurement error IDs
+  candidate_definition:
+    config: flat finite JSON scalar mapping
+    config_hash: canonical baseline and flat scalar config
+    complexity: changed scalar count from baseline
+    tuned_scalar_keys: changed keys from baseline
+  one_se_margin_cap_kmh: 0.5
+  within_one_se_choose: lowest_complexity
+  tie_break:
+    - end_to_end_coverage_desc
+    - block_macro_rmse_asc
+    - config_hash_lexical_asc
+
+search_budget:
+  max_candidates_per_stage: 8
+  max_tuned_scalars_per_stage: 3

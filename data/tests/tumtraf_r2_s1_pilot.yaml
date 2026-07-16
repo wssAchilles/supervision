@@ -1,0 +1,16 @@
+schema_version: 1
+dataset_id: tumtraf
+subset: R2_S1
+split: external_validation
+role: lidar_annotation_trajectory_derived_reference
+direct_ground_truth: false
+parameter_tuning_permitted: false
+may_update_utfpr_parameters: false
+source: tumtraf_lidar_annotation_track
+asset_name: a9_dataset_r02_s01.zip
+expected_source_root_relpath: tumtraf/R2/R2_S1/a9_dataset_r02_s01
+openlabel_glob: a9_dataset_r02_s01/labels_point_clouds/s110_lidar_ouster_south/*.json
+camera_streams:
+  - s110_camera_basler_south1_8mm
+  - s110_camera_basler_south2_8mm
+min_reference_count: 30

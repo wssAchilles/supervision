@@ -1,0 +1,13 @@
+schema_version: 2
+dataset_id: utfpr
+set_id: Set03
+pixels_per_meter: 60
+expected_decoded_frames: 24301
+lane_speed_corrections:
+  1: 0.972
+  2: 0.933
+  3: 0.901
+calibration_source: utfpr_official_ipm_60px_per_m_lane_speed_candidate_v2
+calibration_trusted: false
+metric_speed_admitted: false
+calibration_quality: 0.0

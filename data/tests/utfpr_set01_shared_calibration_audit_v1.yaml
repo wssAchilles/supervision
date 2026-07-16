@@ -1,0 +1,123 @@
+protocol_version: 1
+dataset_id: utfpr
+set_id: Set01
+split: dev
+claim_scope: candidate_calibration_attribution_only
+
+dataset_access:
+  allowed: [Set01]
+  forbidden: [Set02, Set03, Set04, Set05]
+
+inputs:
+  development_dir: data/outputs/evidence/utfpr/set01_metric_development_v3
+  development_manifest_sha256: 0497550834adef37ba8f544a2f977d32f5353699b564db3ad1aa4a1257988865
+  structure_queue_sha256: fe3bde2f3a1d3cbb8a425ee422901be8c20189b93151e655a825c17870be7dc8
+  predictions_sha256: f22e72ed0bafd54b7c0f3389bda751f8eb26cae08b23b4b92f2a0ce1327461bb
+  candidate_metrics_sha256: fcb83f5262ab621a73c127b08ecb845f60eb9a0f25674269ab8472820cb83c40
+  block_metrics_sha256: 1958a164cd033a867a8defee51de5b56d7806756e1fc16de8fb8f7a38d97b1e6
+  truth_events_path: data/cache/evidence/utfpr/Set01/pilot_bundle_protocol_v3_dev_v1/truth_events.csv
+  truth_events_sha256: 56923c408f78493d130bf8cc6b2bf48c766b0bdbc1a4e17821378863a78d5ade
+  metric_cache_path: data/cache/evidence/utfpr/Set01/metric_observation_v2_v1
+  metric_cache_hash: 052a7d129531ce3d4d04c6e9a630f926021d69d8a1bfb7a13577349f03ff362a
+
+fixed_queue:
+  denominator: 72
+  measurement_ids_hash: fccfcf7e8b89e84058336968d60e45e4d6e1ae13a37f208d216dd0592648b214
+
+candidates:
+  baseline:
+    candidate_id: baseline_regression
+  treatment:
+    candidate_id: kalman_q0.20_zero
+    profile: kalman
+    q_low: 0.20
+    velocity_initialization: zero
+
+blocked_oof:
+  fps: 30.15
+  event_time_s: (frame_start + frame_end) / (2 * fps)
+  block_assignment: assign_set01_block
+  purge_seconds: 5.0
+  fold_membership:
+    source: block_metrics.json.candidates.<candidate_id>.folds
+    require_exact_training_ids: true
+    require_exact_validation_ids: true
+  blocks:
+    - {id: D0, start_s: 0.0, end_s: 60.0, include_end: false}
+    - {id: D1, start_s: 60.0, end_s: 120.0, include_end: false}
+    - {id: D2, start_s: 120.0, end_s: 180.0, include_end: false}
+    - {id: D3, start_s: 180.0, end_s: 229.45, include_end: true}
+
+calibration:
+  mode: per_lane_affine
+  prediction_input: predictions.jsonl.raw_speed_kmh
+  forbidden_prediction_inputs: [calibrated_speed_kmh]
+  lane_source: metric_observation_v2
+  truth_use: outer_training_only
+  fallback: forbidden
+  fit:
+    direction: gt_speed_kmh_on_raw_speed_kmh
+    formula: predicted_speed_kmh = slope * raw_speed_kmh + offset
+    loss: ordinary_least_squares
+    intercept: enabled
+    clipping: forbidden
+    nonfinite_or_negative_output: failed
+  paired_training:
+    require_identical_success_measurement_ids: true
+    pooled_rows_per_measurement: [baseline, treatment]
+    per_candidate_total_weight: 0.5
+    implementation_equivalence: unit_weight_per_row_is_allowed_only_with_identical_candidate_counts
+  scenarios:
+    raw_none:
+      fit_source: none
+      baseline_application: none
+      treatment_application: none
+    candidate_own:
+      baseline_fit_source: baseline_outer_training
+      baseline_application: baseline
+      treatment_fit_source: treatment_outer_training
+      treatment_application: treatment
+    baseline_shared:
+      fit_source: baseline_outer_training
+      applications: [baseline, treatment]
+    kalman_shared:
+      fit_source: treatment_outer_training
+      applications: [baseline, treatment]
+    pooled_shared_equal_candidate_weight:
+      fit_source: paired_baseline_and_treatment_outer_training
+      applications: [baseline, treatment]
+
+evaluation:
+  paired_denominator: 72
+  paired_unit: measurement_id
+  success_mask: identical_per_measurement_per_fold_per_scenario
+  missing_prediction_policy: retain_denominator_and_fail_gate
+  metrics: [mae_kmh, mse_kmh2, rmse_kmh, bias_kmh, improved_count]
+  stratify_by: [validation_block]
+  tie_absolute_tolerance: 1.0e-12
+  calibration_interaction:
+    cells: [M_baseline_baseline, M_kalman_baseline, M_baseline_kalman, M_kalman_kalman]
+    mae_formula: (M_kalman_kalman - M_baseline_kalman) - (M_kalman_baseline - M_baseline_baseline)
+    mse_formula: (M2_kalman_kalman - M2_baseline_kalman) - (M2_kalman_baseline - M2_baseline_baseline)
+    rmse_policy: display_cell_rmse_only_do_not_compute_interaction_on_rmse_scale
+    interpretation: descriptive_set01_attribution_not_independent_algorithm_effect
+  shared_gate_scenarios: [baseline_shared, kalman_shared, pooled_shared_equal_candidate_weight]
+  treatment_advantage_requires:
+    - treatment_overall_mae_strictly_below_baseline_minus_tolerance_in_every_shared_scenario
+    - treatment_overall_rmse_strictly_below_baseline_minus_tolerance_in_every_shared_scenario
+    - treatment_block_mae_not_above_baseline_plus_tolerance_in_any_shared_scenario
+    - treatment_block_rmse_not_above_baseline_plus_tolerance_in_any_shared_scenario
+    - identical_success_mask
+
+claim_limit:
+  cohort: frozen_Set01_72_events
+  candidate_status: previously_selected_development_candidate
+  allowed_conclusion: descriptive_calibration_attribution_for_this_fixed_pair
+  forbidden_conclusion: independent_or_generalizable_algorithm_effect
+
+promotion:
+  selection_eligible: false
+  may_trigger_set03: false
+  reason: attribution_audit_only
+
+output_path: data/outputs/evidence/utfpr/set01_shared_calibration_audit_v1

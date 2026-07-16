@@ -1,0 +1,106 @@
+protocol_version: 1
+dataset_id: utfpr
+set_id: Set03
+run_id: utfpr-set03-interval-ols-prospective-v1
+
+scientific_disclosure:
+  post_hoc: true
+  historical_set03_baseline_exists: true
+  selection_split: Set01
+  exploratory_candidates: [interval_ols, interval_huber]
+  ranking: [mae_kmh, rmse_kmh, candidate_id]
+  candidate: interval_ols
+
+estimator:
+  method: interval_ols
+  longitudinal_axis: [0.0, 1.0]
+  min_samples: 8
+  min_span_s: 0.4
+  min_frame_coverage: 0.5
+  max_source_frame_gap: 20
+  fps: 30.15
+  uncertainty: slope_standard_error
+  lane_source: unique_non_null_v2_observation_lane
+  point_calibration_split: Set01
+
+fixed_upstream_observations:
+  detector_model: yolo11n.pt
+  detector_model_hash: 0ebbc80d4a7680d14987a577cd21342b65ecfd94632bd9a8da63ae6417644ee1
+  detector_confidence_threshold: 0.25
+  allowed_class_ids: [2, 3, 5, 7]
+  tracker: ByteTrack
+  fps: 30.15
+
+set01:
+  development_dir: data/outputs/evidence/utfpr/set01_metric_development_v3
+  development_manifest_sha256: 0497550834adef37ba8f544a2f977d32f5353699b564db3ad1aa4a1257988865
+  predictions_sha256: f22e72ed0bafd54b7c0f3389bda751f8eb26cae08b23b4b92f2a0ce1327461bb
+  candidate_metrics_sha256: fcb83f5262ab621a73c127b08ecb845f60eb9a0f25674269ab8472820cb83c40
+  truth_events_path: data/cache/evidence/utfpr/Set01/pilot_bundle_protocol_v3_dev_v1/truth_events.csv
+  truth_events_sha256: 56923c408f78493d130bf8cc6b2bf48c766b0bdbc1a4e17821378863a78d5ade
+  denominator: 72
+  measurement_ids_hash: fccfcf7e8b89e84058336968d60e45e4d6e1ae13a37f208d216dd0592648b214
+  raw_payload_hash: 54c200e39dab284ebde2e048faf09a175547f0478ad9d06e253bad861a68b659
+  calibration_input_hash: 00cb02e903581482bf251a8bda0c18a0ae24640fd9429ad66a7159f2dd35d0b6
+  calibration_artifact_hash: fa45debe0eae69d1bb1d360690fc89814e666a52cf10402f680834f3263899a6
+  calibration:
+    mode: per_lane_affine
+    shrinkage_strength: 0.0
+    fallback_allowed: false
+    lanes:
+      "1": {slope: 0.9764172712496372, offset: 4.9005493122934, n: 18}
+      "2": {slope: 0.9517666669930583, offset: 4.014960675167451, n: 24}
+      "3": {slope: 0.9960635391599469, offset: 0.8242331558982343, n: 30}
+
+set03:
+  truth_events_path: data/cache/evidence/utfpr/formal_validation_v2/Set03/truth_events.csv
+  truth_events_sha256: cad86f5078730291c717b4828c1c17fdc390248dc13fb25c9593113dc3bd988b
+  associations_path: data/cache/evidence/utfpr/formal_validation_v2/Set03/associations.csv
+  association_artifact_hash: 99b021d00d51a458e61272208b83d35f3317439ef1a1c3e659bef3760e7b2781
+  association_csv_sha256: 04a6b618d406fbf2f8e9bf82ec6271b4dcfadc832440c199cbfc547d96c03039
+  source_observation_manifest_path: data/cache/evidence/utfpr/formal_validation_v2/Set03/observation_cache/cache_manifest.json
+  source_observation_manifest_sha256: b485e39efaeba051527259ab513b82141fab8d9a9b5e941cce1afbba11ada3cf
+  metric_cache_path: data/cache/evidence/utfpr/Set03/metric_observation_v2_v1
+  metric_cache_manifest_sha256: 8bbfc330a2c3349f42b5b52f50f480c121247de8e55df94536c324b9377786bc
+  metric_cache_hash: 4bbf55d4a8b5613ae41aeb95b25592fc080dcf1c772cf3f6a49d7b1c393bb2f1
+  metric_observation_projection_hash: 6c01161f5e1006d5d99c1bbb8ee88e3cedb089ae65468a2d12e795263d2a9f75
+  eligible_truth_count: 409
+  frozen_associated_count: 256
+  structure_eligible_count: 239
+  structure_measurement_ids_hash: 6d37078ff748a94de2b2482ade9e20f261a1012efd31b971b383962c865e4a17
+  structure_anchor_path: data/outputs/evidence/utfpr/set03_metric_validation_v1/structure_queue.json
+  structure_anchor_sha256: 69ec8a62d43d670bc36d344ddbd6aa559e56e11f0754b4a09a38bee6413993ad
+
+historical_baseline:
+  path: data/outputs/evidence/utfpr/set03_metric_validation_v1
+  manifest_sha256: b78ece3411493cf14d239644ff0a604773def2c292ffde1d10453a21db5fe293
+  metrics_sha256: 1f5ab728ce2909e3edfadcefafbed6b752052a908fbc294b6cc3666aaf2fbddd
+  matches_sha256: 688e8e6fc648f671578e714027e638114cbe42c52dbc84a77bdb8b95e337f354
+  denominator: 239
+  measurement_ids_hash: 6d37078ff748a94de2b2482ade9e20f261a1012efd31b971b383962c865e4a17
+
+stratification:
+  block_seconds: 60
+  distance_thresholds_m: [8.424386653777736, 8.823666832684635]
+  track_age_thresholds_source_frames: [0.0, 4.0]
+  dimensions: [lane_id, distance, track_age]
+
+interval_calibration:
+  levels: [0.5, 0.9]
+  residual: absolute_error_divided_by_slope_standard_error
+  block_seconds: 60
+  cluster_bootstrap_iterations: 10000
+  cluster_bootstrap_seed: 0
+  same_split_calibration: true
+  diagnostic_only: true
+  for_locked_test_application: true
+
+decision:
+  point_metrics: [mae_kmh, rmse_kmh, coverage]
+  advance_requires_strictly_lower: [mae_kmh, rmse_kmh]
+  advance_requires_not_lower: coverage
+  interval_coverage_used_for_advance: false
+
+output:
+  path: data/outputs/evidence/utfpr/set03_interval_ols_prospective_v1
+  attempt_marker_path: data/outputs/evidence/utfpr/set03_interval_ols_prospective_v1.attempt.json

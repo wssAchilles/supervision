@@ -1,0 +1,141 @@
+schema_version: 1
+dataset_id: utfpr
+selection_split: Set01
+
+frozen_inputs:
+  metric_cache_hash: 052a7d129531ce3d4d04c6e9a630f926021d69d8a1bfb7a13577349f03ff362a
+  metric_observation_projection_hash: 6c01161f5e1006d5d99c1bbb8ee88e3cedb089ae65468a2d12e795263d2a9f75
+  point_calibration_path: data/outputs/evidence/utfpr/set01_point_calibration_replay/point_calibration.json
+  point_calibration_sha256: 9e40d2d16076f835ec50bb446449ea069d01c5fa3ea5e4dc24d8139fa8a15280
+  point_calibration_hash: dcdb1f8aa4248c4d8149db8d075c027505d543cfc609a82f6d08f9f6bd749576
+  common_cohort_measurement_ids_hash: fccfcf7e8b89e84058336968d60e45e4d6e1ae13a37f208d216dd0592648b214
+  eligible_truth_count: 101
+  frozen_associated_count: 78
+  common_cohort_count: 72
+  fps: 30.15
+
+fixed_structure_conditions:
+  min_samples: 8
+  min_span_s: 0.4
+  min_frame_coverage: 0.5
+  max_source_frame_gap: 20
+
+fixed_upstream_observations:
+  detector_model: yolo11n.pt
+  detector_model_hash: 0ebbc80d4a7680d14987a577cd21342b65ecfd94632bd9a8da63ae6417644ee1
+  detector_confidence_threshold: 0.25
+  allowed_class_ids: [2, 3, 5, 7]
+  tracker: ByteTrack
+  fps: 30.15
+
+search_space:
+  q_low: [0.05, 0.10, 0.20]
+  velocity_initialization: [zero, two_point]
+  full_gap_fill_source_frames: [0, 3]
+  covariance_scale_nis_diagnostic_only: [1, 2, 4]
+
+set01_summary:
+  baseline_regression:
+    matched_count: 72
+    coverage: 1.0
+    mae_kmh: 1.1712710479748183
+    rmse_kmh: 1.5221930910597445
+  best_kalman_error_candidate:
+    q_low: 0.20
+    velocity_initialization: zero
+    matched_count: 72
+    coverage: 1.0
+    mae_kmh: 0.8265751224647523
+    rmse_kmh: 1.1744803277304163
+    improves_every_60s_block: true
+    nis_scale_1:
+      sample_count: 3332
+      mean: 1.2320041884942101
+      p95: 6.592758573513712
+      above_9_21_ratio: 0.027911164465786314
+    admitted: false
+    rejection_reasons:
+      - nis_p95_above_5_99
+      - nis_above_9_21_ratio_above_0_01
+  best_adaptive_fusion_candidate:
+    admitted: false
+    reason: no_candidate_beats_baseline_with_full_coverage
+  best_full_candidate:
+    q_low: 0.05
+    velocity_initialization: zero
+    full_gap_fill_source_frames: 0
+    matched_count: 72
+    coverage: 1.0
+    mae_kmh: 1.3403065597620238
+    rmse_kmh: 2.3295016127233734
+    admitted: false
+    reason: mae_and_rmse_do_not_beat_baseline
+
+stratification_thresholds_frozen_from_set01_observations:
+  distance_world_y_m: [8.424386653777736, 8.823666832684635]
+  track_age_source_frames: [0.0, 4.0]
+
+selected_candidate:
+  candidate_id: baseline_regression
+  profile: baseline_regression
+  q_low: 0.05
+  velocity_initialization: zero
+  full_gap_fill_source_frames: 0
+  nis_diagnostic_covariance_scale: 1.0
+  selection_reason: no_complex_profile_passed_all_pre_registered_admission_gates
+
+set03_validation:
+  set_id: Set03
+  truth_events_path: data/cache/evidence/utfpr/formal_validation_v2/Set03/truth_events.csv
+  truth_events_sha256: cad86f5078730291c717b4828c1c17fdc390248dc13fb25c9593113dc3bd988b
+  associations_path: data/cache/evidence/utfpr/formal_validation_v2/Set03/associations.csv
+  association_artifact_hash: 99b021d00d51a458e61272208b83d35f3317439ef1a1c3e659bef3760e7b2781
+  association_csv_sha256: 04a6b618d406fbf2f8e9bf82ec6271b4dcfadc832440c199cbfc547d96c03039
+  source_observation_manifest_path: data/cache/evidence/utfpr/formal_validation_v2/Set03/observation_cache/cache_manifest.json
+  source_observation_manifest_sha256: b485e39efaeba051527259ab513b82141fab8d9a9b5e941cce1afbba11ada3cf
+  metric_cache_path: data/cache/evidence/utfpr/Set03/metric_observation_v2_v1
+  metric_cache_manifest_sha256: 8bbfc330a2c3349f42b5b52f50f480c121247de8e55df94536c324b9377786bc
+  metric_cache_hash: 4bbf55d4a8b5613ae41aeb95b25592fc080dcf1c772cf3f6a49d7b1c393bb2f1
+  eligible_truth_count: 409
+  frozen_associated_count: 256
+  execution_count: 1
+  candidate_and_thresholds_must_remain_frozen: true
+  output_path: data/outputs/evidence/utfpr/set03_metric_validation_v1
+  cohort:
+    denominator: structure_eligible
+    eligibility_inputs:
+      - metric_tracker_observations
+      - frame_start
+      - frame_end
+    forbidden_eligibility_inputs:
+      - gt_speed_kmh
+      - truth_lane_id
+  prediction_aggregation:
+    window: inclusive_frame_start_frame_end
+    per_frame: median_physics_valid_speed_kmh
+    across_frames: median
+    missing_prediction: rejection_or_failure
+  metrics:
+    - mae_kmh
+    - rmse_kmh
+    - median_absolute_error_kmh
+    - p95_absolute_error_kmh
+    - bias_kmh
+    - coverage
+    - rejection_rate
+    - sample_count
+  block_macro:
+    block_seconds: 60
+    event_time: physical_window_midpoint
+  stratification:
+    lane_id: unique_metric_observation_lane_in_window
+    distance_statistic: median_world_y_m_in_window
+    distance_thresholds_m: [8.424386653777736, 8.823666832684635]
+    track_age_statistic: frame_start_minus_tracker_first_source_frame
+    track_age_thresholds_source_frames: [0.0, 4.0]
+  interval_calibration:
+    levels: [0.5, 0.9]
+    residual: absolute_error_divided_by_predicted_uncertainty
+    block_seconds: 60
+    cluster_bootstrap_iterations: 10000
+    cluster_bootstrap_seed: 0

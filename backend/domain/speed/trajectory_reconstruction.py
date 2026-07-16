@@ -24,6 +24,11 @@ class TrajectoryPoint:
     world_x: float
     world_y: float
     raw_speed_kmh: float | None
+    frame_index: int | None = None
+    lane_id: str | None = None
+    world_covariance_m2: tuple[tuple[float, float], tuple[float, float]] | None = None
+    detection_confidence: float | None = None
+    measurement_confidence: float | None = None
     speed_confidence: float | None = None
     speed_uncertainty_kmh: float | None = None
     position_rmse_m: float | None = None
@@ -129,10 +134,10 @@ class TrajectoryReconstructor:
             self._point_result(
                 point,
                 class_id,
-                xs[index],
-                ys[index],
+                float(xs[index]),
+                float(ys[index]),
                 velocities[index],
-                speeds[index],
+                float(speeds[index]),
                 accelerations[index],
                 metrics,
             )
@@ -145,6 +150,7 @@ class TrajectoryReconstructor:
     ) -> dict[tuple[int, int], list[TrajectoryPoint]]:
         grouped: dict[tuple[int, int], list[TrajectoryPoint]] = {}
         for report_index, report in enumerate(frame_reports):
+            frame_index = int(report.get("frame_index", report_index))
             timestamp = float(report.get("timestamp_sec", 0.0))
             for track in report.get("active_tracks", []):
                 if not isinstance(track, dict):
@@ -158,6 +164,7 @@ class TrajectoryReconstructor:
                 grouped.setdefault((tracker_id, class_id), []).append(
                     TrajectoryPoint(
                         report_index=report_index,
+                        frame_index=frame_index,
                         timestamp_sec=timestamp,
                         world_x=float(world_x),
                         world_y=float(world_y),
@@ -165,6 +172,18 @@ class TrajectoryReconstructor:
                             float(track["speed_kmh"])
                             if track.get("speed_kmh") is not None
                             else None
+                        ),
+                        lane_id=(
+                            str(track["lane_id"]) if track.get("lane_id") is not None else None
+                        ),
+                        world_covariance_m2=TrajectoryReconstructor._optional_covariance(track),
+                        detection_confidence=TrajectoryReconstructor._optional_track_float(
+                            track,
+                            "detection_confidence",
+                        ),
+                        measurement_confidence=TrajectoryReconstructor._optional_track_float(
+                            track,
+                            "measurement_confidence",
                         ),
                         speed_confidence=(
                             float(track["speed_confidence"])
@@ -212,25 +231,82 @@ class TrajectoryReconstructor:
             return points
         by_index = {point.report_index: point for point in points}
         filled: list[TrajectoryPoint] = []
-        sorted_points = sorted(points, key=lambda point: point.report_index)
+        sorted_points = sorted(
+            points,
+            key=lambda point: (
+                point.report_index if point.frame_index is None else point.frame_index,
+                point.report_index,
+            ),
+        )
         for left, right in zip(sorted_points, sorted_points[1:], strict=False):
             filled.append(left)
-            frame_gap = right.report_index - left.report_index
-            if frame_gap <= 1 or frame_gap > max_gap_frames:
+            left_frame_index = left.report_index if left.frame_index is None else left.frame_index
+            right_frame_index = (
+                right.report_index if right.frame_index is None else right.frame_index
+            )
+            missing_source_frames = right_frame_index - left_frame_index - 1
+            has_v2_lineage = any(
+                value is not None
+                for value in (
+                    left.world_covariance_m2,
+                    right.world_covariance_m2,
+                    left.detection_confidence,
+                    right.detection_confidence,
+                    left.measurement_confidence,
+                    right.measurement_confidence,
+                )
+            )
+            incomplete_v2_lineage = has_v2_lineage and any(
+                value is None
+                for value in (
+                    left.world_covariance_m2,
+                    right.world_covariance_m2,
+                    left.detection_confidence,
+                    right.detection_confidence,
+                    left.measurement_confidence,
+                    right.measurement_confidence,
+                )
+            )
+            if (
+                missing_source_frames <= 0
+                or missing_source_frames > max_gap_frames
+                or left.lane_id != right.lane_id
+                or incomplete_v2_lineage
+            ):
                 continue
             for report_index in range(left.report_index + 1, right.report_index):
                 if report_index in by_index or report_index >= len(frame_reports):
                     continue
-                ratio = (report_index - left.report_index) / frame_gap
                 report = frame_reports[report_index]
+                frame_index = int(report.get("frame_index", report_index))
+                if not left_frame_index < frame_index < right_frame_index:
+                    continue
+                ratio = (frame_index - left_frame_index) / (right_frame_index - left_frame_index)
                 timestamp = float(report.get("timestamp_sec", left.timestamp_sec))
                 filled.append(
                     TrajectoryPoint(
                         report_index=report_index,
+                        frame_index=frame_index,
                         timestamp_sec=timestamp,
                         world_x=left.world_x + (right.world_x - left.world_x) * ratio,
                         world_y=left.world_y + (right.world_y - left.world_y) * ratio,
                         raw_speed_kmh=None,
+                        lane_id=left.lane_id,
+                        world_covariance_m2=TrajectoryReconstructor._interpolate_covariance(
+                            left.world_covariance_m2,
+                            right.world_covariance_m2,
+                            ratio,
+                        ),
+                        detection_confidence=TrajectoryReconstructor._interpolate_optional(
+                            left.detection_confidence,
+                            right.detection_confidence,
+                            ratio,
+                        ),
+                        measurement_confidence=TrajectoryReconstructor._interpolate_optional(
+                            left.measurement_confidence,
+                            right.measurement_confidence,
+                            ratio,
+                        ),
                         speed_confidence=TrajectoryReconstructor._interpolate_optional(
                             left.speed_confidence,
                             right.speed_confidence,
@@ -283,14 +359,27 @@ class TrajectoryReconstructor:
         contact_low_confidence_entries = 0
         calibrated_low_confidence_entries = 0
         tracklet_relinked_entries = 0
+        physics_valid_reconstructed_missing_lineage_count = 0
         track_frame_indices: dict[int, list[int]] = {}
+        reconstructed_frame_indices: dict[int, list[int]] = {}
         for report_index, report in enumerate(frame_reports):
+            frame_index = int(report.get("frame_index", report_index))
             for track in report.get("active_tracks", []):
                 if not isinstance(track, dict):
                     continue
                 total_track_entries += 1
                 if bool(track.get("reconstructed", False)):
                     reconstructed_entries += 1
+                    if track.get("physics_valid") is True and any(
+                        track.get(key) is None
+                        for key in (
+                            "lane_id",
+                            "world_position_covariance",
+                            "detection_confidence",
+                            "measurement_confidence",
+                        )
+                    ):
+                        physics_valid_reconstructed_missing_lineage_count += 1
                 if track.get("quality_label") == "low_confidence" or not bool(
                     track.get("physics_valid", True),
                 ):
@@ -301,15 +390,22 @@ class TrajectoryReconstructor:
                     speed_frozen_entries += 1
                 if track.get("bev_risk_level") == "rejected":
                     bev_rejected_entries += 1
-                if float(track.get("contact_fusion_confidence") or 1.0) < 0.45:
+                contact_fusion_confidence = track.get("contact_fusion_confidence")
+                if (
+                    float(1.0 if contact_fusion_confidence is None else contact_fusion_confidence)
+                    < 0.45
+                ):
                     contact_low_confidence_entries += 1
-                if float(track.get("speed_confidence_calibrated") or 1.0) < 0.4:
+                calibrated_confidence = track.get("speed_confidence_calibrated")
+                if float(1.0 if calibrated_confidence is None else calibrated_confidence) < 0.4:
                     calibrated_low_confidence_entries += 1
                 if bool(track.get("tracklet_relinked", False)):
                     tracklet_relinked_entries += 1
                 tracker_id = int(track.get("tracker_id", -1))
                 if tracker_id >= 0:
-                    track_frame_indices.setdefault(tracker_id, []).append(report_index)
+                    track_frame_indices.setdefault(tracker_id, []).append(frame_index)
+                    if bool(track.get("reconstructed", False)):
+                        reconstructed_frame_indices.setdefault(tracker_id, []).append(frame_index)
         fragmentation_count = 0
         for indices in track_frame_indices.values():
             ordered = sorted(set(indices))
@@ -319,16 +415,8 @@ class TrajectoryReconstructor:
                 if current - previous > 1
             )
         reconstructed_gap_runs = 0
-        for tracker_id, indices in track_frame_indices.items():
-            reconstructed_indices = {
-                report_index
-                for report_index in indices
-                for track in frame_reports[report_index].get("active_tracks", [])
-                if isinstance(track, dict)
-                and int(track.get("tracker_id", -1)) == tracker_id
-                and bool(track.get("reconstructed", False))
-            }
-            ordered_reconstructed = sorted(reconstructed_indices)
+        for indices in reconstructed_frame_indices.values():
+            ordered_reconstructed = sorted(set(indices))
             if ordered_reconstructed:
                 reconstructed_gap_runs += 1
                 reconstructed_gap_runs += sum(
@@ -353,6 +441,9 @@ class TrajectoryReconstructor:
             "bev_rejected_ratio": bev_rejected_entries / denominator,
             "contact_fusion_low_confidence_ratio": (contact_low_confidence_entries / denominator),
             "tracklet_relinked_count": tracklet_relinked_entries,
+            "physics_valid_reconstructed_missing_lineage_count": (
+                physics_valid_reconstructed_missing_lineage_count
+            ),
             "calibrated_low_confidence_ratio": (calibrated_low_confidence_entries / denominator),
             "model_reference": (
                 "trajectory_gap_fill + kalman_rts_smoother + imm_diagnostics + "
@@ -395,7 +486,7 @@ class TrajectoryReconstructor:
         step_distances = np.linalg.norm(np.diff(np.column_stack([xs, ys]), axis=0), axis=1)
         step_speeds = np.zeros_like(step_distances)
         step_speeds[valid_delta] = step_distances[valid_delta] / delta_t[valid_delta] * 3.6
-        outlier = np.zeros(len(timestamps), dtype=bool)
+        outlier: np.ndarray = np.zeros(len(timestamps), dtype=bool)
         outlier[1:] |= step_speeds > hard_max_speed_kmh
         outlier[:-1] |= step_speeds > hard_max_speed_kmh
         fit = np.polyfit(timestamps, xs, deg=1), np.polyfit(timestamps, ys, deg=1)
@@ -447,8 +538,8 @@ class TrajectoryReconstructor:
         r = 0.18 if process_noise == "low" else 0.30
         count = len(xs)
         observations = np.column_stack([xs, ys]).astype(np.float64)
-        states = np.zeros((count, 4, 1), dtype=np.float64)
-        covariances = np.zeros((count, 4, 4), dtype=np.float64)
+        states: np.ndarray = np.zeros((count, 4, 1), dtype=np.float64)
+        covariances: np.ndarray = np.zeros((count, 4, 4), dtype=np.float64)
         predicted_states = np.zeros_like(states)
         predicted_covariances = np.zeros_like(covariances)
         initial_velocity = TrajectoryReconstructor._initial_velocity(timestamps, xs, ys)
@@ -462,7 +553,7 @@ class TrajectoryReconstructor:
             dtype=np.float64,
         )
         measurement_covariance = np.eye(2, dtype=np.float64) * r
-        identity = np.eye(4, dtype=np.float64)
+        identity: np.ndarray = np.eye(4, dtype=np.float64)
 
         for index in range(1, count):
             delta_t = max(float(timestamps[index] - timestamps[index - 1]), 1e-3)
@@ -516,7 +607,7 @@ class TrajectoryReconstructor:
 
     @staticmethod
     def _velocities(timestamps: np.ndarray, xs: np.ndarray, ys: np.ndarray) -> np.ndarray:
-        velocities = np.zeros((len(timestamps), 2), dtype=np.float64)
+        velocities: np.ndarray = np.zeros((len(timestamps), 2), dtype=np.float64)
         if len(timestamps) < 2:
             return velocities
         velocities[:, 0] = np.gradient(xs, timestamps, edge_order=1)
@@ -562,7 +653,7 @@ class TrajectoryReconstructor:
                         "tracker_id": tracker_id,
                         "class_id": class_id,
                         "class_name": "reconstructed",
-                        "confidence": 0.0,
+                        "confidence": item.get("detection_confidence"),
                         **{key: value for key, value in item.items() if key != "report_index"},
                     }
                 )
@@ -683,9 +774,65 @@ class TrajectoryReconstructor:
         return float(left + (right - left) * ratio)
 
     @staticmethod
+    def _interpolate_covariance(
+        left: tuple[tuple[float, float], tuple[float, float]] | None,
+        right: tuple[tuple[float, float], tuple[float, float]] | None,
+        ratio: float,
+    ) -> tuple[tuple[float, float], tuple[float, float]] | None:
+        if left is None:
+            return right
+        if right is None:
+            return left
+        return (
+            (
+                float(left[0][0] + (right[0][0] - left[0][0]) * ratio),
+                float(left[0][1] + (right[0][1] - left[0][1]) * ratio),
+            ),
+            (
+                float(left[1][0] + (right[1][0] - left[1][0]) * ratio),
+                float(left[1][1] + (right[1][1] - left[1][1]) * ratio),
+            ),
+        )
+
+    @staticmethod
     def _optional_track_float(track: dict[str, Any], key: str) -> float | None:
         value = track.get(key)
         return float(value) if isinstance(value, int | float) else None
+
+    @staticmethod
+    def _optional_covariance(
+        track: dict[str, Any],
+    ) -> tuple[tuple[float, float], tuple[float, float]] | None:
+        value = track.get("world_position_covariance")
+        if value is None:
+            value = track.get("position_covariance")
+        if value is None:
+            return None
+        try:
+            covariance = np.asarray(value, dtype=np.float64)
+        except (TypeError, ValueError):
+            return None
+        if covariance.shape != (2, 2) or not bool(np.all(np.isfinite(covariance))):
+            return None
+        return (
+            (float(covariance[0, 0]), float(covariance[0, 1])),
+            (float(covariance[1, 0]), float(covariance[1, 1])),
+        )
+
+    @staticmethod
+    def _lineage_mapping(point: TrajectoryPoint) -> dict[str, Any]:
+        covariance = (
+            None
+            if point.world_covariance_m2 is None
+            else [list(row) for row in point.world_covariance_m2]
+        )
+        return {
+            "lane_id": point.lane_id,
+            "position_covariance": covariance,
+            "world_position_covariance": covariance,
+            "detection_confidence": point.detection_confidence,
+            "measurement_confidence": point.measurement_confidence,
+        }
 
     @staticmethod
     def _p95(values: list[float]) -> float | None:
@@ -740,10 +887,16 @@ class TrajectoryReconstructor:
             float(max(0.0, display_speed_kmh - speed_uncertainty_kmh)),
             float(display_speed_kmh + speed_uncertainty_kmh),
         ]
-        calibration_confidence = point.calibration_confidence or 0.85
-        contact_confidence = point.contact_confidence or 0.72
-        tracking_confidence = point.tracking_confidence or 0.85
-        occlusion_confidence = point.occlusion_confidence or 0.9
+        calibration_confidence = (
+            0.85 if point.calibration_confidence is None else point.calibration_confidence
+        )
+        contact_confidence = 0.72 if point.contact_confidence is None else point.contact_confidence
+        tracking_confidence = (
+            0.85 if point.tracking_confidence is None else point.tracking_confidence
+        )
+        occlusion_confidence = (
+            0.9 if point.occlusion_confidence is None else point.occlusion_confidence
+        )
         dynamics_confidence = float(max(0.05, metrics.speed_stability_score))
         physics_confidence = max(
             0.0,
@@ -784,6 +937,7 @@ class TrajectoryReconstructor:
             "speed_confidence": speed_confidence,
             "speed_confidence_interval_kmh": speed_interval,
             "position_rmse_m": point.position_rmse_m,
+            **TrajectoryReconstructor._lineage_mapping(point),
             "ground_x_m": float(world_x),
             "ground_y_m": float(world_y),
             "velocity_x_mps": float(velocity[0]),
@@ -946,14 +1100,14 @@ class TrajectoryReconstructor:
         base_confidence = min(
             value
             for value in (
-                left.calibration_confidence or 0.72,
-                right.calibration_confidence or 0.72,
-                left.contact_confidence or 0.55,
-                right.contact_confidence or 0.55,
-                left.tracking_confidence or 0.85,
-                right.tracking_confidence or 0.85,
-                left.occlusion_confidence or 0.9,
-                right.occlusion_confidence or 0.9,
+                0.72 if left.calibration_confidence is None else left.calibration_confidence,
+                0.72 if right.calibration_confidence is None else right.calibration_confidence,
+                0.55 if left.contact_confidence is None else left.contact_confidence,
+                0.55 if right.contact_confidence is None else right.contact_confidence,
+                0.85 if left.tracking_confidence is None else left.tracking_confidence,
+                0.85 if right.tracking_confidence is None else right.tracking_confidence,
+                0.9 if left.occlusion_confidence is None else left.occlusion_confidence,
+                0.9 if right.occlusion_confidence is None else right.occlusion_confidence,
             )
         )
         speed_confidence = float(max(0.24, min(0.42, base_confidence * 0.68)))
@@ -965,6 +1119,7 @@ class TrajectoryReconstructor:
                 {
                     "report_index": float(point.report_index),
                     "raw_speed_kmh": point.raw_speed_kmh,
+                    **TrajectoryReconstructor._lineage_mapping(point),
                     "speed_kmh": speed_kmh,
                     "speed_uncertainty_kmh": speed_uncertainty_kmh,
                     "speed_confidence": speed_confidence,
@@ -988,11 +1143,25 @@ class TrajectoryReconstructor:
                     "reconstructed": True,
                     "physics_confidence": speed_confidence,
                     "calibration_confidence": float(
-                        point.calibration_confidence or base_confidence
+                        base_confidence
+                        if point.calibration_confidence is None
+                        else point.calibration_confidence
                     ),
-                    "contact_confidence": float(point.contact_confidence or base_confidence),
-                    "tracking_confidence": float(point.tracking_confidence or base_confidence),
-                    "occlusion_confidence": float(point.occlusion_confidence or base_confidence),
+                    "contact_confidence": float(
+                        base_confidence
+                        if point.contact_confidence is None
+                        else point.contact_confidence
+                    ),
+                    "tracking_confidence": float(
+                        base_confidence
+                        if point.tracking_confidence is None
+                        else point.tracking_confidence
+                    ),
+                    "occlusion_confidence": float(
+                        base_confidence
+                        if point.occlusion_confidence is None
+                        else point.occlusion_confidence
+                    ),
                     "dynamics_confidence": speed_confidence,
                     "confidence_rejection_reason": None
                     if physics_valid
@@ -1081,6 +1250,7 @@ class TrajectoryReconstructor:
         return {
             "report_index": float(point.report_index),
             "raw_speed_kmh": point.raw_speed_kmh,
+            **TrajectoryReconstructor._lineage_mapping(point),
             "speed_stability_score": 0.0,
             "speed_cv": None,
             "max_speed_jump_kmh": None,

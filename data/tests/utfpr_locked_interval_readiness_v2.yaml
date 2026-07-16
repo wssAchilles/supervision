@@ -1,0 +1,38 @@
+locked_test_readiness:
+  schema_version: 2
+  protocol_id: utfpr_locked_interval_v2
+  dataset_id: utfpr
+  access_state: pre_access_ready
+  evaluation:
+    primary_method: interval_ols
+    comparators: [baseline_regression]
+    selection:
+      classification: post_hoc
+      nomination_split: Set01
+      promotion_split: Set03
+      validation_claim: controlled_validation_not_independent
+    candidate_config_sha256: ca7ed584468299cec45bab451119a3fa5a04ac5f2395168d3e25fd63f8769256
+    set01_calibration_artifact_hash: fa45debe0eae69d1bb1d360690fc89814e666a52cf10402f680834f3263899a6
+    set03_validation_manifest_sha256: 8a73f72701385c5b80cb91c7bbb769791b94d2fcdeebc8e0561fa3a7c96f8de3
+    set03_result_contract_hash: cc1af9cb8de0fe79687b34983747fc77879a15978c0bb15340ee6718eedd4fe8
+    interval_calibration_sha256: 5486c9cdeede0c6cc4a53cadbcbf6725d0233c1d44f37f8f8b1caeba6b06417a
+    interval_calibration_input_hash: ac748580f0bf54c9ef9c4fc178c7238971407a56379c99dee3ea6b0630a45be9
+    interval_calibration_sample_count: 239
+    interval_calibration_disclosure: same_split_diagnostic_for_locked_test_application
+    historical_baseline_manifest_sha256: b78ece3411493cf14d239644ff0a604773def2c292ffde1d10453a21db5fe293
+  association_rules_sha256: 8eebb3c6f0bb6e6464b945f5633454e7f33bbc1742a0e4c8c7fa9d45b6e9cb35
+  statistical_protocol_sha256: d6177f9b8af1dca73206a180d9ece1b9cca2d2a1e2c128c0a740c9527f93c8b5
+  geometry:
+    manifest_sha256: 1b37a62eccc3694c9ecb5450969dfc523c3a55a9676bbf0197473eb24a1059f3
+    bindings:
+      Set02:
+        Set02a: 1911d7084002a98d18368b65f34e14e1cf7013ae166462d20e02142f5e241d2b
+        Set02b: fa35422c0783cc8499a62b20de0b8a0968718a81cf5f94aeaafcb2f6b9445fd0
+      Set04:
+        Set04: d5e47a5771de7c1824d5d104f162d7e0c3a8c67e1c0f20cc28a7bba1e31a655b
+      Set05:
+        Set05: 03991474092a5b5fd04406728f0088cf074eae4e3b590c734176c06ea6af00b6
+  acceptance:
+    minimum_matched_per_set: 50
+    minimum_total_matched: 300
+contract_sha256: 9ca743002eb1de3ecbd3ca6a2ef99c2616b201ce55bdef22f628c6b48461129c

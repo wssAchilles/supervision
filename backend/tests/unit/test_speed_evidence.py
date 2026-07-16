@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 from domain.motion.router import MotionRouter
 from domain.speed.estimator import SpeedEstimator
 from domain.speed.evidence import (
+    AssociationStatus,
+    GroundTruthAssociation,
     MatchStatus,
     MeasurementLine,
     PredictedCrossingEvent,
@@ -15,6 +18,7 @@ from domain.speed.evidence import (
     export_legacy_ground_truth_rows,
     predicted_crossing_events_from_frame_reports,
 )
+from domain.speed.interval_calibration import IntervalCalibration
 from domain.speed.trajectory_reconstruction import TrajectoryReconstructor
 from domain.speed.view_transformer import ViewTransformer
 
@@ -56,9 +60,90 @@ def prediction(**overrides: object) -> PredictedCrossingEvent:
     return PredictedCrossingEvent(**values)  # type: ignore[arg-type]
 
 
+def test_ground_truth_supports_interval_and_anchor_bbox_with_frame_anchor() -> None:
+    event = truth(
+        timestamp_s=None,
+        frame_index=71,
+        frame_start=71,
+        frame_end=111,
+        anchor_bbox_xyxy=(1632.0, 930.0, 1738.0, 965.0),
+        eligible_group="utfpr_radar",
+    )
+
+    assert event.frame_start == 71
+    assert event.frame_end == 111
+    assert event.anchor_bbox_xyxy == (1632.0, 930.0, 1738.0, 965.0)
+    assert event.eligible_group == "utfpr_radar"
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"frame_start": 71}, "frame_start and frame_end"),
+        ({"frame_end": 111}, "frame_start and frame_end"),
+        ({"frame_start": 111, "frame_end": 71}, "frame_end"),
+        (
+            {"frame_index": None, "anchor_bbox_xyxy": (0.0, 0.0, 1.0, 1.0)},
+            "frame_index",
+        ),
+        ({"anchor_bbox_xyxy": (0.0, 0.0, 0.0, 1.0)}, "positive area"),
+        ({"anchor_bbox_xyxy": (0.0, 0.0, float("nan"), 1.0)}, "finite"),
+    ],
+)
+def test_ground_truth_rejects_invalid_interval_or_anchor_bbox(
+    overrides: dict[str, object],
+    message: str,
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        truth(**overrides)
+
+
+def test_ground_truth_association_validates_status_contract() -> None:
+    association = GroundTruthAssociation(
+        dataset_id="utfpr",
+        clip="set01_video01",
+        camera_id="utfpr_set01",
+        measurement_id="Set01:set01_video01:1",
+        status=AssociationStatus.ASSOCIATED,
+        tracker_id=7,
+        spatial_compatible=True,
+        temporal_overlap_frames=20,
+    )
+
+    assert association.status is AssociationStatus.ASSOCIATED
+    with pytest.raises(ValueError, match="tracker_id"):
+        GroundTruthAssociation(
+            dataset_id="utfpr",
+            clip="set01_video01",
+            camera_id="utfpr_set01",
+            measurement_id="missing-track",
+            status=AssociationStatus.ASSOCIATED,
+            spatial_compatible=True,
+            temporal_overlap_frames=20,
+        )
+    with pytest.raises(ValueError, match="exclusion_reason"):
+        GroundTruthAssociation(
+            dataset_id="utfpr",
+            clip="set01_video01",
+            camera_id="utfpr_set01",
+            measurement_id="ambiguous",
+            status=AssociationStatus.AMBIGUOUS,
+        )
+    with pytest.raises(ValueError, match="must not set tracker_id"):
+        GroundTruthAssociation(
+            dataset_id="utfpr",
+            clip="set01_video01",
+            camera_id="utfpr_set01",
+            measurement_id="unmatched",
+            status=AssociationStatus.UNMATCHED,
+            tracker_id=7,
+            exclusion_reason="no_candidate",
+        )
+
+
 def test_matcher_pairs_compatible_events_once() -> None:
     result = SpeedGroundTruthMatcher(max_time_diff_s=0.5).match(
-        [truth()],
+        [truth(eligible_group="utfpr_radar")],
         [prediction()],
         run_id="run-1",
     )
@@ -68,6 +153,7 @@ def test_matcher_pairs_compatible_events_once() -> None:
     assert result[0].measurement_id == "car-1"
     assert result[0].tracker_id == 7
     assert result[0].time_delta_s == 0.1
+    assert result[0].eligible_group == "utfpr_radar"
 
 
 def test_matcher_excludes_ambiguous_and_reports_unmatched_prediction() -> None:
@@ -122,7 +208,15 @@ def test_matcher_maximizes_one_to_one_matches_before_time_cost() -> None:
 
 def test_match_metrics_and_legacy_rows_share_matched_events() -> None:
     matches = SpeedGroundTruthMatcher().match(
-        [truth(), truth(measurement_id="car-2", timestamp_s=20.0, gt_speed_kmh=40.0)],
+        [
+            truth(eligible_group="utfpr_radar"),
+            truth(
+                measurement_id="car-2",
+                timestamp_s=20.0,
+                gt_speed_kmh=40.0,
+                eligible_group="utfpr_radar",
+            ),
+        ],
         [prediction(), prediction(tracker_id=9, timestamp_s=20.1, predicted_speed_kmh=38.0)],
         run_id="run-1",
     )
@@ -137,9 +231,33 @@ def test_match_metrics_and_legacy_rows_share_matched_events() -> None:
     assert metrics["uncertainty_calibration_ratio"] == 1.0
     assert metrics["valid_prediction_coverage"] == 1.0
     assert metrics["rejection_rate"] == 0.0
+    assert metrics["eligible_truth_count"] == 2
+    assert metrics["eligible_truth_coverage"] == 1.0
     assert len(rows) == 2
     assert rows[0]["frame_start"] == 500
     assert rows[0]["frame_end"] == 510
+
+
+def test_match_metrics_apply_profile_interval_calibration() -> None:
+    matches = SpeedGroundTruthMatcher().match(
+        [truth(gt_speed_kmh=50.0)],
+        [prediction(predicted_speed_kmh=52.0, speed_uncertainty_kmh=1.0)],
+        run_id="run-1",
+    )
+
+    uncalibrated = build_match_metrics(matches)
+    calibrated = build_match_metrics(
+        matches,
+        interval_calibration=IntervalCalibration(
+            p50_radius=1.0,
+            p90_radius=2.5,
+        ),
+    )
+
+    assert uncalibrated["p90_interval_coverage"] == 0.0
+    assert calibrated["p50_interval_coverage"] == 0.0
+    assert calibrated["p90_interval_coverage"] == 1.0
+    assert calibrated["mean_interval_width_kmh"] == 5.0
 
 
 def test_matching_sensitivity_reports_fixed_thresholds() -> None:
@@ -179,6 +297,62 @@ def test_speed_estimator_profile_controls_kalman_stage() -> None:
 
     assert baseline._kalman_filters == {}
     assert kalman._kalman_filters
+
+
+def test_legacy_kalman_rejects_invalid_covariance_before_state_mutation() -> None:
+    motion_profile = MotionRouter().route_class(2)
+    estimator = SpeedEstimator(
+        ViewTransformer(np.eye(3)),
+        experiment_profile=SpeedExperimentProfile.named("kalman"),
+    )
+
+    with pytest.raises(ValueError, match="shape"):
+        estimator.update(
+            1,
+            (0.0, 0.0),
+            0.0,
+            motion_profile=motion_profile,
+            legacy_kalman_measurement_covariance_m2=[[1.0]],
+        )
+
+    assert estimator._histories == {}
+    assert estimator._kalman_filters == {}
+
+
+def test_legacy_kalman_invalid_covariance_keeps_same_frame_retryable() -> None:
+    motion_profile = MotionRouter().route_class(2)
+    estimator = SpeedEstimator(
+        ViewTransformer(np.eye(3)),
+        experiment_profile=SpeedExperimentProfile.named("kalman"),
+    )
+    covariance = [[0.04, 0.0], [0.0, 0.04]]
+    estimator.update(
+        1,
+        (0.0, 0.0),
+        0.0,
+        motion_profile=motion_profile,
+        legacy_kalman_measurement_covariance_m2=covariance,
+    )
+
+    with pytest.raises(ValueError, match="shape"):
+        estimator.update(
+            1,
+            (10.0, 0.0),
+            1.0,
+            motion_profile=motion_profile,
+            legacy_kalman_measurement_covariance_m2=[[1.0]],
+        )
+
+    assert (
+        estimator.update(
+            1,
+            (10.0, 0.0),
+            1.0,
+            motion_profile=motion_profile,
+            legacy_kalman_measurement_covariance_m2=covariance,
+        )
+        is not None
+    )
 
 
 def test_trajectory_profile_reports_disabled_offline_stages() -> None:

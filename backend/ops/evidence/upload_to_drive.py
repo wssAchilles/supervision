@@ -3,14 +3,16 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
+import stat
 import subprocess
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO, cast
 
 from ops.evidence.core import sha256_file
 
@@ -19,6 +21,7 @@ UPLOAD_API = "https://www.googleapis.com/upload/drive/v3/files?uploadType=resuma
 CHUNK_SIZE = 32 * 1024 * 1024
 DOWNLOAD_CHUNK_SIZE = 1024 * 1024
 _CONTENT_RANGE = re.compile(r"bytes (\d+)-(\d+)/(\d+)")
+_UNSATISFIED_CONTENT_RANGE = re.compile(r"bytes \*/(\d+)")
 
 
 def _token() -> str:
@@ -326,18 +329,121 @@ def _header(headers: Any, name: str) -> str | None:
     return None
 
 
+def _open_destination_parent(
+    destination: Path,
+) -> tuple[
+    Path,
+    tuple[int, ...],
+    dict[tuple[int, int], int],
+    tuple[tuple[int, str], ...],
+]:
+    destination = Path(os.path.abspath(destination))
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    directory_fds: list[int] = []
+    existing_allocations: dict[tuple[int, int], int] = {}
+    created_directories: list[tuple[int, str]] = []
+    try:
+        directory_fds.append(os.open(destination.anchor, flags))
+        root_stat = os.fstat(directory_fds[-1])
+        existing_allocations[(root_stat.st_dev, root_stat.st_ino)] = root_stat.st_blocks * 512
+        for component in destination.parent.parts[1:]:
+            parent_fd = directory_fds[-1]
+            try:
+                os.mkdir(component, dir_fd=parent_fd)
+            except FileExistsError:
+                created = False
+            else:
+                created = True
+            directory_fds.append(os.open(component, flags, dir_fd=parent_fd))
+            path_stat = os.fstat(directory_fds[-1])
+            if created:
+                created_directories.append((parent_fd, component))
+            else:
+                existing_allocations[(path_stat.st_dev, path_stat.st_ino)] = (
+                    path_stat.st_blocks * 512
+                )
+    except BaseException as exc:
+        for parent_fd, component in reversed(created_directories):
+            try:
+                os.rmdir(component, dir_fd=parent_fd)
+            except OSError:
+                pass
+        _close_directory_fds(directory_fds)
+        if isinstance(exc, OSError):
+            raise RuntimeError("destination parent is not a safe directory") from exc
+        raise
+    return (
+        destination,
+        tuple(directory_fds),
+        existing_allocations,
+        tuple(created_directories),
+    )
+
+
+def _close_directory_fds(directory_fds: tuple[int, ...] | list[int]) -> None:
+    for directory_fd in reversed(directory_fds):
+        os.close(directory_fd)
+
+
+def _directory_path_matches(path: Path, expected: os.stat_result) -> bool:
+    try:
+        actual = path.lstat()
+    except OSError:
+        return False
+    return (
+        stat.S_ISDIR(actual.st_mode)
+        and actual.st_dev == expected.st_dev
+        and actual.st_ino == expected.st_ino
+    )
+
+
+def _path_stat(path: Path, *, directory_fd: int | None = None) -> os.stat_result | None:
+    try:
+        if directory_fd is None:
+            return path.lstat()
+        return os.stat(path.name, dir_fd=directory_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+
+
+def _unlink_path(path: Path, *, directory_fd: int, missing_ok: bool = False) -> None:
+    try:
+        os.unlink(path.name, dir_fd=directory_fd)
+    except FileNotFoundError:
+        if not missing_ok:
+            raise
+
+
 def _verify_download(
     path: Path,
     *,
     expected_size: int,
-    expected_sha256: str,
+    expected_sha256: str | None,
     expected_md5: str | None,
+    directory_fd: int | None = None,
 ) -> bool:
-    if not path.is_file() or path.stat().st_size != expected_size:
+    try:
+        descriptor = os.open(
+            path if directory_fd is None else path.name,
+            os.O_RDONLY | os.O_NOFOLLOW,
+            dir_fd=directory_fd,
+        )
+    except OSError:
         return False
-    if sha256_file(path).lower() != expected_sha256.lower():
-        return False
-    return expected_md5 is None or _md5_file(path).lower() == expected_md5.lower()
+    try:
+        verified_stat = _verify_download_descriptor(
+            descriptor,
+            expected_size=expected_size,
+            expected_sha256=expected_sha256,
+            expected_md5=expected_md5,
+        )
+        return verified_stat is not None and _path_matches_stat(
+            path,
+            verified_stat,
+            directory_fd=directory_fd,
+        )
+    finally:
+        os.close(descriptor)
 
 
 def download(
@@ -345,99 +451,405 @@ def download(
     destination: Path,
     *,
     expected_size: int,
-    expected_sha256: str,
+    expected_sha256: str | None,
     expected_md5: str | None = None,
 ) -> Path:
     if not file_id:
         raise ValueError("Drive file ID is required")
     if expected_size < 0:
         raise ValueError("expected_size must be non-negative")
-    destination = destination.resolve()
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    if destination.exists():
-        if _verify_download(
-            destination,
-            expected_size=expected_size,
-            expected_sha256=expected_sha256,
-            expected_md5=expected_md5,
-        ):
-            return destination
-        raise RuntimeError(f"existing destination failed checksum verification: {destination}")
-
+    if not expected_sha256 and not expected_md5:
+        raise ValueError("at least one expected checksum is required")
+    destination, directory_fds, _, _ = _open_destination_parent(destination)
+    parent_fd = directory_fds[-1]
+    parent_stat = os.fstat(parent_fd)
     part = destination.with_name(f"{destination.name}.part")
-    if part.exists() and part.stat().st_size > expected_size:
-        part.unlink()
-    token = _token()
-    url = f"{DRIVE_API}/{urllib.parse.quote(file_id, safe='')}?alt=media"
-
-    while True:
-        offset = part.stat().st_size if part.exists() else 0
-        headers = {"Authorization": f"Bearer {token}"}
-        if offset:
-            headers["Range"] = f"bytes={offset}-"
-        request = urllib.request.Request(url, headers=headers)
-        try:
-            response = urllib.request.urlopen(request, timeout=120)
-        except urllib.error.HTTPError as error:
-            if error.code != 416:
-                raise RuntimeError(f"Drive download failed with HTTP {error.code}") from error
-            if offset == expected_size and _verify_download(
-                part,
+    try:
+        destination_stat = _path_stat(destination, directory_fd=parent_fd)
+        if destination_stat is not None:
+            if (
+                not stat.S_ISREG(destination_stat.st_mode)
+                or destination_stat.st_nlink != 1
+            ):
+                raise RuntimeError("download destination must be an unlinked regular file")
+            if _verify_download(
+                destination,
                 expected_size=expected_size,
                 expected_sha256=expected_sha256,
                 expected_md5=expected_md5,
+                directory_fd=parent_fd,
             ):
-                part.replace(destination)
+                if not _directory_path_matches(destination.parent, parent_stat):
+                    raise RuntimeError("download destination parent changed")
                 return destination
-            if offset >= expected_size:
-                part.unlink(missing_ok=True)
+            raise RuntimeError(
+                f"existing destination failed checksum verification: {destination}"
+            )
+
+        part_stat = _download_part_stat(part, directory_fd=parent_fd)
+        if part_stat is not None and part_stat.st_size > expected_size:
+            _unlink_path(part, directory_fd=parent_fd)
+        token = _token()
+        url = f"{DRIVE_API}/{urllib.parse.quote(file_id, safe='')}?alt=media"
+        full_restart_used = False
+
+        while True:
+            offset = _download_part_size(part, directory_fd=parent_fd)
+            headers = {"Authorization": f"Bearer {token}"}
+            if offset:
+                headers["Range"] = f"bytes={offset}-"
+            request = urllib.request.Request(url, headers=headers)
+            try:
+                response = urllib.request.urlopen(request, timeout=120)
+            except urllib.error.HTTPError as error:
+                if error.code != 416:
+                    raise RuntimeError(
+                        f"Drive download failed with HTTP {error.code}"
+                    ) from error
+                content_range = _header(error.headers or {}, "Content-Range")
+                match = _UNSATISFIED_CONTENT_RANGE.fullmatch(content_range or "")
+                if match is None or int(match.group(1)) != expected_size:
+                    raise RuntimeError(
+                        f"unexpected HTTP 416 Content-Range: {content_range!r}"
+                    ) from error
+                if offset == expected_size:
+                    if _promote_verified_download(
+                        part,
+                        destination,
+                        expected_size=expected_size,
+                        expected_sha256=expected_sha256,
+                        expected_md5=expected_md5,
+                        directory_fd=parent_fd,
+                        parent_stat=parent_stat,
+                    ):
+                        return destination
+                    _unlink_path(part, directory_fd=parent_fd, missing_ok=True)
+                    if full_restart_used:
+                        raise RuntimeError(
+                            "downloaded file failed checksum verification"
+                        ) from error
+                    full_restart_used = True
+                    continue
+                if offset >= expected_size:
+                    _unlink_path(part, directory_fd=parent_fd, missing_ok=True)
+                    continue
+                raise RuntimeError(
+                    "Drive returned HTTP 416 before the expected file size"
+                ) from error
+
+            with response:
+                status = int(response.status)
+                if status == 200:
+                    if offset:
+                        if full_restart_used:
+                            raise RuntimeError("Drive ignored Range more than once")
+                        full_restart_used = True
+                    mode = "wb"
+                    response_end = None
+                    response_limit = expected_size
+                elif status == 206:
+                    content_range = _header(response.headers, "Content-Range")
+                    match = _CONTENT_RANGE.fullmatch(content_range or "")
+                    if match is None:
+                        raise RuntimeError(f"invalid Content-Range: {content_range!r}")
+                    start, response_end, total = map(int, match.groups())
+                    if (
+                        start != offset
+                        or response_end < start
+                        or response_end >= total
+                        or total != expected_size
+                    ):
+                        raise RuntimeError(f"unexpected Content-Range: {content_range}")
+                    mode = "wb" if offset == 0 else "ab"
+                    response_limit = response_end + 1
+                else:
+                    raise RuntimeError(f"Drive download failed with HTTP {status}")
+
+                before = (
+                    _download_part_size(part, directory_fd=parent_fd)
+                    if mode == "ab"
+                    else 0
+                )
+                remaining = response_limit - before
+                exceeded = False
+                with _open_download_part(
+                    part,
+                    mode,
+                    directory_fd=parent_fd,
+                ) as target:
+                    while chunk := response.read(
+                        min(DOWNLOAD_CHUNK_SIZE, remaining + 1)
+                    ):
+                        if len(chunk) > remaining:
+                            exceeded = True
+                            break
+                        target.write(chunk)
+                        remaining -= len(chunk)
+                if exceeded:
+                    _unlink_path(part, directory_fd=parent_fd, missing_ok=True)
+                    raise RuntimeError("Drive download exceeded the expected response size")
+                current = _download_part_size(part, directory_fd=parent_fd)
+                if current <= before:
+                    raise RuntimeError("Drive download made no progress")
+                if status == 206:
+                    assert response_end is not None
+                    if current != response_end + 1:
+                        raise RuntimeError("downloaded bytes do not match Content-Range")
+                if current < expected_size:
+                    continue
+
+            if not _promote_verified_download(
+                part,
+                destination,
+                expected_size=expected_size,
+                expected_sha256=expected_sha256,
+                expected_md5=expected_md5,
+                directory_fd=parent_fd,
+                parent_stat=parent_stat,
+            ):
+                _unlink_path(part, directory_fd=parent_fd, missing_ok=True)
+                if full_restart_used:
+                    raise RuntimeError("downloaded file failed checksum verification")
+                full_restart_used = True
                 continue
-            raise RuntimeError("Drive returned HTTP 416 before the expected file size") from error
+            return destination
+    finally:
+        _close_directory_fds(directory_fds)
 
-        with response:
-            status = int(response.status)
-            if status == 200:
-                mode = "wb"
-                response_end = None
-            elif status == 206:
-                content_range = _header(response.headers, "Content-Range")
-                match = _CONTENT_RANGE.fullmatch(content_range or "")
-                if match is None:
-                    raise RuntimeError(f"invalid Content-Range: {content_range!r}")
-                start, response_end, total = map(int, match.groups())
-                if start != offset or response_end < start or total != expected_size:
-                    raise RuntimeError(f"unexpected Content-Range: {content_range}")
-                mode = "ab"
-            else:
-                raise RuntimeError(f"Drive download failed with HTTP {status}")
 
-            before = part.stat().st_size if part.exists() and mode == "ab" else 0
-            with part.open(mode) as target:
-                while chunk := response.read(DOWNLOAD_CHUNK_SIZE):
-                    target.write(chunk)
-            current = part.stat().st_size
-            if status == 206:
-                assert response_end is not None
-                if current != response_end + 1:
-                    raise RuntimeError("downloaded bytes do not match Content-Range")
-            if current <= before:
-                raise RuntimeError("Drive download made no progress")
-            if current > expected_size:
-                part.unlink()
-                raise RuntimeError("Drive download exceeded the expected file size")
-            if current < expected_size:
-                continue
+def _verify_download_descriptor(
+    descriptor: int,
+    *,
+    expected_size: int,
+    expected_sha256: str | None,
+    expected_md5: str | None,
+) -> os.stat_result | None:
+    before = os.fstat(descriptor)
+    if (
+        not stat.S_ISREG(before.st_mode)
+        or before.st_nlink != 1
+        or before.st_size != expected_size
+    ):
+        return None
+    sha256 = hashlib.sha256() if expected_sha256 is not None else None
+    md5 = (
+        hashlib.md5(usedforsecurity=False) if expected_md5 is not None else None
+    )
+    os.lseek(descriptor, 0, os.SEEK_SET)
+    while chunk := os.read(descriptor, DOWNLOAD_CHUNK_SIZE):
+        if sha256 is not None:
+            sha256.update(chunk)
+        if md5 is not None:
+            md5.update(chunk)
+    after = os.fstat(descriptor)
+    if _verification_snapshot(before) != _verification_snapshot(after):
+        return None
+    if expected_sha256 is not None and sha256 is not None:
+        if sha256.hexdigest().lower() != expected_sha256.lower():
+            return None
+    if expected_md5 is not None and md5 is not None:
+        if md5.hexdigest().lower() != expected_md5.lower():
+            return None
+    return after
 
-        if not _verify_download(
-            part,
+
+def _promote_verified_download(
+    part: Path,
+    destination: Path,
+    *,
+    expected_size: int,
+    expected_sha256: str | None,
+    expected_md5: str | None,
+    directory_fd: int | None = None,
+    parent_stat: os.stat_result | None = None,
+) -> bool:
+    owned_directory_fds: tuple[int, ...] = ()
+    if directory_fd is None:
+        original_part = Path(os.path.abspath(part))
+        destination, owned_directory_fds, _, _ = _open_destination_parent(destination)
+        if original_part.parent != destination.parent:
+            _close_directory_fds(owned_directory_fds)
+            raise ValueError("download part and destination must share a parent")
+        part = destination.with_name(original_part.name)
+        directory_fd = owned_directory_fds[-1]
+        parent_stat = os.fstat(directory_fd)
+    elif parent_stat is None:
+        parent_stat = os.fstat(directory_fd)
+    assert directory_fd is not None
+
+    try:
+        descriptor = os.open(
+            part.name,
+            os.O_RDONLY | os.O_NOFOLLOW,
+            dir_fd=directory_fd,
+        )
+    except OSError as exc:
+        _close_directory_fds(owned_directory_fds)
+        raise RuntimeError("could not safely open download part for promotion") from exc
+    verified_stat: os.stat_result | None = None
+    published = False
+    try:
+        verified_stat = _verify_download_descriptor(
+            descriptor,
             expected_size=expected_size,
             expected_sha256=expected_sha256,
             expected_md5=expected_md5,
+        )
+        if verified_stat is None:
+            return False
+        if not _path_matches_stat(
+            part,
+            verified_stat,
+            directory_fd=directory_fd,
         ):
-            part.unlink(missing_ok=True)
-            raise RuntimeError("downloaded file failed checksum verification")
-        part.replace(destination)
-        return destination
+            raise RuntimeError("download part changed before promotion")
+        assert parent_stat is not None
+        if not _directory_path_matches(destination.parent, parent_stat):
+            raise RuntimeError("download destination parent changed before promotion")
+        os.replace(
+            part.name,
+            destination.name,
+            src_dir_fd=directory_fd,
+            dst_dir_fd=directory_fd,
+        )
+        published = True
+        promoted_stat = os.fstat(descriptor)
+        if (
+            _published_file_snapshot(verified_stat)
+            != _published_file_snapshot(promoted_stat)
+            or not _path_matches_stat(
+                destination,
+                promoted_stat,
+                directory_fd=directory_fd,
+            )
+        ):
+            raise RuntimeError("promoted download path does not match verified file")
+        if not _directory_path_matches(destination.parent, parent_stat):
+            raise RuntimeError("download destination parent changed after promotion")
+        return True
+    except BaseException:
+        cleanup_path = destination if published else part
+        if verified_stat is not None and _path_matches_inode(
+            cleanup_path,
+            verified_stat,
+            directory_fd=directory_fd,
+        ):
+            _unlink_path(cleanup_path, directory_fd=directory_fd, missing_ok=True)
+        elif published:
+            cleanup_stat = _path_stat(destination, directory_fd=directory_fd)
+            if cleanup_stat is not None and stat.S_ISLNK(cleanup_stat.st_mode):
+                _unlink_path(destination, directory_fd=directory_fd, missing_ok=True)
+        raise
+    finally:
+        os.close(descriptor)
+        _close_directory_fds(owned_directory_fds)
+
+
+def _path_matches_stat(
+    path: Path,
+    expected: os.stat_result,
+    *,
+    directory_fd: int | None = None,
+) -> bool:
+    actual = _path_stat(path, directory_fd=directory_fd)
+    if actual is None:
+        return False
+    return _verification_snapshot(actual) == _verification_snapshot(expected)
+
+
+def _path_matches_inode(
+    path: Path,
+    expected: os.stat_result,
+    *,
+    directory_fd: int | None = None,
+) -> bool:
+    actual = _path_stat(path, directory_fd=directory_fd)
+    return actual is not None and (
+        actual.st_dev,
+        actual.st_ino,
+        actual.st_mode,
+    ) == (
+        expected.st_dev,
+        expected.st_ino,
+        expected.st_mode,
+    )
+
+
+def _verification_snapshot(path_stat: os.stat_result) -> tuple[int, ...]:
+    return (
+        path_stat.st_dev,
+        path_stat.st_ino,
+        path_stat.st_mode,
+        path_stat.st_nlink,
+        path_stat.st_size,
+        path_stat.st_mtime_ns,
+        path_stat.st_ctime_ns,
+    )
+
+
+def _published_file_snapshot(path_stat: os.stat_result) -> tuple[int, ...]:
+    return (
+        path_stat.st_dev,
+        path_stat.st_ino,
+        path_stat.st_mode,
+        path_stat.st_nlink,
+        path_stat.st_size,
+        path_stat.st_mtime_ns,
+    )
+
+
+def _download_part_stat(
+    path: Path,
+    *,
+    directory_fd: int | None = None,
+) -> os.stat_result | None:
+    path_stat = _path_stat(path, directory_fd=directory_fd)
+    if path_stat is None:
+        return None
+    if stat.S_ISLNK(path_stat.st_mode):
+        raise RuntimeError("download part is a symbolic link")
+    if not stat.S_ISREG(path_stat.st_mode) or path_stat.st_nlink != 1:
+        raise RuntimeError("download part must be an unlinked regular file")
+    return path_stat
+
+
+def _download_part_size(path: Path, *, directory_fd: int | None = None) -> int:
+    path_stat = _download_part_stat(path, directory_fd=directory_fd)
+    return 0 if path_stat is None else path_stat.st_size
+
+
+def _open_download_part(
+    path: Path,
+    mode: str,
+    *,
+    directory_fd: int | None = None,
+) -> BinaryIO:
+    flags = os.O_WRONLY | os.O_NOFOLLOW
+    if mode == "wb":
+        flags |= os.O_CREAT
+    elif mode == "ab":
+        flags |= os.O_APPEND
+    else:
+        raise ValueError(f"unsupported download mode: {mode}")
+    try:
+        descriptor = os.open(
+            path if directory_fd is None else path.name,
+            flags,
+            0o600,
+            dir_fd=directory_fd,
+        )
+    except OSError as exc:
+        raise RuntimeError("could not safely open download part") from exc
+    try:
+        path_stat = os.fstat(descriptor)
+        if not stat.S_ISREG(path_stat.st_mode) or path_stat.st_nlink != 1:
+            raise RuntimeError("download part must be an unlinked regular file")
+        if mode == "wb":
+            os.ftruncate(descriptor, 0)
+        return cast(BinaryIO, os.fdopen(descriptor, mode))
+    except BaseException:
+        os.close(descriptor)
+        raise
 
 
 def main() -> None:

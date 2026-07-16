@@ -1,0 +1,48 @@
+schema_version: 1
+dataset_id: utfpr
+
+projection:
+  contact_point_mode: bbox_inset
+  vertical_inset_ratio: 0.0
+  base_sigma_ratio: 0.025
+  minimum_sigma_px: 1.0
+  projection_contract_hash: 2d16860a2ccb7ad50a092f5d00dd0d3c3fd01e0b387eb298f5338eaddf5d32bc
+  metric_observation_projection_hash: 6c01161f5e1006d5d99c1bbb8ee88e3cedb089ae65468a2d12e795263d2a9f75
+
+geometry:
+  asset_group: utfpr_official_set03_geometry
+  lanes_path: data/cache/evidence/raw/utfpr/Set03/lanes.xml
+  lanes_sha256: e7e6703458a154ce4f0d6aa89f9ea981e64ee881432aa71b5a5bdf3048046e0b
+  matrix_path: data/cache/evidence/raw/utfpr/Set03/matrix.txt
+  matrix_sha256: ed184dc3c3cf13586e1f8bd17cdc2ee7b427f2e466c5d2c69e0f334127728986
+
+sets:
+  Set01:
+    split: dev
+    source_observation_cache_path: data/cache/evidence/utfpr/Set01/pilot_bundle_protocol_v3_dev_v1/observation_cache
+    source_observation_cache_hash: 3bd474482eb38da6b19694a23e2a5aa38667dc9d3e7ee12cba89385cccffa80a
+    source_observation_manifest_sha256: 86b07de1c75a0178eff8601eec5a42e31f0831fa255d6cf7964ccfdb4b51271b
+    output_path: data/cache/evidence/utfpr/Set01/metric_observation_v2_v1
+    expected:
+      total_observation_count: 13914
+      projected_observation_count: 9385
+      outside_lane_observation_count: 4529
+      ambiguous_lane_observation_count: 0
+      rows_hash: f347163028b61c9f5d7881a150db4a3493b81bb6935a9302ab77616550709454
+      rows_sha256: fcbd8005cef95359c2698fd19d890600f06dc7262e90457a6f12ef46b37c163a
+      metric_cache_hash: 052a7d129531ce3d4d04c6e9a630f926021d69d8a1bfb7a13577349f03ff362a
+
+  Set03:
+    split: validation
+    source_observation_cache_path: data/cache/evidence/utfpr/formal_validation_v2/Set03/observation_cache
+    source_observation_cache_hash: 6e17a38eca40b0ceb4cca2ef568284aeecc85e8ddfeed076048d7de72cdf8f62
+    source_observation_manifest_sha256: b485e39efaeba051527259ab513b82141fab8d9a9b5e941cce1afbba11ada3cf
+    output_path: data/cache/evidence/utfpr/Set03/metric_observation_v2_v1
+    expected:
+      total_observation_count: 45517
+      projected_observation_count: 39495
+      outside_lane_observation_count: 6022
+      ambiguous_lane_observation_count: 0
+      rows_hash: 041485419992dc668039b6b26d9d9a5f65097c64182bbc09267d9d2269b47bca
+      rows_sha256: b0735441fcbb0d5dcf425b2a7c8439ea523cc31f0daa41221af545086053d272
+      metric_cache_hash: 4bbf55d4a8b5613ae41aeb95b25592fc080dcf1c772cf3f6a49d7b1c393bb2f1

@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import TypeAlias
 
 import numpy as np
 from numpy.typing import NDArray
 
-MeasurementNoise = float | list[list[float]] | NDArray[np.float64]
+MeasurementNoise: TypeAlias = float | list[list[float]] | NDArray[np.float64]
 
 
 def _measurement_noise_matrix(
@@ -34,6 +35,11 @@ class KalmanConfig:
     measurement_noise: float
     initial_position_variance: float = 10.0
     initial_velocity_variance: float = 10.0
+    velocity_initialization: str = "zero"
+
+    def __post_init__(self) -> None:
+        if self.velocity_initialization not in {"zero", "two_point"}:
+            raise ValueError("velocity_initialization must be zero or two_point")
 
 
 @dataclass(frozen=True)
@@ -63,6 +69,7 @@ class KalmanFilter2D:
         self._covariance: NDArray[np.float64] | None = None
         self._last_timestamp: float | None = None
         self._last_measurement: tuple[float, float] | None = None
+        self._two_point_initialized = False
 
     @property
     def state(self) -> KalmanState | None:
@@ -98,6 +105,15 @@ class KalmanFilter2D:
         if delta_t <= 0:
             return self._to_state()
 
+        if (
+            self.config.velocity_initialization == "two_point"
+            and not self._two_point_initialized
+            and self._last_measurement is not None
+        ):
+            self._state[2, 0] = (position[0] - self._last_measurement[0]) / delta_t
+            self._state[3, 0] = (position[1] - self._last_measurement[1]) / delta_t
+            self._two_point_initialized = True
+
         transition = self._transition_matrix(delta_t)
         process_noise = self._process_noise_matrix(delta_t)
         predicted_state = transition @ self._state
@@ -112,7 +128,7 @@ class KalmanFilter2D:
         kalman_gain = predicted_covariance @ observation.T @ np.linalg.inv(innovation_covariance)
 
         self._state = predicted_state + kalman_gain @ innovation
-        identity = np.eye(4, dtype=float)
+        identity: NDArray[np.float64] = np.eye(4, dtype=float)
         self._covariance = (identity - kalman_gain @ observation) @ predicted_covariance
         if self._last_measurement is not None:
             measured_velocity = (
@@ -135,9 +151,10 @@ class KalmanFilter2D:
         measurement = np.array([[position[0]], [position[1]]], dtype=float)
         observation = self._observation_matrix()
         if self._state is None or self._covariance is None or self._last_timestamp is None:
-            innovation_covariance = (
-                np.eye(2, dtype=np.float64) * self.config.initial_position_variance
-                + self._measurement_noise_matrix(measurement_noise)
+            innovation_covariance = np.eye(
+                2, dtype=np.float64
+            ) * self.config.initial_position_variance + self._measurement_noise_matrix(
+                measurement_noise
             )
             return KalmanMeasurementPrediction(
                 predicted_position=position,
@@ -250,15 +267,18 @@ class KalmanFilter2D:
         dt3 = delta_t**3
         dt4 = delta_t**4
         q = self.config.process_noise
-        return np.array(
-            [
-                [dt4 / 4.0, 0.0, dt3 / 2.0, 0.0],
-                [0.0, dt4 / 4.0, 0.0, dt3 / 2.0],
-                [dt3 / 2.0, 0.0, dt2, 0.0],
-                [0.0, dt3 / 2.0, 0.0, dt2],
-            ],
-            dtype=float,
-        ) * q
+        return (
+            np.array(
+                [
+                    [dt4 / 4.0, 0.0, dt3 / 2.0, 0.0],
+                    [0.0, dt4 / 4.0, 0.0, dt3 / 2.0],
+                    [dt3 / 2.0, 0.0, dt2, 0.0],
+                    [0.0, dt3 / 2.0, 0.0, dt2],
+                ],
+                dtype=float,
+            )
+            * q
+        )
 
     def _to_state(self) -> KalmanState:
         if self._state is None or self._covariance is None:
@@ -306,9 +326,7 @@ class ConstantAccelerationKalmanFilter2D:
                 [[position[0]], [position[1]], [0.0], [0.0], [0.0], [0.0]],
                 dtype=np.float64,
             )
-            self._covariance = np.diag([10.0, 10.0, 10.0, 10.0, 4.0, 4.0]).astype(
-                np.float64
-            )
+            self._covariance = np.diag([10.0, 10.0, 10.0, 10.0, 4.0, 4.0]).astype(np.float64)
             self._last_timestamp = timestamp_sec
             return self._to_state()
         if self._last_timestamp is None or self._covariance is None:
@@ -320,8 +338,7 @@ class ConstantAccelerationKalmanFilter2D:
         transition = self._transition_matrix(delta_t)
         predicted_state = transition @ self._state
         predicted_covariance = (
-            transition @ self._covariance @ transition.T
-            + self._process_noise_matrix(delta_t)
+            transition @ self._covariance @ transition.T + self._process_noise_matrix(delta_t)
         )
         observation = self._observation_matrix()
         measurement_covariance = self._measurement_noise_matrix(measurement_noise)
@@ -329,9 +346,7 @@ class ConstantAccelerationKalmanFilter2D:
         innovation_covariance = (
             observation @ predicted_covariance @ observation.T + measurement_covariance
         )
-        kalman_gain = predicted_covariance @ observation.T @ np.linalg.pinv(
-            innovation_covariance
-        )
+        kalman_gain = predicted_covariance @ observation.T @ np.linalg.pinv(innovation_covariance)
         self._state = predicted_state + kalman_gain @ innovation
         self._covariance = (
             np.eye(6, dtype=np.float64) - kalman_gain @ observation
@@ -362,8 +377,7 @@ class ConstantAccelerationKalmanFilter2D:
         transition = self._transition_matrix(delta_t)
         predicted_state = transition @ self._state
         predicted_covariance = (
-            transition @ self._covariance @ transition.T
-            + self._process_noise_matrix(delta_t)
+            transition @ self._covariance @ transition.T + self._process_noise_matrix(delta_t)
         )
         predicted_position = observation @ predicted_state
         innovation = measurement - predicted_position
@@ -411,16 +425,19 @@ class ConstantAccelerationKalmanFilter2D:
 
     def _process_noise_matrix(self, delta_t: float) -> NDArray[np.float64]:
         q = self.config.process_noise
-        return np.diag(
-            [
-                delta_t**4 / 4.0,
-                delta_t**4 / 4.0,
-                delta_t**2,
-                delta_t**2,
-                max(delta_t, 1e-3),
-                max(delta_t, 1e-3),
-            ]
-        ).astype(np.float64) * q
+        return (
+            np.diag(
+                [
+                    delta_t**4 / 4.0,
+                    delta_t**4 / 4.0,
+                    delta_t**2,
+                    delta_t**2,
+                    max(delta_t, 1e-3),
+                    max(delta_t, 1e-3),
+                ]
+            ).astype(np.float64)
+            * q
+        )
 
     def _measurement_noise_matrix(
         self,
@@ -448,9 +465,28 @@ class ConstantAccelerationKalmanFilter2D:
         )
 
 
-def kalman_config_for_motion_profile(process_noise: str) -> KalmanConfig:
+def kalman_config_for_motion_profile(
+    process_noise: str,
+    *,
+    low_process_noise: float = 0.05,
+    velocity_initialization: str = "zero",
+) -> KalmanConfig:
+    if not np.isfinite(low_process_noise) or low_process_noise <= 0.0:
+        raise ValueError("low_process_noise must be a positive finite value")
     if process_noise == "low":
-        return KalmanConfig(process_noise=0.05, measurement_noise=0.25)
+        return KalmanConfig(
+            process_noise=float(low_process_noise),
+            measurement_noise=0.25,
+            velocity_initialization=velocity_initialization,
+        )
     if process_noise == "high":
-        return KalmanConfig(process_noise=4.0, measurement_noise=0.15)
-    return KalmanConfig(process_noise=0.5, measurement_noise=0.25)
+        return KalmanConfig(
+            process_noise=4.0,
+            measurement_noise=0.15,
+            velocity_initialization=velocity_initialization,
+        )
+    return KalmanConfig(
+        process_noise=0.5,
+        measurement_noise=0.25,
+        velocity_initialization=velocity_initialization,
+    )

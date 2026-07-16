@@ -1,0 +1,64 @@
+schema_version: 1
+dataset_id: utfpr
+asset_manifest: thesis_datasets.yaml
+
+protocol:
+  protocol_version: 3
+  fps_override: 30.15
+  iframe_role: association_anchor_only
+  truth_speed_definition: inductive_loop_scalar
+  annotation_window_role: association_and_local_prediction_aggregation
+  annotation_window_endpoint_policy: local_inclusive
+  eligible_cohort:
+    plate: true
+    radar: true
+    sema: false
+    loop_speed:
+      source_schema: legacy_xml_radar_element_speed_attribute
+      physical_meaning: inductive_loop_scalar_speed
+      validity: present_numeric_finite_non_negative
+
+observation:
+  chunk_size: 300
+  reusable_cache_config_sha256: a01e84994e422b71858637973dd0bb6675c940809ccfb6fca7d948fe95d4df43
+  calibration_mode: utfpr_pixel_proxy
+  pilot_only: true
+  detector:
+    model_name: yolo11n.pt
+    device: mps
+    confidence_threshold: 0.25
+    allowed_class_ids: [2, 3, 5, 7]
+  tracker:
+    type: ByteTrack
+    frame_rate: 30.15
+
+association:
+  min_anchor_coverage: 0.90
+  ambiguity_coverage_margin: 0.05
+
+sets:
+  Set01:
+    split: dev
+    video_asset: Set01_video01.h264
+    truth_asset: Set01_video01.xml
+    camera_id: utfpr_set01
+  Set02:
+    split: test
+    video_asset: Set02_video01.h264
+    truth_asset: Set02_video01.xml
+    camera_id: utfpr_set02
+  Set03:
+    split: validation
+    video_asset: Set03_video01.h264
+    truth_asset: Set03_video01.xml
+    camera_id: utfpr_set03
+  Set04:
+    split: test
+    video_asset: Set04_video01.h264
+    truth_asset: Set04_video01.xml
+    camera_id: utfpr_set04
+  Set05:
+    split: test
+    video_asset: Set05_video01.h264
+    truth_asset: Set05_video01.xml
+    camera_id: utfpr_set05

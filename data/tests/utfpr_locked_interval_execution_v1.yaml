@@ -1,0 +1,147 @@
+locked_interval_execution:
+  schema_version: 1
+  protocol_id: utfpr_locked_interval_execution_v1
+  dataset_id: utfpr
+  run_id: utfpr-locked-interval-test-v1
+  output_path: data/outputs/evidence/utfpr/locked_interval_test_v1
+  output_policy: atomic_no_replace
+  readiness:
+    protocol_contract_sha256: 9ca743002eb1de3ecbd3ca6a2ef99c2616b201ce55bdef22f628c6b48461129c
+    protocol_source_sha256: 36e0fa12bb323b90e82cac6441879dc6b03b43e84caef962e41f918741cc81a5
+  pre_access_receipt:
+    path: data/outputs/evidence/utfpr/locked_test/pre_access_freeze_v2.yaml
+    policy: recompute_and_verify_on_current_clean_commit_before_first_access
+  pre_access_readiness_report:
+    path: data/outputs/evidence/utfpr/locked_test/pre_access_readiness_v2.json
+    policy: recompute_and_verify_on_current_clean_commit_before_first_access
+  candidate:
+    set03_config_path: data/tests/utfpr_set03_interval_ols_candidate_v1.yaml
+    set03_config_sha256: ca7ed584468299cec45bab451119a3fa5a04ac5f2395168d3e25fd63f8769256
+    set01_candidate_metrics_sha256: fcb83f5262ab621a73c127b08ecb845f60eb9a0f25674269ab8472820cb83c40
+    set03_interval_calibration_sha256: 5486c9cdeede0c6cc4a53cadbcbf6725d0233c1d44f37f8f8b1caeba6b06417a
+  config_hashes:
+    thesis_datasets_sha256: beb22b31d0bd8f25382edb98b3fbc7b112c3a011fe416726b26d769723e26031
+    utfpr_evidence_sha256: bce7e28d097fe282bc4831e3b0e2a7c3615ff2a9b152492a39f2132095364bf2
+    public_geometry_sha256: 1b37a62eccc3694c9ecb5450969dfc523c3a55a9676bbf0197473eb24a1059f3
+    metric_projection_sha256: 3317901c87239b5bdced2516dd749b39c1cf05d42daf7269ab3f675585e84cbc
+  metric_projection:
+    source_path: data/tests/utfpr_metric_observation_cache_v1.yaml
+    source_raw_sha256: 3317901c87239b5bdced2516dd749b39c1cf05d42daf7269ab3f675585e84cbc
+    parameters:
+      contact_point_mode: bbox_inset
+      vertical_inset_ratio: 0.0
+      base_sigma_ratio: 0.025
+      minimum_sigma_px: 1.0
+      projection_contract_hash: 2d16860a2ccb7ad50a092f5d00dd0d3c3fd01e0b387eb298f5338eaddf5d32bc
+      metric_observation_projection_hashes:
+        Set02: 9991e02822b14f5e3bea0b69242c3d548f0ea2c69695cbfae1bbb53e5f3139ac
+        Set04: e85b0f547745f73bd78d6a45678bcf022fc1095048f3f9937fe0eef9852abf7b
+        Set05: 202766503b9f9e00ba73ec11464e6d65c603ddda976425361ac0512ba2b8a280
+  model:
+    name: yolo11n.pt
+    sha256: 0ebbc80d4a7680d14987a577cd21342b65ecfd94632bd9a8da63ae6417644ee1
+  test_sets:
+    Set02:
+      video:
+        asset_id: Set02_video01.h264
+        file_id: 1VLA-zGKn7RNltJlBCtCMUBJkq5Hy6iaW
+        size_bytes: 953948160
+        drive_md5: d9f1351a5de33b9ed864aa30f8632f67
+      xml:
+        asset_id: Set02_video01.xml
+        file_id: 19h9-A2VXJ0umjpvUoflsR_ilo_shIRoy
+        size_bytes: 46648
+        drive_md5: 054caa13af8aa92f9eb07341f1c15306
+    Set04:
+      video:
+        asset_id: Set04_video01.h264
+        file_id: 1_uMleL5CzJjSi8AxfUNit5XaYZQMGB6G
+        size_bytes: 1563146240
+        drive_md5: 651b4de6807c5dee042abaae1142a926
+      xml:
+        asset_id: Set04_video01.xml
+        file_id: 1BoBrY1YqzPxjU_GDia5VjiRAvoJu8xDh
+        size_bytes: 73890
+        drive_md5: eaaf79f0e49f3c5e8830a5ff7852b41e
+    Set05:
+      video:
+        asset_id: Set05_video01.h264
+        file_id: 1A7tl4BpDA35dXPYamEX-wxXCYDpCAE3-
+        size_bytes: 2568030827
+        drive_md5: dc68f2cd1905ef1ea4ea49a55d001344
+      xml:
+        asset_id: Set05_video01.xml
+        file_id: 1t8fiEiwA0pLayGSYrmjwCoo7SSsjHaAc
+        size_bytes: 184566
+        drive_md5: 76ca3c429f0a1f06c13d0bddac048969
+  geometry:
+    Set02:
+      verified_partitions: [Set02a, Set02b]
+      projection_partition: Set02a
+      selection_rule: byte_identical_assets_lexicographic_first
+      partitions:
+        Set02a:
+          lanes_sha256: e7e6703458a154ce4f0d6aa89f9ea981e64ee881432aa71b5a5bdf3048046e0b
+          matrix_sha256: ed184dc3c3cf13586e1f8bd17cdc2ee7b427f2e466c5d2c69e0f334127728986
+        Set02b:
+          lanes_sha256: e7e6703458a154ce4f0d6aa89f9ea981e64ee881432aa71b5a5bdf3048046e0b
+          matrix_sha256: ed184dc3c3cf13586e1f8bd17cdc2ee7b427f2e466c5d2c69e0f334127728986
+    Set04:
+      verified_partitions: [Set04]
+      projection_partition: Set04
+      selection_rule: single_verified_partition
+      partitions:
+        Set04:
+          lanes_sha256: e7e6703458a154ce4f0d6aa89f9ea981e64ee881432aa71b5a5bdf3048046e0b
+          matrix_sha256: ed184dc3c3cf13586e1f8bd17cdc2ee7b427f2e466c5d2c69e0f334127728986
+    Set05:
+      verified_partitions: [Set05]
+      projection_partition: Set05
+      selection_rule: single_verified_partition
+      partitions:
+        Set05:
+          lanes_sha256: e7e6703458a154ce4f0d6aa89f9ea981e64ee881432aa71b5a5bdf3048046e0b
+          matrix_sha256: ed184dc3c3cf13586e1f8bd17cdc2ee7b427f2e466c5d2c69e0f334127728986
+  evaluation:
+    primary_method: interval_ols
+    comparator: baseline_regression
+  acceptance:
+    minimum_matched_per_set: 50
+    minimum_total_matched: 300
+    primary_must_not_reduce_fixed_denominator_coverage: true
+    test_result_selection_or_retuning: forbidden
+    voided_attempts_are_retained: true
+  structure:
+    lane_source: unique_non_null_v2_observation_lane
+    min_samples: 8
+    min_span_s: 0.4
+    min_frame_coverage: 0.5
+    max_source_frame_gap: 20
+    fixed_denominator: all_structure_eligible_events
+    missing_prediction_policy: rejection_or_failure_not_denominator_removal
+  statistics:
+    point_metrics:
+      - mae_kmh
+      - rmse_kmh
+      - median_absolute_error_kmh
+      - p95_absolute_error_kmh
+      - signed_bias_kmh
+      - within_3_kmh
+      - within_5_kmh
+      - within_10_kmh
+      - fixed_denominator_coverage
+    interval_metrics:
+      - p50_coverage
+      - p90_coverage
+      - mean_interval_width_kmh
+      - uncertainty_to_rmse_ratio
+    uncertainty_levels: [0.5, 0.9]
+    calibration_split: Set03
+    calibration_disclosure: same_split_diagnostic_for_locked_test_application
+    block_seconds: 60
+    block_summary: macro_average
+    stratification_dimensions: [test_set, lane_id, distance, track_age]
+    cluster_bootstrap_iterations: 10000
+    cluster_bootstrap_seed: 0
+    report_sample_count_for_every_metric: true
+contract_sha256: 1a1c212421190d7605af8653ef20c98d23f52cb7f87ee5fe8786e6b7d71550e6

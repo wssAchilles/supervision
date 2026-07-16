@@ -5,7 +5,9 @@ import json
 import math
 import os
 import platform
+import shlex
 import statistics
+import sys
 import tempfile
 from collections import Counter
 from collections.abc import Mapping, Sequence
@@ -60,7 +62,14 @@ _RUN_ID = "utfpr-set03-baseline-candidate-v1"
 _COMMAND = "python -m ops.evidence.utfpr.metric_validation"
 
 
-def run_frozen_set03_validation(repo_root: Path) -> Path:
+def run_frozen_set03_validation(
+    repo_root: Path,
+    *,
+    output_dir: Path | None = None,
+    run_id: str | None = None,
+    revalidation: bool = False,
+    command: str | None = None,
+) -> Path:
     root = repo_root.resolve()
     config_path = root / _CANDIDATE_PATH
     config = _load_frozen_candidate(config_path)
@@ -70,7 +79,13 @@ def run_frozen_set03_validation(repo_root: Path) -> Path:
     upstream = _mapping(config, "fixed_upstream_observations")
     _validate_protocol(config, selected, validation, upstream)
 
-    output_path = _repo_path(root, validation, "output_path")
+    output_path = (
+        _repo_path(root, validation, "output_path")
+        if output_dir is None
+        else _resolve_output_dir(root, output_dir)
+    )
+    effective_run_id = _RUN_ID if run_id is None else _validate_run_id(run_id)
+    effective_command = _COMMAND if command is None else _validate_command(command)
     if output_path.exists() or output_path.is_symlink():
         raise FileExistsError(f"controlled Set03 output already exists: {output_path}")
 
@@ -150,7 +165,7 @@ def run_frozen_set03_validation(repo_root: Path) -> Path:
         eligible_truths,
         eligible_associations,
         replay.reports,
-        run_id=_RUN_ID,
+        run_id=effective_run_id,
     )
     _validate_match_denominator(matches, queue_ids)
 
@@ -182,7 +197,7 @@ def run_frozen_set03_validation(repo_root: Path) -> Path:
             paths["point_calibration"],
         ),
         observation_cache_hash=metric_cache_hash,
-        command=_COMMAND,
+        command=effective_command,
         random_seed=0,
     )
     if final_state.get("git_dirty") is not False:
@@ -203,11 +218,15 @@ def run_frozen_set03_validation(repo_root: Path) -> Path:
 
     manifest_base: dict[str, Any] = {
         **final_state,
-        "run_id": _RUN_ID,
+        "run_id": effective_run_id,
         "created_at": datetime.now(UTC).isoformat(),
         "python_version": platform.python_version(),
         "dataset_id": "utfpr",
         "dataset_split": "Set03",
+        "output_path": str(output_path),
+        "command": effective_command,
+        "revalidation": revalidation,
+        "candidate_config_path": str(config_path),
         "experiment_profile": profile.name,
         "candidate_config_sha256": _FROZEN_CANDIDATE_SHA256,
         "metric_cache_hash": metric_cache_hash,
@@ -252,9 +271,54 @@ def run_frozen_set03_validation(repo_root: Path) -> Path:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run the frozen UTFPR Set03 metric candidate once")
     parser.add_argument("--repo-root", type=Path, default=_REPO_ROOT)
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        help="write this revalidation to a new repository-local directory",
+    )
+    parser.add_argument("--run-id", help="stable identifier for this validation run")
+    parser.add_argument(
+        "--revalidation",
+        action="store_true",
+        help="mark the output as a controlled Set03 revalidation",
+    )
     args = parser.parse_args(argv)
-    print(run_frozen_set03_validation(args.repo_root))
+    raw_args = list(sys.argv[1:] if argv is None else argv)
+    command = "PYTHONPATH=backend uv run --locked " + shlex.join(
+        ["python", "-m", "ops.evidence.utfpr.metric_validation", *raw_args]
+    )
+    print(
+        run_frozen_set03_validation(
+            args.repo_root,
+            output_dir=args.output_dir,
+            run_id=args.run_id,
+            revalidation=args.revalidation,
+            command=command,
+        )
+    )
     return 0
+
+
+def _resolve_output_dir(root: Path, output_dir: Path) -> Path:
+    candidate = output_dir if output_dir.is_absolute() else root / output_dir
+    resolved = candidate.resolve()
+    if resolved == root or not resolved.is_relative_to(root):
+        raise ValueError("output_dir must stay inside the repository")
+    return resolved
+
+
+def _validate_run_id(value: str) -> str:
+    if not value or not value.strip() or any(char.isspace() for char in value):
+        raise ValueError("run_id must be a non-empty, whitespace-free identifier")
+    if "/" in value or "\\" in value or value in {".", ".."}:
+        raise ValueError("run_id must not contain path separators")
+    return value
+
+
+def _validate_command(value: str) -> str:
+    if not value or not value.strip():
+        raise ValueError("command must be a non-empty string")
+    return value
 
 
 def _load_frozen_candidate(path: Path) -> dict[str, Any]:

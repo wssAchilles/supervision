@@ -504,6 +504,8 @@ def test_set01_manifest_includes_repository_provenance(
 ) -> None:
     config_path = tmp_path / "development.yaml"
     config_path.write_text(_development_config_yaml(), encoding="utf-8")
+    model_path = tmp_path / "yolo11n.pt"
+    model_path.write_bytes(b"model")
     payloads = {
         "structure_queue.json": b"{}\n",
         "predictions.jsonl": b"",
@@ -531,6 +533,7 @@ def test_set01_manifest_includes_repository_provenance(
         *,
         config: object,
         dataset_paths: object,
+        model_path: Path | None,
         observation_cache_hash: str,
         command: str,
         random_seed: int,
@@ -540,6 +543,7 @@ def test_set01_manifest_includes_repository_provenance(
                 "repo_root": repo_root,
                 "config": config,
                 "dataset_paths": tuple(dataset_paths),
+                "model_path": model_path,
                 "observation_cache_hash": observation_cache_hash,
                 "command": command,
                 "random_seed": random_seed,
@@ -568,6 +572,7 @@ def test_set01_manifest_includes_repository_provenance(
         "set01_point_calibration.json",
     }
     assert captured["observation_cache_hash"] == "a" * 64
+    assert captured["model_path"] == model_path
     assert "ops.evidence.utfpr.metric_development" in str(captured["command"])
     assert captured["random_seed"] == 0
 

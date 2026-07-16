@@ -807,6 +807,7 @@ def run_set01_metric_development(config_path: Path, repo_root: Path) -> Path:
     output_hashes = {
         name: hashlib.sha256(content).hexdigest() for name, content in sorted(payloads.items())
     }
+    model_path = config.repo_root / "yolo11n.pt"
     provenance = repository_provenance(
         config.repo_root,
         config={"config_sha256": config.config_sha256},
@@ -818,6 +819,7 @@ def run_set01_metric_development(config_path: Path, repo_root: Path) -> Path:
             config.metric_cache_path / "metric_cache_manifest.json",
             config.point_calibration_path,
         ),
+        model_path=model_path if model_path.exists() else None,
         observation_cache_hash=config.metric_cache_hash,
         command=(
             "PYTHONPATH=backend uv run --locked python -m "

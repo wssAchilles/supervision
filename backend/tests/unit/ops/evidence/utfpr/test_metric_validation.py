@@ -69,6 +69,60 @@ def test_controlled_validation_preserves_denominator_and_v2_strata(
     }
 
 
+def test_controlled_validation_revalidation_records_explicit_provenance(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ops.evidence.utfpr.metric_validation import runner
+
+    fixture = _fixture(tmp_path)
+    _patch_inputs(monkeypatch, runner, fixture)
+    output_path = fixture.repo_root / "outputs/set03-revalidation-v2"
+    run_id = "utfpr-set03-baseline-revalidation-v2"
+    command = (
+        "PYTHONPATH=backend uv run --locked python -m "
+        "ops.evidence.utfpr.metric_validation --repo-root "
+        f"{fixture.repo_root} --output-dir {output_path} --run-id {run_id} --revalidation"
+    )
+
+    result = runner.run_frozen_set03_validation(
+        fixture.repo_root,
+        output_dir=output_path,
+        run_id=run_id,
+        revalidation=True,
+        command=command,
+    )
+
+    manifest = _read_json(result / "manifest.json")
+    assert result == output_path.resolve()
+    assert manifest["output_path"] == str(output_path.resolve())
+    assert manifest["run_id"] == run_id
+    assert manifest["command"] == command
+    assert manifest["revalidation"] is True
+    assert manifest["candidate_config_path"] == str(
+        (fixture.repo_root / "data/tests/utfpr_metric_algorithm_candidate_v1.yaml").resolve()
+    )
+    assert manifest["candidate_config_sha256"] == fixture.candidate_sha256
+
+
+def test_controlled_validation_revalidation_rejects_output_outside_repository(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ops.evidence.utfpr.metric_validation import runner
+
+    fixture = _fixture(tmp_path)
+    monkeypatch.setattr(runner, "_FROZEN_CANDIDATE_SHA256", fixture.candidate_sha256)
+
+    with pytest.raises(ValueError, match="inside the repository"):
+        runner.run_frozen_set03_validation(
+            fixture.repo_root,
+            output_dir=tmp_path / "outside",
+            run_id="set03-revalidation",
+            revalidation=True,
+        )
+
+
 def test_controlled_validation_refuses_second_execution_before_input_loading(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

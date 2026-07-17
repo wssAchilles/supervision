@@ -682,8 +682,7 @@ def test_selection_uses_oof_only_and_enforces_profile_nis_and_each_block() -> No
 def test_directional_selection_uses_only_frozen_primary_or_baseline() -> None:
     primary_candidate_id = "kalman_filtered_velocity_q0.20_zero"
     alternate_candidate_id = "kalman_filtered_velocity_q0.05_zero"
-    primary_nis = _passing_nis()
-    primary_nis["scales"]["1"]["sample_count"] = 2161
+    primary_nis = _passing_h3_nis()
     evaluations = (
         _evaluation("baseline_regression", mae=3.0, rmse=4.0),
         _evaluation(primary_candidate_id, mae=2.0, rmse=3.0),
@@ -700,6 +699,7 @@ def test_directional_selection_uses_only_frozen_primary_or_baseline() -> None:
         diagnostics,
         candidate_definitions=stage_isolated_candidates(),
         primary_candidate_id=primary_candidate_id,
+        stratified_metrics=_h3_stratified_metrics(primary_candidate_id),
     )
 
     assert ledger["primary_candidate_id"] == primary_candidate_id
@@ -711,6 +711,7 @@ def test_directional_selection_uses_only_frozen_primary_or_baseline() -> None:
         diagnostics,
         candidate_definitions=stage_isolated_candidates(),
         primary_candidate_id=primary_candidate_id,
+        stratified_metrics=_h3_stratified_metrics(primary_candidate_id),
     )
 
     assert rejected_ledger["development_recommendation"] == "baseline_regression"
@@ -720,6 +721,76 @@ def test_directional_selection_uses_only_frozen_primary_or_baseline() -> None:
         if row["candidate_id"] == primary_candidate_id
     )
     assert "nis_sample_count_not_2161" in primary_admission["reasons"]
+
+
+def test_directional_selection_rejects_primary_with_71_of_72_successes() -> None:
+    primary_candidate_id = "kalman_filtered_velocity_q0.20_zero"
+    primary_rows = list(_evaluation(primary_candidate_id, mae=2.0, rmse=3.0).oof_predictions)
+    primary_rows[-1] = replace(
+        primary_rows[-1],
+        status="rejected",
+        reason="no_prediction",
+        raw_speed_kmh=None,
+        predicted_speed_kmh=None,
+        signed_error_kmh=None,
+    )
+
+    ledger = select_development_recommendation(
+        (
+            _evaluation("baseline_regression", mae=3.0, rmse=4.0),
+            _evaluation_from_measurements(primary_candidate_id, tuple(primary_rows)),
+        ),
+        {
+            "baseline_regression": {"applicable": False, "reason": "not_applicable"},
+            primary_candidate_id: _passing_h3_nis(),
+        },
+        candidate_definitions=stage_isolated_candidates(),
+        primary_candidate_id=primary_candidate_id,
+        stratified_metrics=_h3_stratified_metrics(primary_candidate_id),
+    )
+
+    assert ledger["development_recommendation"] == "baseline_regression"
+    admission = next(
+        row for row in ledger["candidate_admission"] if row["candidate_id"] == primary_candidate_id
+    )
+    assert "primary_success_count_not_72" in admission["reasons"]
+
+
+@pytest.mark.parametrize(
+    ("degraded_dimension", "expected_reason"),
+    (
+        ("lane_id", "lane_1_degraded"),
+        ("track_age", "mature_track_age_degraded"),
+    ),
+)
+def test_directional_selection_rejects_degraded_preregistered_stratum(
+    degraded_dimension: str,
+    expected_reason: str,
+) -> None:
+    primary_candidate_id = "kalman_filtered_velocity_q0.20_zero"
+
+    ledger = select_development_recommendation(
+        (
+            _evaluation("baseline_regression", mae=3.0, rmse=4.0),
+            _evaluation(primary_candidate_id, mae=2.0, rmse=3.0),
+        ),
+        {
+            "baseline_regression": {"applicable": False, "reason": "not_applicable"},
+            primary_candidate_id: _passing_h3_nis(),
+        },
+        candidate_definitions=stage_isolated_candidates(),
+        primary_candidate_id=primary_candidate_id,
+        stratified_metrics=_h3_stratified_metrics(
+            primary_candidate_id,
+            degraded_dimension=degraded_dimension,
+        ),
+    )
+
+    assert ledger["development_recommendation"] == "baseline_regression"
+    admission = next(
+        row for row in ledger["candidate_admission"] if row["candidate_id"] == primary_candidate_id
+    )
+    assert expected_reason in admission["reasons"]
 
 
 def test_selection_keeps_interval_estimators_outside_preregistered_admission() -> None:
@@ -2119,6 +2190,29 @@ def test_stage_build_produces_19_candidates_on_fixed_72_queue(
             else _passing_nis()
         ),
     )
+    original_stratified_payload = metric_runner._stratified_payload
+    original_selection = metric_runner.select_development_recommendation
+    stratified_payloads: list[dict[str, object]] = []
+
+    def counted_stratified_payload(*args: object, **kwargs: object) -> dict[str, object]:
+        payload = original_stratified_payload(*args, **kwargs)
+        stratified_payloads.append(payload)
+        return payload
+
+    def checked_selection(
+        *args: object,
+        stratified_metrics: object = None,
+        **kwargs: object,
+    ) -> dict[str, object]:
+        assert stratified_metrics is stratified_payloads[-1]
+        return original_selection(
+            *args,
+            stratified_metrics=stratified_metrics,
+            **kwargs,
+        )
+
+    monkeypatch.setattr(metric_runner, "_stratified_payload", counted_stratified_payload)
+    monkeypatch.setattr(metric_runner, "select_development_recommendation", checked_selection)
 
     outputs = metric_runner._build_development_outputs(config)
     audit_outputs = metric_runner._build_development_outputs(
@@ -2128,6 +2222,8 @@ def test_stage_build_produces_19_candidates_on_fixed_72_queue(
     metrics = json.loads(outputs["candidate_metrics.json"])
     lineage = json.loads(outputs["lineage_audit.json"])
 
+    assert len(stratified_payloads) == 2
+    assert json.loads(outputs["stratified_metrics.json"]) == stratified_payloads[0]
     assert set(outputs) == metric_runner._STAGE_ISOLATED_OUTPUT_FILES
     assert {
         name: content for name, content in audit_outputs.items() if name != "lineage_records.jsonl"
@@ -2227,6 +2323,7 @@ def _evaluation(
     block = {
         "denominator": 18,
         "n": 18,
+        "success_count": 18,
         "coverage": 1.0,
         "mae_kmh": mae,
         "rmse_kmh": rmse,
@@ -2238,7 +2335,7 @@ def _evaluation(
         candidate_id=candidate_id,
         oof_predictions=measurements,
         folds=(),
-        pooled_metrics={**block, "denominator": 72, "n": 72},
+        pooled_metrics={**block, "denominator": 72, "n": 72, "success_count": 72},
         block_metrics={
             "blocks": {block_id: dict(block) for block_id in ("D0", "D1", "D2", "D3")},
             "macro": {"mae_kmh": mae, "rmse_kmh": rmse, "coverage": 1.0},
@@ -2305,6 +2402,61 @@ def _passing_nis() -> dict[str, object]:
                 "p95": 5.0,
                 "above_9_21_ratio": 0.005,
             }
+        },
+    }
+
+
+def _passing_h3_nis() -> dict[str, object]:
+    diagnostic = _passing_nis()
+    diagnostic["scales"]["1"]["sample_count"] = 2161
+    return diagnostic
+
+
+def _h3_stratified_metrics(
+    primary_candidate_id: str,
+    *,
+    degraded_dimension: str | None = None,
+) -> dict[str, object]:
+    def metrics(
+        *,
+        denominator: int,
+        success_count: int,
+        mae: float,
+        rmse: float,
+    ) -> dict[str, object]:
+        return {
+            "denominator": denominator,
+            "success_count": success_count,
+            "coverage": success_count / denominator,
+            "mae_kmh": mae,
+            "rmse_kmh": rmse,
+        }
+
+    baseline_lane = metrics(denominator=72, success_count=72, mae=3.0, rmse=4.0)
+    baseline_mature = metrics(denominator=40, success_count=40, mae=3.0, rmse=4.0)
+    primary_lane = metrics(
+        denominator=72,
+        success_count=71 if degraded_dimension == "lane_id" else 72,
+        mae=2.0,
+        rmse=3.0,
+    )
+    primary_mature = metrics(
+        denominator=40,
+        success_count=40,
+        mae=3.1 if degraded_dimension == "track_age" else 2.0,
+        rmse=4.1 if degraded_dimension == "track_age" else 3.0,
+    )
+    return {
+        "denominator": 72,
+        "candidates": {
+            "baseline_regression": {
+                "lane_id": {"1": baseline_lane},
+                "track_age": {"mature": baseline_mature},
+            },
+            primary_candidate_id: {
+                "lane_id": {"1": primary_lane},
+                "track_age": {"mature": primary_mature},
+            },
         },
     }
 

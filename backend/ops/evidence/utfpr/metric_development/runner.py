@@ -938,6 +938,7 @@ def select_development_recommendation(
     *,
     candidate_definitions: Iterable[DevelopmentCandidate] | None = None,
     primary_candidate_id: str | None = None,
+    stratified_metrics: Mapping[str, object] | None = None,
 ) -> dict[str, object]:
     rows = tuple(evaluations)
     by_id = {row.candidate_id: row for row in rows}
@@ -962,6 +963,20 @@ def select_development_recommendation(
             or primary_candidate_id not in by_id
         ):
             raise ValueError("directional primary candidate is not the frozen Kalman candidate")
+        if stratified_metrics is None:
+            raise ValueError("directional selection requires stratified metrics")
+        stratified_candidates = _mapping_field(stratified_metrics, "candidates")
+        baseline_strata = _mapping(
+            stratified_candidates.get(CandidateKind.BASELINE.value),
+            "baseline stratified metrics",
+        )
+        primary_strata = _mapping(
+            stratified_candidates.get(primary_candidate_id),
+            "primary stratified metrics",
+        )
+    else:
+        baseline_strata = None
+        primary_strata = None
     baseline = by_id[CandidateKind.BASELINE.value]
     baseline_mae = _metric_float(baseline.pooled_metrics, "mae_kmh")
     baseline_rmse = _metric_float(baseline.pooled_metrics, "rmse_kmh")
@@ -1015,6 +1030,27 @@ def select_development_recommendation(
                     reasons.append("paired_rmse_not_better")
             if coverage < baseline_coverage:
                 reasons.append("coverage_below_baseline")
+            if candidate.candidate_id == primary_candidate_id:
+                if _metric_count(evaluation.pooled_metrics, "success_count") != 72:
+                    reasons.append("primary_success_count_not_72")
+                if coverage != 1.0:
+                    reasons.append("primary_coverage_not_1")
+                if baseline_strata is None or primary_strata is None:
+                    raise ValueError("directional stratified metrics are unavailable")
+                if _h3_stratum_degraded(
+                    baseline_strata,
+                    primary_strata,
+                    dimension="lane_id",
+                    label="1",
+                ):
+                    reasons.append("lane_1_degraded")
+                if _h3_stratum_degraded(
+                    baseline_strata,
+                    primary_strata,
+                    dimension="track_age",
+                    label="mature",
+                ):
+                    reasons.append("mature_track_age_degraded")
             candidate_blocks = _mapping_field(evaluation.block_metrics, "blocks")
             for block_id in block_ids:
                 candidate_block_rows = tuple(
@@ -1132,6 +1168,49 @@ def select_development_recommendation(
     if primary_candidate_id is not None:
         ledger["primary_candidate_id"] = primary_candidate_id
     return ledger
+
+
+def _h3_stratum_degraded(
+    baseline_strata: Mapping[str, object],
+    primary_strata: Mapping[str, object],
+    *,
+    dimension: str,
+    label: str,
+) -> bool:
+    try:
+        baseline = _mapping(
+            _mapping_field(baseline_strata, dimension).get(label),
+            f"baseline {dimension} {label}",
+        )
+        primary = _mapping(
+            _mapping_field(primary_strata, dimension).get(label),
+            f"primary {dimension} {label}",
+        )
+        baseline_denominator = _metric_count(baseline, "denominator")
+        primary_denominator = _metric_count(primary, "denominator")
+        baseline_success_count = _metric_count(baseline, "success_count")
+        primary_success_count = _metric_count(primary, "success_count")
+    except ValueError:
+        return True
+    if (
+        baseline_denominator <= 0
+        or primary_denominator != baseline_denominator
+        or primary_success_count * baseline_denominator
+        < baseline_success_count * primary_denominator
+    ):
+        return True
+    baseline_mae = _optional_metric_float(baseline, "mae_kmh")
+    baseline_rmse = _optional_metric_float(baseline, "rmse_kmh")
+    primary_mae = _optional_metric_float(primary, "mae_kmh")
+    primary_rmse = _optional_metric_float(primary, "rmse_kmh")
+    return (
+        baseline_mae is None
+        or baseline_rmse is None
+        or primary_mae is None
+        or primary_rmse is None
+        or primary_mae > baseline_mae
+        or primary_rmse > baseline_rmse
+    )
 
 
 _DEVELOPMENT_OUTPUT_FILES_V1 = frozenset(
@@ -1773,11 +1852,18 @@ def _build_development_outputs(
         if config.schema_version == 2
         else None
     )
+    stratified_metrics = _stratified_payload(
+        config,
+        queue,
+        cache.observations,
+        evaluations,
+    )
     ledger = select_development_recommendation(
         evaluations,
         pre_nis_by_candidate,
         candidate_definitions=candidates,
         primary_candidate_id=config.primary_candidate_id,
+        stratified_metrics=stratified_metrics,
     )
     prediction_signatures = {
         candidate.candidate_id: _prediction_signature(
@@ -1927,9 +2013,7 @@ def _build_development_outputs(
         "predictions.jsonl": prediction_bytes,
         "candidate_metrics.json": _json_bytes(candidate_metrics),
         "block_metrics.json": _json_bytes(block_metrics),
-        "stratified_metrics.json": _json_bytes(
-            _stratified_payload(config, queue, cache.observations, evaluations)
-        ),
+        "stratified_metrics.json": _json_bytes(stratified_metrics),
         "ledger.json": _json_bytes(ledger),
     }
     if config.schema_version == 1:

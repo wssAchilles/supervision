@@ -11,6 +11,7 @@
 - H3 使用 Set01-only 本地资产 receipt；在读取任何 receipt 实体前拒绝共享 Set01/Set03 receipt。
 - H3 在任何实验输入或实体访问前执行限定到 `backend`、版本化配置、`pyproject.toml` 与 `uv.lock` 的 Git provenance 检查，并在发布前复查同一 clean commit。
 - H3 冻结 primary candidate 为 `kalman_filtered_velocity_q0.20_zero`，其 pre-gate NIS 样本数必须为 2161；不通过时仅回退 baseline，不允许其他候选替代。
+- H3 primary 还必须满足固定分母 72/72、coverage=1，且 lane 1 与 mature track-age 分层的成功率、MAE、RMSE 均不劣于 baseline；selection 与 `stratified_metrics.json` 复用同一次分层计算。
 - H3 manifest 显式记录 `parallel_process_noise_multiplier: 4.0`、`primary_candidate_id` 与 `git_dirty: false`；H2 multiplier=1 时不增加 treatment 字段，避免改变既有 manifest 字节。
 
 ## RED 证据
@@ -63,6 +64,14 @@ PYTHONPATH=backend uv run --locked pytest -q backend/tests/unit/ops/evidence/utf
 
 结果：退出码 1，2 failed；selection 尚无 `primary_candidate_id` 参数，runner 在 scoped Git gate 前触达 receipt，符合 RED 预期。
 
+### primary 固定分母与重点分层
+
+```text
+PYTHONPATH=backend uv run --locked pytest -q backend/tests/unit/ops/evidence/utfpr/test_metric_development.py::test_directional_selection_uses_only_frozen_primary_or_baseline backend/tests/unit/ops/evidence/utfpr/test_metric_development.py::test_directional_selection_rejects_primary_with_71_of_72_successes backend/tests/unit/ops/evidence/utfpr/test_metric_development.py::test_directional_selection_rejects_degraded_preregistered_stratum
+```
+
+结果：退出码 1，4 failed；selection 尚无 `stratified_metrics` 参数，四个 case 均触发 `TypeError`，符合 RED 预期。
+
 ## Set01-only receipt 锚点
 
 - 路径：`data/cache/evidence/local_sync/main_1a31d7c_set01_only_v1/manifest.json`
@@ -76,7 +85,13 @@ PYTHONPATH=backend uv run --locked pytest -q backend/tests/unit/ops/evidence/utf
 PYTHONPATH=backend uv run --locked pytest -q backend/tests/unit/test_kalman_speed.py backend/tests/unit/test_kalman_covariance_noise.py backend/tests/unit/test_speed_evidence.py backend/tests/unit/test_physics_speed_model.py backend/tests/unit/ops/evidence/utfpr/test_metric_replay.py backend/tests/unit/ops/evidence/utfpr/test_metric_nis.py backend/tests/unit/ops/evidence/utfpr/test_metric_development.py
 ```
 
-结果：退出码 0，168 passed。
+结果：退出码 0，171 passed。
+
+```text
+PYTHONPATH=backend uv run --locked pytest -q backend/tests/unit/ops/evidence/utfpr/test_metric_development.py::test_directional_selection_uses_only_frozen_primary_or_baseline backend/tests/unit/ops/evidence/utfpr/test_metric_development.py::test_directional_selection_rejects_primary_with_71_of_72_successes backend/tests/unit/ops/evidence/utfpr/test_metric_development.py::test_directional_selection_rejects_degraded_preregistered_stratum backend/tests/unit/ops/evidence/utfpr/test_metric_development.py::test_stage_build_produces_19_candidates_on_fixed_72_queue
+```
+
+结果：退出码 0，5 passed；覆盖 72/72 全门槛通过、71/72 回退、lane 1 退化回退、mature track-age 退化回退，以及单次分层计算在 selection/输出间复用。
 
 ```text
 PYTHONPATH=backend uv run --locked pytest -q backend/tests/unit/ops/evidence/utfpr/test_metric_development.py::test_directional_selection_uses_only_frozen_primary_or_baseline backend/tests/unit/ops/evidence/utfpr/test_metric_development.py::test_directional_runner_rejects_scoped_dirty_git_before_asset_access backend/tests/unit/ops/evidence/utfpr/test_metric_development.py::test_directional_treatment_rejects_shared_receipt_before_asset_access backend/tests/unit/ops/evidence/utfpr/test_metric_development.py::test_versioned_directional_config_uses_set01_only_receipt backend/tests/unit/ops/evidence/utfpr/test_metric_development.py::test_stage_runner_publishes_frozen_lineage_and_separate_nis_contracts backend/tests/unit/ops/evidence/utfpr/test_metric_development.py::test_stage_config_freezes_directional_process_noise_treatment

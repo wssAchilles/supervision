@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import numpy as np
-
 from domain.speed.kalman import KalmanFilter2D, kalman_config_for_motion_profile
 
 

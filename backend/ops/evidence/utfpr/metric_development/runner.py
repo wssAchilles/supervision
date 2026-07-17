@@ -1510,7 +1510,10 @@ def _build_development_outputs(
     config: Set01MetricDevelopmentConfig,
     *,
     verified_local_asset_receipt_sha256: str | None = None,
+    include_lineage_records: bool = False,
 ) -> dict[str, bytes]:
+    if include_lineage_records and config.schema_version != 2:
+        raise ValueError("lineage records require metric development schema version 2")
     if config.schema_version == 2:
         if verified_local_asset_receipt_sha256 is None:
             verified_local_asset_receipt_sha256 = _verify_local_asset_receipt(config)
@@ -1568,6 +1571,7 @@ def _build_development_outputs(
     evaluations: list[CandidateOOFEvaluation] = []
     pre_nis_by_candidate: dict[str, Mapping[str, object]] = {}
     post_nis_by_candidate: dict[str, Mapping[str, object]] = {}
+    replay_reports_by_candidate: dict[str, Iterable[Mapping[str, Any]]] = {}
     candidate_by_id = {candidate.candidate_id: candidate for candidate in candidates}
     for candidate in candidates:
         if candidate.is_interval:
@@ -1601,6 +1605,8 @@ def _build_development_outputs(
                     != config.stage_boundary_contract_hash
                 ):
                     raise ValueError("metric replay speed lineage contract mismatch")
+                if include_lineage_records:
+                    replay_reports_by_candidate[candidate.candidate_id] = replay.reports
             predictions = aggregate_profile_predictions(
                 queue,
                 cache.observations,
@@ -1823,7 +1829,7 @@ def _build_development_outputs(
         }
         for candidate in candidates
     }
-    return {
+    outputs = {
         **common_outputs,
         "nis_pre_gate.json": _json_bytes(dict(sorted(pre_nis_by_candidate.items()))),
         "nis_post_gate.json": _json_bytes(dict(sorted(post_nis_by_candidate.items()))),
@@ -1837,6 +1843,13 @@ def _build_development_outputs(
             }
         ),
     }
+    if include_lineage_records:
+        from ops.evidence.utfpr.metric_development.lineage_audit import (
+            build_lineage_records_jsonl,
+        )
+
+        outputs["lineage_records.jsonl"] = build_lineage_records_jsonl(replay_reports_by_candidate)
+    return outputs
 
 
 def _publish_development_outputs(output_path: Path, payloads: Mapping[str, bytes]) -> None:

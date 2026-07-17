@@ -8,6 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
+import ops.evidence.utfpr.metric_development as metric_development
 import pytest
 from domain.speed.evidence import SpeedGroundTruthEvent
 from domain.speed.interval_estimation import MetricObservationV2
@@ -15,6 +16,7 @@ from ops.evidence.utfpr.evaluation_queue import (
     FrozenAssociationWindow,
     StructureEvaluationQueue,
 )
+from ops.evidence.utfpr.metric_development import __main__ as metric_main
 from ops.evidence.utfpr.metric_development import runner as metric_runner
 from ops.evidence.utfpr.metric_development.runner import (
     CandidateKind,
@@ -1172,6 +1174,191 @@ def test_stage_runner_publishes_frozen_lineage_and_separate_nis_contracts(
     assert manifest["uncertainty_calibration_split"] == "set01_60s_block_oof"
 
 
+def test_lineage_audit_export_is_deterministic_hash_bound_and_gt_blind(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config_path, source_dir, payloads, source_manifest = _prepare_lineage_source_run(tmp_path)
+    records = (
+        {
+            "candidate_id": "baseline_regression",
+            "frame_index": 1,
+            "timestamp_sec": 0.1,
+            "tracker_id": 7,
+        },
+        {
+            "candidate_id": "full_stage_isolated_q0.05_two_point_gap0",
+            "frame_index": 2,
+            "timestamp_sec": 0.2,
+            "tracker_id": 8,
+        },
+    )
+    lineage_bytes = b"".join(metric_runner._json_bytes(record) for record in records)
+
+    def fake_build(_config: object, **kwargs: object) -> dict[str, bytes]:
+        assert kwargs["include_lineage_records"] is True
+        return {**payloads, "lineage_records.jsonl": lineage_bytes}
+
+    monkeypatch.setattr(metric_runner, "_build_development_outputs", fake_build)
+    monkeypatch.setattr(metric_runner, "_verify_local_asset_receipt", lambda _config: "e" * 64)
+    monkeypatch.setattr(
+        metric_runner,
+        "repository_provenance",
+        lambda *_args, **_kwargs: {"git_commit": "b" * 40, "git_dirty": True},
+    )
+
+    output_one = metric_development.export_set01_lineage_audit(
+        config_path,
+        tmp_path,
+        tmp_path / "audit-one",
+    )
+    output_two = metric_development.export_set01_lineage_audit(
+        config_path,
+        tmp_path,
+        tmp_path / "audit-two",
+    )
+
+    assert {path.name for path in output_one.iterdir()} == {
+        "lineage_records.jsonl",
+        "manifest.json",
+    }
+    assert (output_one / "lineage_records.jsonl").read_bytes() == lineage_bytes
+    assert (output_one / "lineage_records.jsonl").read_bytes() == (
+        output_two / "lineage_records.jsonl"
+    ).read_bytes()
+    assert (output_one / "manifest.json").read_bytes() == (
+        output_two / "manifest.json"
+    ).read_bytes()
+    manifest = json.loads((output_one / "manifest.json").read_bytes())
+    assert manifest["schema_version"] == 1
+    assert manifest["artifact_kind"] == "utfpr_set01_metric_lineage_audit"
+    assert manifest["dataset_id"] == "utfpr"
+    assert manifest["set_id"] == "Set01"
+    assert manifest["split"] == "dev"
+    assert manifest["candidate_count"] == 19
+    assert manifest["lineage_record_count"] == 2
+    assert manifest["config_sha256"] == hashlib.sha256(config_path.read_bytes()).hexdigest()
+    assert manifest["observation_cache_hash"] == "a" * 64
+    assert manifest["point_calibration_hash"] == "a" * 64
+    assert manifest["speed_lineage_schema_version"] == 1
+    assert manifest["stage_boundary_contract_hash"] == metric_runner._STAGE_BOUNDARY_CONTRACT_HASH
+    assert manifest["candidate_grid_hash"] == metric_runner.canonical_hash(
+        [metric_runner._stage_candidate_mapping(row) for row in stage_isolated_candidates()]
+    )
+    assert manifest["lineage_records_sha256"] == hashlib.sha256(lineage_bytes).hexdigest()
+    assert (
+        manifest["source_manifest_sha256"]
+        == hashlib.sha256((source_dir / "manifest.json").read_bytes()).hexdigest()
+    )
+    assert manifest["source_output_hashes_canonical_hash"] == metric_runner.canonical_hash(
+        source_manifest["output_hashes"]
+    )
+    assert manifest["source_outputs_reproduced"] is True
+    assert manifest["alters_frozen_selection"] is False
+    assert manifest["requires_set03_revalidation"] is False
+    assert manifest["git_commit"] == "b" * 40
+    assert manifest["git_dirty"] is True
+    assert "created_at" not in manifest
+    assert set(manifest["candidate_records"]) == {
+        candidate.candidate_id for candidate in stage_isolated_candidates()
+    }
+    assert manifest["candidate_records"]["baseline_regression"] == {
+        "lineage_record_count": 1,
+        "lineage_records_sha256": hashlib.sha256(metric_runner._json_bytes(records[0])).hexdigest(),
+    }
+
+
+def test_lineage_audit_export_rejects_source_and_reproduction_drift(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config_path, source_dir, payloads, source_manifest = _prepare_lineage_source_run(tmp_path)
+    monkeypatch.setattr(metric_runner, "_verify_local_asset_receipt", lambda _config: "e" * 64)
+    drifted_manifest = {**source_manifest, "observation_cache_hash": "9" * 64}
+    (source_dir / "manifest.json").write_bytes(metric_runner._json_bytes(drifted_manifest))
+    monkeypatch.setattr(
+        metric_runner,
+        "_build_development_outputs",
+        lambda *_args, **_kwargs: pytest.fail("build ran before source validation"),
+    )
+
+    with pytest.raises(ValueError, match="source manifest.*cache"):
+        metric_development.export_set01_lineage_audit(
+            config_path,
+            tmp_path,
+            tmp_path / "audit-source-drift",
+        )
+    assert not (tmp_path / "audit-source-drift").exists()
+
+    (source_dir / "manifest.json").write_bytes(metric_runner._json_bytes(source_manifest))
+    changed = {**payloads, "ledger.json": b'{"changed":true}\n'}
+    monkeypatch.setattr(
+        metric_runner,
+        "_build_development_outputs",
+        lambda *_args, **_kwargs: {**changed, "lineage_records.jsonl": b""},
+    )
+    with pytest.raises(ValueError, match="reproduce"):
+        metric_development.export_set01_lineage_audit(
+            config_path,
+            tmp_path,
+            tmp_path / "audit-code-drift",
+        )
+    assert not (tmp_path / "audit-code-drift").exists()
+
+
+def test_lineage_audit_export_rejects_existing_directory_or_symlink_without_build(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config_path, source_dir, _payloads, _manifest = _prepare_lineage_source_run(tmp_path)
+    monkeypatch.setattr(
+        metric_runner,
+        "_build_development_outputs",
+        lambda *_args, **_kwargs: pytest.fail("build ran for an existing target"),
+    )
+    existing = tmp_path / "audit-existing"
+    existing.mkdir()
+    symlink = tmp_path / "audit-symlink"
+    symlink.symlink_to(source_dir, target_is_directory=True)
+
+    for target in (existing, symlink):
+        with pytest.raises(FileExistsError):
+            metric_development.export_set01_lineage_audit(config_path, tmp_path, target)
+        assert not any(tmp_path.glob(f".{target.name}.*"))
+
+
+def test_lineage_audit_cli_does_not_run_normal_metric_development(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    output = tmp_path / "audit"
+    monkeypatch.setattr(
+        metric_main,
+        "run_set01_metric_development",
+        lambda *_args: pytest.fail("normal runner was called"),
+    )
+    monkeypatch.setattr(
+        metric_main,
+        "export_set01_lineage_audit",
+        lambda *_args: output,
+        raising=False,
+    )
+
+    assert (
+        metric_main.main(
+            [
+                "--config",
+                str(tmp_path / "config.yaml"),
+                "--repo-root",
+                str(tmp_path),
+                "--lineage-audit-output",
+                str(output),
+            ]
+        )
+        == 0
+    )
+
+
 def test_bundle_model_provenance_is_bound_to_manifest_hash(tmp_path: Path) -> None:
     bundle_manifest = tmp_path / "bundle_manifest.json"
     model_hash = "f" * 64
@@ -1521,15 +1708,24 @@ def test_stage_build_produces_19_candidates_on_fixed_72_queue(
                 "uncalibrated_speed_kmh": 20.0,
                 "speed_uncertainty_kmh": 1.0,
                 "speed_calibration_applied": True,
+                "reconstructed": speed_source_policy == "reconstructed_position",
                 "point_calibration_hash": "a" * 64,
                 "innovation_nis": 2.0,
                 "metric_nis_gate_status": "admitted",
                 "rejection_reason": None,
+                "_metric_private": "must-not-persist",
+                "gt_speed_kmh": 20.0,
             }
             track[selected_field] = 20.0
-            reports.append({"frame_index": row.frame_index, "active_tracks": [track]})
+            reports.append(
+                {
+                    "frame_index": row.frame_index,
+                    "timestamp_sec": row.timestamp_s,
+                    "active_tracks": [track],
+                }
+            )
         return SimpleNamespace(
-            reports=reports,
+            reports=list(reversed(reports)),
             speed_lineage_schema_version=1,
             stage_boundary_contract_hash=metric_runner._STAGE_BOUNDARY_CONTRACT_HASH,
         )
@@ -1571,10 +1767,51 @@ def test_stage_build_produces_19_candidates_on_fixed_72_queue(
     )
 
     outputs = metric_runner._build_development_outputs(config)
+    audit_outputs = metric_runner._build_development_outputs(
+        config,
+        include_lineage_records=True,
+    )
     metrics = json.loads(outputs["candidate_metrics.json"])
     lineage = json.loads(outputs["lineage_audit.json"])
 
     assert set(outputs) == metric_runner._STAGE_ISOLATED_OUTPUT_FILES
+    assert {
+        name: content for name, content in audit_outputs.items() if name != "lineage_records.jsonl"
+    } == outputs
+    records = [json.loads(line) for line in audit_outputs["lineage_records.jsonl"].splitlines()]
+    expected_fields = {
+        "candidate_id",
+        "frame_index",
+        "timestamp_sec",
+        "tracker_id",
+        "lane_id",
+        "raw_position_speed_kmh",
+        "filtered_velocity_speed_kmh",
+        "reconstructed_position_speed_kmh",
+        "uncalibrated_speed_kmh",
+        "final_speed_kmh",
+        "speed_kmh",
+        "metric_speed_source",
+        "speed_window_frame_start",
+        "speed_window_frame_end",
+        "speed_window_duration_s",
+        "metric_lineage_valid",
+        "metric_lineage_rejection_reason",
+        "physics_valid",
+        "reconstructed",
+        "speed_calibration_applied",
+    }
+    assert len(records) == 19 * 72
+    assert all(set(record) == expected_fields for record in records)
+    assert records == sorted(
+        records,
+        key=lambda record: (
+            record["candidate_id"],
+            record["frame_index"],
+            record["timestamp_sec"],
+            record["tracker_id"],
+        ),
+    )
     assert len(metrics["candidates"]) == 19
     assert metrics["denominator"] == 72
     assert lineage["fixed_denominator"] == 72
@@ -1716,6 +1953,51 @@ def _passing_nis() -> dict[str, object]:
             }
         },
     }
+
+
+def _prepare_lineage_source_run(
+    tmp_path: Path,
+) -> tuple[Path, Path, dict[str, bytes], dict[str, object]]:
+    config_path = tmp_path / "stage.yaml"
+    config_path.write_text(_stage_development_config_yaml("f" * 64), encoding="utf-8")
+    candidate_grid_hash = metric_runner.canonical_hash(
+        [metric_runner._stage_candidate_mapping(row) for row in stage_isolated_candidates()]
+    )
+    payloads = {
+        name: (
+            metric_runner._json_bytes({"candidate_grid_hash": candidate_grid_hash})
+            if name == "ledger.json"
+            else f"{name}\n".encode()
+        )
+        for name in metric_runner._STAGE_ISOLATED_OUTPUT_FILES
+    }
+    source_dir = tmp_path / "outputs/set01_stage_isolated_v1"
+    source_dir.mkdir(parents=True)
+    for name, content in payloads.items():
+        (source_dir / name).write_bytes(content)
+    output_hashes = {
+        name: hashlib.sha256(content).hexdigest() for name, content in sorted(payloads.items())
+    }
+    digest = "a" * 64
+    manifest: dict[str, object] = {
+        "schema_version": 2,
+        "artifact_kind": "utfpr_set01_metric_development",
+        "dataset_id": "utfpr",
+        "set_id": "Set01",
+        "split": "dev",
+        "config_sha256": hashlib.sha256(config_path.read_bytes()).hexdigest(),
+        "observation_cache_hash": digest,
+        "point_calibration_hash": digest,
+        "speed_lineage_schema_version": 1,
+        "stage_boundary_contract_hash": metric_runner._STAGE_BOUNDARY_CONTRACT_HASH,
+        "source_hashes": {
+            "metric_cache_hash": digest,
+            "point_calibration_hash": digest,
+        },
+        "output_hashes": output_hashes,
+    }
+    (source_dir / "manifest.json").write_bytes(metric_runner._json_bytes(manifest))
+    return config_path, source_dir, payloads, manifest
 
 
 def _development_config_yaml() -> str:

@@ -12,6 +12,7 @@
 - H3 在任何实验输入或实体访问前执行限定到 `backend`、版本化配置、`pyproject.toml` 与 `uv.lock` 的 Git provenance 检查，并在发布前复查同一 clean commit。
 - H3 冻结 primary candidate 为 `kalman_filtered_velocity_q0.20_zero`，其 pre-gate NIS 样本数必须为 2161；不通过时仅回退 baseline，不允许其他候选替代。
 - H3 primary 还必须满足固定分母 72/72、coverage=1，且 lane 1 与 mature track-age 分层的成功率、MAE、RMSE 均不劣于 baseline；selection 与 `stratified_metrics.json` 复用同一次分层计算。
+- H3 的 `may_trigger_set03` 由冻结 primary 的 recommendation 与 admission 共同决定；manifest 结构化读取并复制 ledger 的同一布尔值，缺失或类型错误时 fail closed。无 primary 的历史 schema-2 路径继续保持 `true`。
 - H3 manifest 显式记录 `parallel_process_noise_multiplier: 4.0`、`primary_candidate_id` 与 `git_dirty: false`；H2 multiplier=1 时不增加 treatment 字段，避免改变既有 manifest 字节。
 
 ## RED 证据
@@ -72,6 +73,14 @@ PYTHONPATH=backend uv run --locked pytest -q backend/tests/unit/ops/evidence/utf
 
 结果：退出码 1，4 failed；selection 尚无 `stratified_metrics` 参数，四个 case 均触发 `TypeError`，符合 RED 预期。
 
+### Set03 gate provenance
+
+```text
+PYTHONPATH=backend uv run --locked pytest -q backend/tests/unit/ops/evidence/utfpr/test_metric_development.py::test_directional_selection_uses_only_frozen_primary_or_baseline backend/tests/unit/ops/evidence/utfpr/test_metric_development.py::test_stage_runner_publishes_frozen_lineage_and_separate_nis_contracts backend/tests/unit/ops/evidence/utfpr/test_metric_development.py::test_stage_ledger_set03_authorization_fails_closed
+```
+
+结果：退出码 1，6 failed；admitted primary 仍记录 `false`，manifest 仍从 schema version 泛化为 `true`，且缺少 fail-closed ledger parser，符合 RED 预期。
+
 ## Set01-only receipt 锚点
 
 - 路径：`data/cache/evidence/local_sync/main_1a31d7c_set01_only_v1/manifest.json`
@@ -85,7 +94,13 @@ PYTHONPATH=backend uv run --locked pytest -q backend/tests/unit/ops/evidence/utf
 PYTHONPATH=backend uv run --locked pytest -q backend/tests/unit/test_kalman_speed.py backend/tests/unit/test_kalman_covariance_noise.py backend/tests/unit/test_speed_evidence.py backend/tests/unit/test_physics_speed_model.py backend/tests/unit/ops/evidence/utfpr/test_metric_replay.py backend/tests/unit/ops/evidence/utfpr/test_metric_nis.py backend/tests/unit/ops/evidence/utfpr/test_metric_development.py
 ```
 
-结果：退出码 0，171 passed。
+结果：退出码 0，176 passed。
+
+```text
+PYTHONPATH=backend uv run --locked pytest -q backend/tests/unit/ops/evidence/utfpr/test_metric_development.py::test_directional_selection_uses_only_frozen_primary_or_baseline backend/tests/unit/ops/evidence/utfpr/test_metric_development.py::test_stage_runner_publishes_frozen_lineage_and_separate_nis_contracts backend/tests/unit/ops/evidence/utfpr/test_metric_development.py::test_stage_ledger_set03_authorization_fails_closed backend/tests/unit/ops/evidence/utfpr/test_metric_development.py::test_versioned_directional_v2_changes_only_output_path
+```
+
+结果：退出码 0，7 passed；覆盖 primary 通过/失败、manifest-ledger 一致、四类 malformed ledger fail closed，以及 v2 除 output path 外与 v1 完全相同。
 
 ```text
 PYTHONPATH=backend uv run --locked pytest -q backend/tests/unit/ops/evidence/utfpr/test_metric_development.py::test_directional_selection_uses_only_frozen_primary_or_baseline backend/tests/unit/ops/evidence/utfpr/test_metric_development.py::test_directional_selection_rejects_primary_with_71_of_72_successes backend/tests/unit/ops/evidence/utfpr/test_metric_development.py::test_directional_selection_rejects_degraded_preregistered_stratum backend/tests/unit/ops/evidence/utfpr/test_metric_development.py::test_stage_build_produces_19_candidates_on_fixed_72_queue
@@ -133,6 +148,14 @@ uv lock --check
 
 - `feat(speed): 增加纵向过程协方差处理`
 - 本报告与实现位于同一提交；最终提交 SHA 由 `git rev-parse HEAD` 获取。
+
+## v1 结果替代
+
+- v1 manifest SHA256：`aea6b078f2adaee7700a39b48d9b02f81fdaed0f88e30b7c68ff76f0d6a62a48`
+- v1 ledger SHA256：`0de0e1849acc24fc37fd193abf303ecba6d8b84d0ccc97f288abe4bd1c934efd`
+- v1 recommendation 为 `baseline_regression`，primary admission 为 `false`，原因是 `mature_track_age_degraded` 与 `nis_tail_above_1_percent`。
+- v1 点预测仍是有效 Set01 实验工件，但其错误的 `may_trigger_set03: true` 不得驱动 Set03；v1 输出保留不修改，由 `data/tests/utfpr_set01_kalman_directional_process_noise_v2.yaml` 的独立输出 supersede gate provenance。
+- 详细替代说明：`.superpowers/sdd/h3-directional-process-noise-v1-supersession.md`。
 
 ## 风险与未执行项
 

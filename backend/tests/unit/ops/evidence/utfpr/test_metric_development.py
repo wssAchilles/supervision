@@ -12,6 +12,7 @@ from typing import Any
 
 import ops.evidence.utfpr.metric_development as metric_development
 import pytest
+import yaml
 from domain.speed.evidence import SpeedGroundTruthEvent
 from domain.speed.interval_estimation import MetricObservationV2
 from ops.evidence.utfpr.evaluation_queue import (
@@ -704,6 +705,7 @@ def test_directional_selection_uses_only_frozen_primary_or_baseline() -> None:
 
     assert ledger["primary_candidate_id"] == primary_candidate_id
     assert ledger["development_recommendation"] == primary_candidate_id
+    assert ledger["may_trigger_set03"] is True
 
     primary_nis["scales"]["1"]["sample_count"] = 2160
     rejected_ledger = select_development_recommendation(
@@ -715,6 +717,7 @@ def test_directional_selection_uses_only_frozen_primary_or_baseline() -> None:
     )
 
     assert rejected_ledger["development_recommendation"] == "baseline_regression"
+    assert rejected_ledger["may_trigger_set03"] is False
     primary_admission = next(
         row
         for row in rejected_ledger["candidate_admission"]
@@ -1270,7 +1273,7 @@ def test_stage_runner_publishes_frozen_lineage_and_separate_nis_contracts(
             b'{"artifact_hash":"9999999999999999999999999999999999999999999999999999999999999999"}\n'
         ),
         "lineage_audit.json": b'{"candidates":{}}\n',
-        "ledger.json": b"{}\n",
+        "ledger.json": b'{"may_trigger_set03":false}\n',
     }
     scoped_state = {"git_commit": "b" * 40, "git_dirty": False}
     provenance_kwargs: dict[str, object] = {}
@@ -1322,7 +1325,9 @@ def test_stage_runner_publishes_frozen_lineage_and_separate_nis_contracts(
     assert manifest["local_asset_receipt_sha256"] == "e" * 64
     assert manifest["local_asset_set_hash"] == "f" * 64
     assert manifest["stage"] == "stage_isolated_metric_development"
-    assert manifest["may_trigger_set03"] is True
+    ledger = json.loads(payloads["ledger.json"])
+    assert ledger["may_trigger_set03"] is False
+    assert manifest["may_trigger_set03"] is ledger["may_trigger_set03"]
     assert (
         manifest["pre_gate_nis_hash"] == hashlib.sha256(payloads["nis_pre_gate.json"]).hexdigest()
     )
@@ -1337,6 +1342,20 @@ def test_stage_runner_publishes_frozen_lineage_and_separate_nis_contracts(
     assert manifest["uncertainty_model_id"] == metric_runner._UNCERTAINTY_MODEL_ID
     assert manifest["uncertainty_formula_hash"] == metric_runner._UNCERTAINTY_FORMULA_HASH
     assert manifest["uncertainty_calibration_split"] == "set01_60s_block_oof"
+
+
+@pytest.mark.parametrize(
+    "ledger_bytes",
+    (
+        b"{}\n",
+        b'{"may_trigger_set03":"false"}\n',
+        b"[]\n",
+        b"not-json\n",
+    ),
+)
+def test_stage_ledger_set03_authorization_fails_closed(ledger_bytes: bytes) -> None:
+    with pytest.raises(ValueError, match="ledger may_trigger_set03"):
+        metric_runner._stage_ledger_may_trigger_set03(ledger_bytes)
 
 
 def test_directional_runner_rejects_scoped_dirty_git_before_asset_access(
@@ -1987,6 +2006,21 @@ def test_versioned_directional_config_uses_set01_only_receipt() -> None:
         config.local_asset_set_hash
         == "7f80b8d15126fe3e887ac6a88494832eb82e753ef78b964de8c46b13e4aeca7e"
     )
+
+
+def test_versioned_directional_v2_changes_only_output_path() -> None:
+    repo_root = Path(__file__).resolve().parents[6]
+    v1_path = repo_root / "data/tests/utfpr_set01_kalman_directional_process_noise_v1.yaml"
+    v2_path = repo_root / "data/tests/utfpr_set01_kalman_directional_process_noise_v2.yaml"
+    v1 = yaml.safe_load(v1_path.read_text(encoding="utf-8"))
+    v2 = yaml.safe_load(v2_path.read_text(encoding="utf-8"))
+
+    assert v2["output_path"] == (
+        "data/outputs/evidence/utfpr/set01_kalman_directional_process_noise_v2"
+    )
+    assert {key: value for key, value in v2.items() if key != "output_path"} == {
+        key: value for key, value in v1.items() if key != "output_path"
+    }
 
 
 def test_stage_config_rejects_forbidden_config_name_before_read(

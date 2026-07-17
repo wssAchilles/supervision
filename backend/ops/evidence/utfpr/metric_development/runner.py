@@ -1157,9 +1157,22 @@ def select_development_recommendation(
             if any(row[0].candidate_id == primary_candidate_id for row in admitted)
             else baseline
         )
+    may_trigger_set03 = False
+    if primary_candidate_id is not None:
+        primary_admitted = next(
+            (
+                admission.get("admitted")
+                for admission in admissions
+                if admission.get("candidate_id") == primary_candidate_id
+            ),
+            False,
+        )
+        may_trigger_set03 = (
+            recommendation.candidate_id == primary_candidate_id and primary_admitted is True
+        )
     ledger: dict[str, object] = {
         "stage": "Set01_post_freeze_metric_development",
-        "may_trigger_set03": False,
+        "may_trigger_set03": may_trigger_set03,
         "existing_formal_selection": CandidateKind.BASELINE.value,
         "development_recommendation": recommendation.candidate_id,
         "selection_basis": "baseline_candidate_paired_success_with_fixed_denominator",
@@ -1319,6 +1332,19 @@ def _h3_scoped_repository_state(config: Set01MetricDevelopmentConfig) -> dict[st
     return {"git_commit": commit, "git_dirty": False}
 
 
+def _stage_ledger_may_trigger_set03(source: bytes) -> bool:
+    try:
+        payload = json.loads(source)
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError("stage ledger may_trigger_set03 is invalid") from exc
+    if not isinstance(payload, Mapping):
+        raise ValueError("stage ledger may_trigger_set03 is invalid")
+    value = payload.get("may_trigger_set03")
+    if not isinstance(value, bool):
+        raise ValueError("stage ledger may_trigger_set03 is invalid")
+    return value
+
+
 def run_set01_metric_development(config_path: Path, repo_root: Path) -> Path:
     config = _load_development_config(config_path, repo_root)
     h3_repository_state = (
@@ -1344,6 +1370,11 @@ def run_set01_metric_development(config_path: Path, repo_root: Path) -> Path:
     )
     if set(payloads) != expected_outputs:
         raise ValueError("metric development output files differ from contract")
+    may_trigger_set03 = (
+        _stage_ledger_may_trigger_set03(payloads["ledger.json"])
+        if config.schema_version == 2
+        else False
+    )
     output_hashes = {
         name: hashlib.sha256(content).hexdigest() for name, content in sorted(payloads.items())
     }
@@ -1397,7 +1428,7 @@ def run_set01_metric_development(config_path: Path, repo_root: Path) -> Path:
             if config.schema_version == 2
             else "post_freeze_metric_development"
         ),
-        "may_trigger_set03": config.schema_version == 2,
+        "may_trigger_set03": may_trigger_set03,
         "config_path": str(config.config_path),
         "config_sha256": config.config_sha256,
         "source_hashes": {
@@ -1912,10 +1943,13 @@ def _build_development_outputs(
                 raise ValueError("stage candidate admission must be mutable")
             admission["mae_kmh"] = admission.pop("oof_mae_kmh")
             admission["rmse_kmh"] = admission.pop("oof_rmse_kmh")
+        stage_may_trigger_set03 = True
+        if config.primary_candidate_id is not None:
+            stage_may_trigger_set03 = ledger.get("may_trigger_set03") is True
         ledger.update(
             {
                 "stage": "Set01_stage_isolated_metric_development",
-                "may_trigger_set03": True,
+                "may_trigger_set03": stage_may_trigger_set03,
                 "selection_basis": (
                     "frozen_point_calibration_baseline_candidate_paired_success_fixed_denominator"
                 ),

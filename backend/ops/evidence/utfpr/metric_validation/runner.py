@@ -63,7 +63,7 @@ _CANDIDATE_PATH = Path("data/tests/utfpr_stage_isolated_candidate_v1.yaml")
 _FROZEN_CANDIDATE_SHA256 = "54c89b1039667ea026f39261fa9fc03d34556be335f54d50dbe0180fbbe27041"
 _RUN_ID = "utfpr-set03-stage-isolated-validation-v1"
 _COMMAND = "python -m ops.evidence.utfpr.metric_validation"
-_SCOPED_UNTRACKED_PATHS = (
+_SCOPED_REPOSITORY_PATHS = (
     "backend",
     "frontend",
     "docs",
@@ -406,7 +406,14 @@ def _scoped_repository_state(root: Path) -> dict[str, Any]:
     if len(commit_hash) != 40 or any(char not in "0123456789abcdef" for char in commit_hash):
         raise RuntimeError("git rev-parse returned an invalid commit")
 
-    diff_command = ["git", "diff-index", "--quiet", "HEAD", "--"]
+    diff_command = [
+        "git",
+        "diff-index",
+        "--quiet",
+        "HEAD",
+        "--",
+        *_SCOPED_REPOSITORY_PATHS,
+    ]
     diff = subprocess.run(
         diff_command,
         cwd=root,
@@ -423,7 +430,7 @@ def _scoped_repository_state(root: Path) -> dict[str, Any]:
         "--others",
         "--exclude-standard",
         "--",
-        *_SCOPED_UNTRACKED_PATHS,
+        *_SCOPED_REPOSITORY_PATHS,
     ]
     untracked = subprocess.run(
         untracked_command,

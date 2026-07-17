@@ -267,14 +267,24 @@ def test_controlled_validation_cli_and_repository_scope_fail_closed(
         "git_dirty": False,
     }
     assert not any("status" in command for command in commands)
+    diff_index = next(command for command in commands if "diff-index" in command)
     ls_files = next(command for command in commands if "ls-files" in command)
-    assert "." not in ls_files
-    assert not any(
-        forbidden in part
-        for part in ls_files
-        for forbidden in ("Set02", "Set04", "Set05", "data/cache", "data/outputs", "data/uploads")
-    )
-    assert {"backend", "frontend", "docs", "prompt", "data/tests"}.issubset(ls_files)
+    for command in (diff_index, ls_files):
+        pathspec = command[command.index("--") + 1 :]
+        assert "." not in pathspec
+        assert not any(
+            forbidden in part
+            for part in pathspec
+            for forbidden in (
+                "Set02",
+                "Set04",
+                "Set05",
+                "data/cache",
+                "data/outputs",
+                "data/uploads",
+            )
+        )
+        assert {"backend", "frontend", "docs", "prompt", "data/tests"}.issubset(pathspec)
 
     def dirty_git(
         command: list[str],

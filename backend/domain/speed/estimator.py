@@ -13,6 +13,7 @@ from domain.speed.adaptive_noise import AdaptiveMeasurementNoiseController
 from domain.speed.evidence import SpeedExperimentProfile
 from domain.speed.filters import max_speed_filter, min_displacement_filter
 from domain.speed.kalman import (
+    LEGACY_KALMAN_DEFAULT_POSITION_RMSE_M,
     ConstantAccelerationKalmanFilter2D,
     KalmanFilter2D,
     KalmanState,
@@ -56,7 +57,7 @@ class SpeedEstimator:
         smoothing_window: int = 5,
         min_displacement_m: float = DEFAULT_MIN_DISPLACEMENT_M,
         max_speed_kmh: float = DEFAULT_MAX_SPEED_KMH,
-        position_rmse_m: float = 0.1,
+        position_rmse_m: float = LEGACY_KALMAN_DEFAULT_POSITION_RMSE_M,
         timestamp_uncertainty_sec: float = 0.0,
         experiment_profile: SpeedExperimentProfile | None = None,
         kalman_low_process_noise: float = 0.05,

@@ -5,6 +5,8 @@ from inspect import signature
 from types import SimpleNamespace
 
 import pytest
+from domain.speed import kalman as kalman_module
+from domain.speed.estimator import SpeedEstimator
 from domain.speed.interval_estimation import MetricObservationV2
 from domain.speed.kalman import (
     KalmanMeasurementPrediction,
@@ -12,7 +14,21 @@ from domain.speed.kalman import (
     MeasurementNoise,
     MetricGroundSpeedFilter,
 )
+from ops.evidence.utfpr import metric_nis
 from ops.evidence.utfpr.metric_nis import summarize_post_gate_nis, summarize_pre_gate_nis
+
+
+def test_legacy_kalman_default_position_rmse_is_shared() -> None:
+    shared_default = getattr(
+        kalman_module,
+        "LEGACY_KALMAN_DEFAULT_POSITION_RMSE_M",
+        None,
+    )
+    estimator_default = signature(SpeedEstimator).parameters["position_rmse_m"].default
+
+    assert shared_default is not None
+    assert estimator_default == shared_default
+    assert getattr(metric_nis, "LEGACY_KALMAN_DEFAULT_POSITION_RMSE_M", None) == shared_default
 
 
 def test_covariance_scale_changes_only_pre_gate_nis_diagnostics() -> None:
@@ -85,7 +101,8 @@ def test_pre_gate_nis_floors_covariance_before_scaling(
         covariance_scale=4.0,
     )
 
-    expected = [[0.04, 0.008], [0.008, 0.08]]
+    floor = kalman_module.LEGACY_KALMAN_DEFAULT_POSITION_RMSE_M**2
+    expected = [[floor * 4.0, 0.008], [0.008, 0.08]]
     assert captured == [expected, expected, expected]
 
 

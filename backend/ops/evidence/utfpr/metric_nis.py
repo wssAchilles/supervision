@@ -8,6 +8,7 @@ from statistics import mean
 from domain.motion.router import MotionRouter
 from domain.speed.interval_estimation import MetricObservationV2
 from domain.speed.kalman import (
+    LEGACY_KALMAN_DEFAULT_POSITION_RMSE_M,
     MetricGroundSpeedFilter,
     floor_measurement_covariance,
     kalman_config_for_motion_profile,
@@ -82,7 +83,11 @@ def summarize_pre_gate_nis(
         if not isinstance(row, MetricObservationV2):
             raise TypeError("observations must contain MetricObservationV2 rows")
         covariance = (
-            floor_measurement_covariance(row.world_covariance_m2, 0.01) * covariance_scale
+            floor_measurement_covariance(
+                row.world_covariance_m2,
+                LEGACY_KALMAN_DEFAULT_POSITION_RMSE_M**2,
+            )
+            * covariance_scale
         ).tolist()
         tracker_filter = filters.get(row.tracker_id)
         if tracker_filter is None:

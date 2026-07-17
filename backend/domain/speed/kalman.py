@@ -6,6 +6,7 @@ from typing import TypeAlias
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
+LEGACY_KALMAN_DEFAULT_POSITION_RMSE_M = 0.1
 MeasurementNoise: TypeAlias = float | list[list[float]] | NDArray[np.float64]
 
 

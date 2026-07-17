@@ -62,11 +62,19 @@ class SpeedEstimator:
         experiment_profile: SpeedExperimentProfile | None = None,
         kalman_low_process_noise: float = 0.05,
         kalman_velocity_initialization: str = "zero",
+        kalman_parallel_process_noise_multiplier: float = 1.0,
     ) -> None:
         if not math.isfinite(kalman_low_process_noise) or kalman_low_process_noise <= 0.0:
             raise ValueError("kalman_low_process_noise must be a positive finite value")
         if kalman_velocity_initialization not in {"zero", "two_point"}:
             raise ValueError("kalman_velocity_initialization must be zero or two_point")
+        if (
+            not math.isfinite(kalman_parallel_process_noise_multiplier)
+            or kalman_parallel_process_noise_multiplier < 1.0
+        ):
+            raise ValueError(
+                "kalman_parallel_process_noise_multiplier must be finite and at least 1"
+            )
         self.view_transformer = view_transformer
         self.smoothing_window = smoothing_window
         self.min_displacement_m = min_displacement_m
@@ -76,6 +84,9 @@ class SpeedEstimator:
         self.experiment_profile = experiment_profile or SpeedExperimentProfile.default()
         self.kalman_low_process_noise = float(kalman_low_process_noise)
         self.kalman_velocity_initialization = kalman_velocity_initialization
+        self.kalman_parallel_process_noise_multiplier = float(
+            kalman_parallel_process_noise_multiplier
+        )
         self._histories: dict[int, TrackHistory] = {}
         self._latest_records: dict[int, SpeedRecord] = {}
         self._kalman_filters: dict[
@@ -757,6 +768,9 @@ class SpeedEstimator:
                             process_noise,
                             low_process_noise=self.kalman_low_process_noise,
                             velocity_initialization=self.kalman_velocity_initialization,
+                            parallel_process_noise_multiplier=(
+                                self.kalman_parallel_process_noise_multiplier
+                            ),
                         )
                     ),
                 )
@@ -794,6 +808,9 @@ class SpeedEstimator:
                         process_noise,
                         low_process_noise=self.kalman_low_process_noise,
                         velocity_initialization=self.kalman_velocity_initialization,
+                        parallel_process_noise_multiplier=(
+                            self.kalman_parallel_process_noise_multiplier
+                        ),
                     )
                 ),
             )

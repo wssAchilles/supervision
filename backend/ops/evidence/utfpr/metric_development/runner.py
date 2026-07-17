@@ -8,7 +8,7 @@ import shutil
 import statistics
 import tempfile
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from itertools import product
 from pathlib import Path
@@ -109,6 +109,7 @@ class Set01MetricDevelopmentConfig:
     distance_thresholds_m: tuple[float, float]
     track_age_thresholds_source_frames: tuple[float, float]
     output_path: Path
+    parallel_process_noise_multiplier: float = 1.0
     local_asset_receipt_path: Path | None = None
     local_asset_set_hash: str | None = None
     candidate_protocol_id: str | None = None
@@ -844,6 +845,8 @@ def build_nis_diagnostics(
     candidate: DevelopmentCandidate,
     queue: StructureEvaluationQueue,
     observations: Iterable[MetricObservationV2],
+    *,
+    parallel_process_noise_multiplier: float = 1.0,
 ) -> dict[str, object]:
     if candidate.kind not in {
         CandidateKind.KALMAN,
@@ -865,6 +868,7 @@ def build_nis_diagnostics(
             q_low=candidate.q_low,
             velocity_initialization=candidate.velocity_initialization,
             covariance_scale=scale,
+            parallel_process_noise_multiplier=parallel_process_noise_multiplier,
         )
         scales[f"{scale:g}"] = {
             "sample_count": summary.sample_count,
@@ -1315,6 +1319,8 @@ def run_set01_metric_development(config_path: Path, repo_root: Path) -> Path:
                 "uncertainty_calibration_split": config.uncertainty_calibration_split,
             }
         )
+        if config.parallel_process_noise_multiplier != 1.0:
+            manifest["parallel_process_noise_multiplier"] = config.parallel_process_noise_multiplier
     _publish_development_outputs(
         config.output_path,
         {**payloads, "manifest.json": _json_bytes(manifest)},
@@ -1420,15 +1426,20 @@ def _load_development_config(
         if not any("set01" in part.casefold() for part in paths[name].parts):
             raise ValueError(f"{name} must be bound to Set01")
     candidate_protocol: Mapping[str, object] = {}
+    parallel_process_noise_multiplier = 1.0
     if schema_version == 2:
         candidate_protocol = _mapping_field(payload, "candidate_protocol")
-        if set(candidate_protocol) != {
+        candidate_protocol_fields = {
             "id",
             "speed_lineage_schema_version",
             "stage_boundary_contract_hash",
             "uncertainty_model_id",
             "uncertainty_formula_hash",
             "uncertainty_calibration_split",
+        }
+        if frozenset(candidate_protocol) not in {
+            frozenset(candidate_protocol_fields),
+            frozenset({*candidate_protocol_fields, "parallel_process_noise_multiplier"}),
         }:
             raise ValueError("stage-isolated candidate protocol fields differ from contract")
         if (
@@ -1441,6 +1452,13 @@ def _load_development_config(
             or candidate_protocol.get("uncertainty_calibration_split") != "set01_60s_block_oof"
         ):
             raise ValueError("stage-isolated candidate protocol is not frozen")
+        if "parallel_process_noise_multiplier" in candidate_protocol:
+            parallel_process_noise_multiplier = _required_positive_float(
+                candidate_protocol,
+                "parallel_process_noise_multiplier",
+            )
+            if parallel_process_noise_multiplier != 4.0:
+                raise ValueError("parallel_process_noise_multiplier treatment must be frozen at 4")
     raw_output_path = _required_text(payload, "output_path")
     if _contains_forbidden_set_reference(raw_output_path):
         raise ValueError("output_path references a forbidden UTFPR test set")
@@ -1475,6 +1493,7 @@ def _load_development_config(
             "track_age_thresholds_source_frames",
         ),
         output_path=_repo_path(repo_root, raw_output_path),
+        parallel_process_noise_multiplier=parallel_process_noise_multiplier,
         local_asset_receipt_path=paths.get("local_asset_receipt_path"),
         local_asset_set_hash=(
             _required_sha(inputs, "local_asset_set_hash") if schema_version == 2 else None
@@ -1590,7 +1609,14 @@ def _build_development_outputs(
                 point_calibration_hash=config.point_calibration_hash,
                 clip=first_window.clip,
                 camera_id=first_window.camera_id,
-                tuning=candidate.replay_tuning(),
+                tuning=replace(
+                    candidate.replay_tuning(),
+                    parallel_process_noise_multiplier=(
+                        config.parallel_process_noise_multiplier
+                        if candidate.kind is CandidateKind.KALMAN
+                        else 1.0
+                    ),
+                ),
                 covariance_aware_legacy_kalman=(
                     config.schema_version == 2 and candidate.kind is CandidateKind.KALMAN
                 ),
@@ -1635,6 +1661,11 @@ def _build_development_outputs(
             candidate,
             queue,
             cache.observations,
+            parallel_process_noise_multiplier=(
+                config.parallel_process_noise_multiplier
+                if candidate.kind is CandidateKind.KALMAN
+                else 1.0
+            ),
         )
         post_nis_by_candidate.setdefault(
             candidate.candidate_id,

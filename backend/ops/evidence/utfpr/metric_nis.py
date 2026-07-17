@@ -45,6 +45,7 @@ def summarize_pre_gate_nis(
     q_low: float,
     velocity_initialization: str,
     covariance_scale: float,
+    parallel_process_noise_multiplier: float = 1.0,
 ) -> PreGateNISSummary:
     """Replay metric covariance without gating and summarize position NIS."""
     if q_low not in {0.05, 0.10, 0.20}:
@@ -53,6 +54,13 @@ def summarize_pre_gate_nis(
         raise ValueError("velocity_initialization must be zero or two_point")
     if covariance_scale not in {1.0, 2.0, 4.0}:
         raise ValueError("covariance_scale must be one of 1, 2, or 4")
+    if (
+        not math.isfinite(parallel_process_noise_multiplier)
+        or parallel_process_noise_multiplier < 1.0
+    ):
+        raise ValueError("parallel_process_noise_multiplier must be finite and at least 1")
+    if parallel_process_noise_multiplier not in {1.0, 4.0}:
+        raise ValueError("parallel_process_noise_multiplier must be 1 or 4")
     windows: dict[int, tuple[int, int]] = {}
     for tracker_id, frame_window in frame_windows_by_tracker.items():
         if isinstance(tracker_id, bool) or not isinstance(tracker_id, int):
@@ -97,6 +105,7 @@ def summarize_pre_gate_nis(
                     profile.process_noise,
                     low_process_noise=q_low,
                     velocity_initialization=velocity_initialization,
+                    parallel_process_noise_multiplier=parallel_process_noise_multiplier,
                 )
             )
             filters[row.tracker_id] = tracker_filter

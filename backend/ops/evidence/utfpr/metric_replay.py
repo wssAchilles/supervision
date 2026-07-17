@@ -73,6 +73,7 @@ class MetricReplayTuning:
     q_low: float = 0.05
     velocity_initialization: str = "zero"
     full_gap_fill_source_frames: int = 3
+    parallel_process_noise_multiplier: float = 1.0
 
     def __post_init__(self) -> None:
         if self.q_low not in {0.05, 0.10, 0.20}:
@@ -81,6 +82,13 @@ class MetricReplayTuning:
             raise ValueError("velocity_initialization must be zero or two_point")
         if self.full_gap_fill_source_frames not in {0, 3}:
             raise ValueError("full_gap_fill_source_frames must be 0 or 3")
+        if (
+            not math.isfinite(self.parallel_process_noise_multiplier)
+            or self.parallel_process_noise_multiplier < 1.0
+        ):
+            raise ValueError("parallel_process_noise_multiplier must be finite and at least 1")
+        if self.parallel_process_noise_multiplier not in {1.0, 4.0}:
+            raise ValueError("parallel_process_noise_multiplier must be 1 or 4")
 
 
 def apply_frozen_lane_affines(
@@ -172,6 +180,10 @@ def replay_metric_observations_v2(
         raise ValueError(
             "covariance-aware legacy Kalman is only valid for the canonical kalman profile"
         )
+    if tuning.parallel_process_noise_multiplier != 1.0 and (
+        not covariance_aware_legacy_kalman or profile != SpeedExperimentProfile.named("kalman")
+    ):
+        raise ValueError("directional process noise requires covariance-aware canonical kalman")
     if len(point_calibration_hash) != 64:
         raise ValueError("point_calibration_hash must be a SHA256")
     if not clip or not camera_id:
@@ -212,6 +224,7 @@ def replay_metric_observations_v2(
         experiment_profile=replay_profile,
         kalman_low_process_noise=tuning.q_low,
         kalman_velocity_initialization=tuning.velocity_initialization,
+        kalman_parallel_process_noise_multiplier=(tuning.parallel_process_noise_multiplier),
     )
     router = MotionRouter()
     grouped: dict[tuple[int, float], list[MetricObservationV2]] = defaultdict(list)

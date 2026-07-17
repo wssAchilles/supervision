@@ -343,6 +343,7 @@ def test_metric_replay_tuning_rejects_parameters_outside_fixed_search() -> None:
     assert MetricReplayTuning().q_low == 0.05
     assert MetricReplayTuning().velocity_initialization == "zero"
     assert MetricReplayTuning().full_gap_fill_source_frames == 3
+    assert MetricReplayTuning().parallel_process_noise_multiplier == 1.0
     assert not hasattr(MetricReplayTuning(), "covariance_scale")
 
     with pytest.raises(ValueError, match="q_low"):
@@ -353,6 +354,33 @@ def test_metric_replay_tuning_rejects_parameters_outside_fixed_search() -> None:
         MetricReplayTuning(full_gap_fill_source_frames=2)
     with pytest.raises(TypeError, match="covariance_scale"):
         MetricReplayTuning(covariance_scale=4.0)  # type: ignore[call-arg]
+    with pytest.raises(ValueError, match="parallel_process_noise_multiplier"):
+        MetricReplayTuning(parallel_process_noise_multiplier=0.5)
+    with pytest.raises(ValueError, match="parallel_process_noise_multiplier"):
+        MetricReplayTuning(parallel_process_noise_multiplier=2.0)
+
+
+def test_directional_process_noise_requires_covariance_aware_canonical_kalman() -> None:
+    common = {
+        "observations": (_observation(),),
+        "lane_affines": {"1": (1.0, 0.0)},
+        "point_calibration_hash": "c" * 64,
+        "clip": "synthetic",
+        "camera_id": "synthetic",
+        "tuning": MetricReplayTuning(parallel_process_noise_multiplier=4.0),
+    }
+
+    with pytest.raises(ValueError, match="covariance-aware canonical kalman"):
+        replay_metric_observations_v2(
+            **common,
+            profile=SpeedExperimentProfile.named("kalman"),
+        )
+    with pytest.raises(ValueError, match="canonical kalman profile"):
+        replay_metric_observations_v2(
+            **common,
+            profile=SpeedExperimentProfile.named("full"),
+            covariance_aware_legacy_kalman=True,
+        )
 
 
 def test_full_replay_tuning_can_disable_three_source_frame_gap_fill() -> None:
@@ -811,6 +839,8 @@ def test_stage_isolated_replay_is_deterministic_and_rejects_unknown_policy() -> 
         "point_calibration_hash": "a" * 64,
         "clip": "synthetic",
         "camera_id": "synthetic",
+        "tuning": MetricReplayTuning(parallel_process_noise_multiplier=4.0),
+        "covariance_aware_legacy_kalman": True,
     }
 
     first = replay_metric_observations_v2(**kwargs)  # type: ignore[arg-type]

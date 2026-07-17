@@ -64,10 +64,16 @@ class KalmanConfig:
     initial_position_variance: float = 10.0
     initial_velocity_variance: float = 10.0
     velocity_initialization: str = "zero"
+    parallel_process_noise_multiplier: float = 1.0
 
     def __post_init__(self) -> None:
         if self.velocity_initialization not in {"zero", "two_point"}:
             raise ValueError("velocity_initialization must be zero or two_point")
+        if (
+            not np.isfinite(self.parallel_process_noise_multiplier)
+            or self.parallel_process_noise_multiplier < 1.0
+        ):
+            raise ValueError("parallel_process_noise_multiplier must be finite and at least 1")
 
 
 @dataclass(frozen=True)
@@ -133,6 +139,10 @@ class KalmanFilter2D:
         if delta_t <= 0:
             return self._to_state()
 
+        process_noise_velocity = (
+            float(self._state[2, 0]),
+            float(self._state[3, 0]),
+        )
         if (
             self.config.velocity_initialization == "two_point"
             and not self._two_point_initialized
@@ -143,7 +153,7 @@ class KalmanFilter2D:
             self._two_point_initialized = True
 
         transition = self._transition_matrix(delta_t)
-        process_noise = self._process_noise_matrix(delta_t)
+        process_noise = self._process_noise_matrix(delta_t, process_noise_velocity)
         predicted_state = transition @ self._state
         predicted_covariance = transition @ self._covariance @ transition.T + process_noise
 
@@ -217,7 +227,11 @@ class KalmanFilter2D:
         transition = self._transition_matrix(delta_t)
         predicted_state = transition @ self._state
         predicted_covariance = (
-            transition @ self._covariance @ transition.T + self._process_noise_matrix(delta_t)
+            transition @ self._covariance @ transition.T
+            + self._process_noise_matrix(
+                delta_t,
+                (float(self._state[2, 0]), float(self._state[3, 0])),
+            )
         )
         predicted_position = observation @ predicted_state
         innovation = measurement - predicted_position
@@ -290,12 +304,16 @@ class KalmanFilter2D:
         value = float((innovation.T @ solved)[0, 0])
         return max(0.0, value), solver, penalty
 
-    def _process_noise_matrix(self, delta_t: float) -> NDArray[np.float64]:
+    def _process_noise_matrix(
+        self,
+        delta_t: float,
+        velocity_mps: tuple[float, float],
+    ) -> NDArray[np.float64]:
         dt2 = delta_t**2
         dt3 = delta_t**3
         dt4 = delta_t**4
         q = self.config.process_noise
-        return (
+        isotropic = (
             np.array(
                 [
                     [dt4 / 4.0, 0.0, dt3 / 2.0, 0.0],
@@ -307,6 +325,22 @@ class KalmanFilter2D:
             )
             * q
         )
+        multiplier = self.config.parallel_process_noise_multiplier
+        if multiplier == 1.0:
+            return isotropic
+        speed = float(np.hypot(*velocity_mps))
+        if not np.isfinite(speed) or speed <= 1e-9:
+            return isotropic
+        direction = np.asarray(velocity_mps, dtype=np.float64) / speed
+        acceleration_covariance = q * (
+            np.eye(2, dtype=np.float64) + (multiplier - 1.0) * np.outer(direction, direction)
+        )
+        return np.block(
+            [
+                [dt4 / 4.0 * acceleration_covariance, dt3 / 2.0 * acceleration_covariance],
+                [dt3 / 2.0 * acceleration_covariance, dt2 * acceleration_covariance],
+            ]
+        ).astype(np.float64)
 
     def _to_state(self) -> KalmanState:
         if self._state is None or self._covariance is None:
@@ -498,6 +532,7 @@ def kalman_config_for_motion_profile(
     *,
     low_process_noise: float = 0.05,
     velocity_initialization: str = "zero",
+    parallel_process_noise_multiplier: float = 1.0,
 ) -> KalmanConfig:
     if not np.isfinite(low_process_noise) or low_process_noise <= 0.0:
         raise ValueError("low_process_noise must be a positive finite value")
@@ -506,15 +541,18 @@ def kalman_config_for_motion_profile(
             process_noise=float(low_process_noise),
             measurement_noise=0.25,
             velocity_initialization=velocity_initialization,
+            parallel_process_noise_multiplier=parallel_process_noise_multiplier,
         )
     if process_noise == "high":
         return KalmanConfig(
             process_noise=4.0,
             measurement_noise=0.15,
             velocity_initialization=velocity_initialization,
+            parallel_process_noise_multiplier=parallel_process_noise_multiplier,
         )
     return KalmanConfig(
         process_noise=0.5,
         measurement_noise=0.25,
         velocity_initialization=velocity_initialization,
+        parallel_process_noise_multiplier=parallel_process_noise_multiplier,
     )

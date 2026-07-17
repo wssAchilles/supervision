@@ -61,6 +61,47 @@ def test_covariance_scale_changes_only_pre_gate_nis_diagnostics() -> None:
     assert scale_four.above_9_21_ratio <= scale_one.above_9_21_ratio
 
 
+def test_pre_gate_nis_uses_directional_process_noise_multiplier() -> None:
+    observations = tuple(
+        _observation(
+            frame_index=frame_index,
+            world_y=frame_index * 0.2 + (0.08 if frame_index % 2 else -0.08),
+        )
+        for frame_index in range(20)
+    )
+    common = {
+        "frame_windows_by_tracker": {7: (0, 19)},
+        "q_low": 0.2,
+        "velocity_initialization": "zero",
+        "covariance_scale": 1.0,
+    }
+
+    isotropic = summarize_pre_gate_nis(
+        observations,
+        **common,
+        parallel_process_noise_multiplier=1.0,
+    )
+    directional = summarize_pre_gate_nis(
+        observations,
+        **common,
+        parallel_process_noise_multiplier=4.0,
+    )
+    repeated = summarize_pre_gate_nis(
+        observations,
+        **common,
+        parallel_process_noise_multiplier=4.0,
+    )
+
+    assert directional != isotropic
+    assert repeated == directional
+    with pytest.raises(ValueError, match="parallel_process_noise_multiplier"):
+        summarize_pre_gate_nis(
+            observations,
+            **common,
+            parallel_process_noise_multiplier=2.0,
+        )
+
+
 def test_pre_gate_nis_floors_covariance_before_scaling(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

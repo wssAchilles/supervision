@@ -872,6 +872,34 @@ def test_nis_is_diagnostic_only_for_kalman_profiles() -> None:
     assert set(kalman_result["scales"]) == {"1", "2", "4"}
 
 
+def test_nis_diagnostics_forwards_directional_multiplier(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: list[float] = []
+
+    def fake_summary(*args: object, **kwargs: object) -> SimpleNamespace:
+        captured.append(float(kwargs["parallel_process_noise_multiplier"]))
+        return SimpleNamespace(
+            sample_count=1,
+            invalid_count=0,
+            mean=1.0,
+            p95=1.0,
+            above_9_21_ratio=0.0,
+        )
+
+    monkeypatch.setattr(metric_runner, "summarize_pre_gate_nis", fake_summary)
+    candidate = next(row for row in stage_isolated_candidates() if row.kind is CandidateKind.KALMAN)
+
+    build_nis_diagnostics(
+        candidate,
+        _queue(1),
+        _window_rows(1, 0, lane_id="1"),
+        parallel_process_noise_multiplier=4.0,
+    )
+
+    assert captured == [4.0, 4.0, 4.0]
+
+
 def test_nis_diagnostics_do_not_count_post_window_observations() -> None:
     queue = _queue(1)
     observations = _window_rows(1, 0, lane_id="1")
@@ -1107,7 +1135,11 @@ def test_stage_runner_publishes_frozen_lineage_and_separate_nis_contracts(
 ) -> None:
     config_path = tmp_path / "stage.yaml"
     config_path.write_text(
-        _stage_development_config_yaml("f" * 64),
+        _stage_development_config_yaml("f" * 64).replace(
+            "  uncertainty_calibration_split: set01_60s_block_oof\n",
+            "  uncertainty_calibration_split: set01_60s_block_oof\n"
+            "  parallel_process_noise_multiplier: 4.0\n",
+        ),
         encoding="utf-8",
     )
     payloads = {
@@ -1155,6 +1187,7 @@ def test_stage_runner_publishes_frozen_lineage_and_separate_nis_contracts(
     assert {path.name for path in output_dir.iterdir()} == {"manifest.json", *payloads}
     assert manifest["schema_version"] == 2
     assert manifest["candidate_count"] == 19
+    assert manifest["parallel_process_noise_multiplier"] == 4.0
     assert manifest["stage_boundary_contract_hash"] == metric_runner._STAGE_BOUNDARY_CONTRACT_HASH
     assert manifest["local_asset_receipt_sha256"] == "e" * 64
     assert manifest["local_asset_set_hash"] == "f" * 64
@@ -1590,6 +1623,7 @@ def test_stage_config_and_local_asset_receipt_are_hash_bound_and_set_scoped(
 
     assert config.schema_version == 2
     assert config.candidate_protocol_id == "utfpr_stage_isolated_v1"
+    assert config.parallel_process_noise_multiplier == 1.0
     assert config.stage_boundary_contract_hash == metric_runner._STAGE_BOUNDARY_CONTRACT_HASH
     assert config.local_asset_set_hash == asset_set_hash
 
@@ -1647,6 +1681,28 @@ def test_stage_config_and_local_asset_receipt_are_hash_bound_and_set_scoped(
     )
     with pytest.raises(ValueError, match="forbidden UTFPR test set"):
         metric_runner._verify_local_asset_receipt(config)
+
+
+def test_stage_config_freezes_directional_process_noise_treatment(tmp_path: Path) -> None:
+    config_path = tmp_path / "directional.yaml"
+    config_path.write_text(
+        _stage_development_config_yaml("f" * 64)
+        .replace(
+            "  uncertainty_calibration_split: set01_60s_block_oof\n",
+            "  uncertainty_calibration_split: set01_60s_block_oof\n"
+            "  parallel_process_noise_multiplier: 4.0\n",
+        )
+        .replace(
+            "output_path: outputs/set01_stage_isolated_v1",
+            "output_path: outputs/set01_kalman_directional_process_noise_v1",
+        ),
+        encoding="utf-8",
+    )
+
+    config = metric_runner._load_development_config(config_path, tmp_path)
+
+    assert config.parallel_process_noise_multiplier == 4.0
+    assert config.output_path == (tmp_path / "outputs/set01_kalman_directional_process_noise_v1")
 
 
 def test_stage_config_rejects_forbidden_config_name_before_read(
@@ -1844,7 +1900,7 @@ def test_stage_build_produces_19_candidates_on_fixed_72_queue(
     monkeypatch.setattr(
         metric_runner,
         "build_nis_diagnostics",
-        lambda candidate, *_a: (
+        lambda candidate, *_a, **_k: (
             {"applicable": False, "reason": "not_applicable"}
             if candidate.kind is CandidateKind.BASELINE
             else _passing_nis()

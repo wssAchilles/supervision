@@ -17,6 +17,7 @@ from domain.speed.kalman import (
     KalmanFilter2D,
     KalmanState,
     MetricGroundSpeedFilter,
+    floor_measurement_covariance,
     kalman_config_for_motion_profile,
 )
 from domain.speed.models import SpeedRecord, TrackHistory
@@ -736,20 +737,10 @@ class SpeedEstimator:
             )
         legacy_covariance_m2: list[list[float]] | None = None
         if legacy_kalman_measurement_covariance_m2 is not None:
-            try:
-                covariance = np.asarray(
-                    legacy_kalman_measurement_covariance_m2,
-                    dtype=np.float64,
-                )
-            except (TypeError, ValueError) as exc:
-                raise ValueError(
-                    "legacy Kalman measurement covariance must be a numeric 2x2 matrix"
-                ) from exc
-            if covariance.shape != (2, 2):
-                raise ValueError("legacy Kalman measurement covariance must have shape (2, 2)")
-            if not np.all(np.isfinite(covariance)):
-                raise ValueError("legacy Kalman measurement covariance must be finite")
-            legacy_covariance_m2 = covariance.tolist()
+            legacy_covariance_m2 = floor_measurement_covariance(
+                legacy_kalman_measurement_covariance_m2,
+                self.position_rmse_m**2,
+            ).tolist()
         world_position = self.view_transformer.transform_point(*pixel_center)
         history = self._histories.setdefault(tracker_id, TrackHistory(tracker_id))
         previous_position = history.last_position

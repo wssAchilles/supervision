@@ -163,10 +163,10 @@ def test_covariance_aware_legacy_kalman_uses_full_matrix() -> None:
     assert _velocity_x_series(low_x) != _velocity_x_series(high_x)
 
 
-def test_covariance_aware_legacy_kalman_passes_exact_metric_matrix(
+def test_covariance_aware_legacy_kalman_passes_floored_metric_matrix(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    covariance = ((0.04, 0.01), (0.01, 0.09))
+    covariance = ((0.001, 0.002), (0.002, 0.02))
     captured: list[MeasurementNoise | None] = []
     original_update = KalmanFilter2D.update
 
@@ -182,9 +182,14 @@ def test_covariance_aware_legacy_kalman_passes_exact_metric_matrix(
     monkeypatch.setattr(KalmanFilter2D, "update", recording_update)
     _covariance_kalman_replay(covariance, enabled=True)
 
-    expected = [list(row) for row in covariance]
+    expected = [[0.01, 0.002], [0.002, 0.02]]
     assert captured
-    assert captured == [expected] * len(captured)
+    np.testing.assert_allclose(
+        captured,
+        [expected] * len(captured),
+        rtol=0.0,
+        atol=1e-15,
+    )
 
 
 @pytest.mark.parametrize(

@@ -6,6 +6,12 @@ from types import SimpleNamespace
 
 import pytest
 from domain.speed.interval_estimation import MetricObservationV2
+from domain.speed.kalman import (
+    KalmanMeasurementPrediction,
+    KalmanState,
+    MeasurementNoise,
+    MetricGroundSpeedFilter,
+)
 from ops.evidence.utfpr.metric_nis import summarize_post_gate_nis, summarize_pre_gate_nis
 
 
@@ -37,6 +43,50 @@ def test_covariance_scale_changes_only_pre_gate_nis_diagnostics() -> None:
     assert scale_four.mean < scale_one.mean
     assert scale_four.p95 < scale_one.p95
     assert scale_four.above_9_21_ratio <= scale_one.above_9_21_ratio
+
+
+def test_pre_gate_nis_floors_covariance_before_scaling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    covariance = ((0.001, 0.002), (0.002, 0.02))
+    captured: list[MeasurementNoise | None] = []
+    original_update = MetricGroundSpeedFilter.update
+    original_predict = MetricGroundSpeedFilter.predict_measurement
+
+    def recording_update(
+        self: MetricGroundSpeedFilter,
+        position: tuple[float, float],
+        timestamp_sec: float,
+        measurement_noise: MeasurementNoise | None = None,
+    ) -> KalmanState:
+        captured.append(measurement_noise)
+        return original_update(self, position, timestamp_sec, measurement_noise)
+
+    def recording_predict(
+        self: MetricGroundSpeedFilter,
+        position: tuple[float, float],
+        timestamp_sec: float,
+        measurement_noise: MeasurementNoise | None = None,
+    ) -> KalmanMeasurementPrediction:
+        captured.append(measurement_noise)
+        return original_predict(self, position, timestamp_sec, measurement_noise)
+
+    monkeypatch.setattr(MetricGroundSpeedFilter, "update", recording_update)
+    monkeypatch.setattr(MetricGroundSpeedFilter, "predict_measurement", recording_predict)
+
+    summarize_pre_gate_nis(
+        (
+            _observation(frame_index=0, world_y=0.0, world_covariance_m2=covariance),
+            _observation(frame_index=1, world_y=0.2, world_covariance_m2=covariance),
+        ),
+        frame_windows_by_tracker={7: (0, 1)},
+        q_low=0.2,
+        velocity_initialization="zero",
+        covariance_scale=4.0,
+    )
+
+    expected = [[0.04, 0.008], [0.008, 0.08]]
+    assert captured == [expected, expected, expected]
 
 
 def test_nis_replays_warmup_but_counts_only_the_fixed_window() -> None:
@@ -106,7 +156,15 @@ def test_pre_gate_nis_counts_non_finite_predictions_as_invalid(
     assert summary.mean is None
 
 
-def _observation(*, frame_index: int, world_y: float) -> MetricObservationV2:
+def _observation(
+    *,
+    frame_index: int,
+    world_y: float,
+    world_covariance_m2: tuple[tuple[float, float], tuple[float, float]] = (
+        (0.01, 0.0),
+        (0.0, 0.01),
+    ),
+) -> MetricObservationV2:
     return MetricObservationV2.from_mapping(
         {
             "schema_version": 2,
@@ -121,7 +179,7 @@ def _observation(*, frame_index: int, world_y: float) -> MetricObservationV2:
             "ground_contact_source": "bbox_bottom",
             "ground_contact_sigma_px": [1.0, 1.0],
             "world_point_m": [3.0, world_y],
-            "world_covariance_m2": [[0.01, 0.0], [0.0, 0.01]],
+            "world_covariance_m2": [list(row) for row in world_covariance_m2],
             "lane_id": "1",
             "auxiliary_velocity_mps": None,
             "auxiliary_velocity_covariance_m2ps2": None,

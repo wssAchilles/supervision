@@ -4,9 +4,36 @@ from dataclasses import dataclass
 from typing import TypeAlias
 
 import numpy as np
-from numpy.typing import NDArray
+from numpy.typing import ArrayLike, NDArray
 
 MeasurementNoise: TypeAlias = float | list[list[float]] | NDArray[np.float64]
+
+
+def floor_measurement_covariance(
+    measurement_covariance: ArrayLike,
+    variance_floor: float,
+) -> NDArray[np.float64]:
+    try:
+        floor = float(variance_floor)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("variance_floor must be a positive finite value") from exc
+    if not np.isfinite(floor) or floor <= 0.0:
+        raise ValueError("variance_floor must be a positive finite value")
+    try:
+        noise = np.asarray(measurement_covariance, dtype=np.float64)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("measurement covariance must be a numeric 2x2 matrix") from exc
+    if noise.shape != (2, 2):
+        raise ValueError("measurement covariance must have shape (2, 2)")
+    if not np.all(np.isfinite(noise)):
+        raise ValueError("measurement covariance must be finite")
+    covariance = ((noise + noise.T) * 0.5).astype(np.float64)
+    covariance[0, 0] = max(float(covariance[0, 0]), floor)
+    covariance[1, 1] = max(float(covariance[1, 1]), floor)
+    min_eigenvalue = float(np.min(np.linalg.eigvalsh(covariance)))
+    if min_eigenvalue < 1e-9:
+        covariance += np.eye(2, dtype=np.float64) * (1e-9 - min_eigenvalue)
+    return covariance
 
 
 def _measurement_noise_matrix(

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -14,10 +16,49 @@ from domain.speed.evidence import (
     SpeedGroundTruthEvent,
     SpeedGroundTruthMatch,
 )
+from domain.speed.interval_calibration import IntervalCalibration
 from domain.speed.interval_estimation import MetricObservationV2
+from ops.evidence.core import canonical_hash
+from ops.evidence.utfpr.evaluation_queue import (
+    build_structure_evaluation_queue,
+    freeze_association_windows,
+)
 from ops.evidence.utfpr.metric_observation_cache.contracts import (
     MetricObservationCacheArtifact,
 )
+
+
+def test_stage_isolated_candidate_uses_new_frozen_output_contract() -> None:
+    config_path = (
+        Path(__file__).resolve().parents[6] / "data/tests/utfpr_stage_isolated_candidate_v1.yaml"
+    )
+    config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+
+    assert config["schema_version"] == 2
+    validation = config["set03_validation"]
+    assert validation["output_path"] == (
+        "data/outputs/evidence/utfpr/set03_stage_isolated_validation_v1"
+    )
+    assert validation["output_path"] not in {
+        "data/outputs/evidence/utfpr/set03_metric_validation_v1",
+        "data/outputs/evidence/utfpr/set03_metric_validation_v3",
+    }
+    assert (
+        validation["eligible_truth_count"],
+        validation["frozen_associated_count"],
+        validation["structure_eligible_count"],
+    ) == (409, 256, 239)
+    assert validation["measurement_ids_hash"] == (
+        "6d37078ff748a94de2b2482ade9e20f261a1012efd31b971b383962c865e4a17"
+    )
+    assert validation["structure_queue_hash"] == (
+        "52f81f089038119176aba98edd585020135984a59bcab2d5ec8b4bec6395c458"
+    )
+    set01_freeze = config["set01_freeze"]
+    assert set01_freeze["structure_measurement_ids_hash"] == (
+        "fccfcf7e8b89e84058336968d60e45e4d6e1ae13a37f208d216dd0592648b214"
+    )
+    assert "structure_queue_hash" not in set01_freeze
 
 
 def test_controlled_validation_preserves_denominator_and_v2_strata(
@@ -28,6 +69,39 @@ def test_controlled_validation_preserves_denominator_and_v2_strata(
 
     fixture = _fixture(tmp_path)
     _patch_inputs(monkeypatch, runner, fixture)
+    replay = runner.replay_metric_observations_v2
+    build_metrics = runner.build_match_metrics
+    calibrations: list[IntervalCalibration] = []
+
+    def replay_with_frozen_policy(*args: object, **kwargs: object) -> object:
+        assert kwargs.get("speed_source_policy") == "raw_position"
+        return replay(*args, **kwargs)
+
+    def forbidden_set03_fit(*args: object, **kwargs: object) -> object:
+        raise AssertionError("Set03 truth must not fit interval calibration")
+
+    def build_metrics_with_frozen_calibration(
+        matches: object,
+        *,
+        interval_calibration: IntervalCalibration,
+    ) -> object:
+        calibrations.append(interval_calibration)
+        return build_metrics(matches, interval_calibration=interval_calibration)
+
+    monkeypatch.setattr(runner, "replay_metric_observations_v2", replay_with_frozen_policy)
+    monkeypatch.setattr(runner, "build_match_metrics", build_metrics_with_frozen_calibration)
+    monkeypatch.setattr(
+        runner,
+        "build_set03_calibration_blocks",
+        forbidden_set03_fit,
+        raising=False,
+    )
+    monkeypatch.setattr(
+        runner,
+        "fit_interval_calibration_for_profile",
+        forbidden_set03_fit,
+        raising=False,
+    )
 
     output_path = runner.run_frozen_set03_validation(fixture.repo_root)
 
@@ -47,18 +121,67 @@ def test_controlled_validation_preserves_denominator_and_v2_strata(
     assert set(stratified["lane_id"]) == {"1"}
     assert "secret" not in stratified["lane_id"]
     assert calibration["profile"] == "baseline_regression"
-    assert calibration["sample_count"] == 2
-    assert calibration["validation_block_ids"] == [
-        "Set03:000000-000060",
-        "Set03:000060-000120",
-    ]
+    assert calibration["training_split"] == "Set01"
+    assert calibration["application_split"] == "Set03"
+    assert calibration["same_split_calibration"] is False
+    assert calibration["calibration"] == {"p50_radius": 0.05, "p90_radius": 0.12}
+    assert len(calibrations) >= 6
+    assert all(value is calibrations[0] for value in calibrations)
     assert manifest["experiment_profile"] == "baseline_regression"
+    assert manifest["controlled_revalidation"] is True
     assert manifest["candidate_config_sha256"] == fixture.candidate_sha256
     assert manifest["metric_cache_hash"] == fixture.metric_cache_hash
     assert manifest["model_name"] == "yolo11n.pt"
     assert manifest["model_weights_hash"] == "6" * 64
     assert manifest["structure_queue_hash"]
     assert manifest["calibration_input_hash"]
+    config = yaml.safe_load(
+        (fixture.repo_root / "data/tests/utfpr_stage_isolated_candidate_v1.yaml").read_text(
+            encoding="utf-8"
+        )
+    )
+    set01_freeze = config["set01_freeze"]
+    speed_lineage = config["speed_lineage"]
+    assert manifest["candidate_config_hash"] == canonical_hash(config)
+    assert manifest["set01_manifest_sha256"] == set01_freeze["manifest_sha256"]
+    assert manifest["set01_git_commit"] == set01_freeze["git_commit"]
+    assert (
+        manifest["uncertainty_calibration_sha256"],
+        manifest["uncertainty_calibration_hash"],
+    ) == (
+        set01_freeze["uncertainty_calibration_sha256"],
+        set01_freeze["uncertainty_calibration_hash"],
+    )
+    assert (
+        manifest["baseline_calibration_hash"],
+        manifest["baseline_calibration_input_hash"],
+    ) == (
+        set01_freeze["baseline_calibration_hash"],
+        set01_freeze["baseline_calibration_input_hash"],
+    )
+    assert manifest["speed_lineage_schema_version"] == 1
+    assert manifest["stage_boundary_contract_hash"] == speed_lineage["stage_boundary_contract_hash"]
+    assert manifest["speed_source_policy"] == {"baseline_regression": "raw_position"}
+    assert manifest["speed_source_policy_hash"] == speed_lineage["speed_source_policy_hash"]
+    assert manifest["candidate_final_speed_source"] == "raw_position"
+    assert manifest["uncertainty_model_id"] == speed_lineage["uncertainty_model_id"]
+    assert manifest["uncertainty_formula_hash"] == speed_lineage["uncertainty_formula_hash"]
+    assert (
+        manifest["set01_association_artifact_hash"],
+        manifest["set01_structure_measurement_ids_hash"],
+        manifest["set01_metric_cache_hash"],
+    ) == ("d" * 64, "a" * 64, "e" * 64)
+    assert (
+        manifest["set03_association_artifact_hash"],
+        manifest["set03_structure_queue_hash"],
+        manifest["set03_metric_cache_hash"],
+    ) == (
+        fixture.association_artifact_hash,
+        structure["structure_queue_hash"],
+        fixture.metric_cache_hash,
+    )
+    assert manifest["model_weights_hash"] == "6" * 64
+    assert manifest["point_calibration_hash"] == "1" * 64
     assert set(manifest["output_file_hashes"]) == {
         "block_metrics.json",
         "interval_calibration.json",
@@ -77,49 +200,52 @@ def test_controlled_validation_revalidation_records_explicit_provenance(
 
     fixture = _fixture(tmp_path)
     _patch_inputs(monkeypatch, runner, fixture)
-    output_path = fixture.repo_root / "outputs/set03-revalidation-v2"
+    output_path = fixture.output_path
     run_id = "utfpr-set03-baseline-revalidation-v2"
-    command = (
-        "PYTHONPATH=backend uv run --locked python -m "
-        "ops.evidence.utfpr.metric_validation --repo-root "
-        f"{fixture.repo_root} --output-dir {output_path} --run-id {run_id} --revalidation"
+    assert (
+        runner.main(
+            [
+                "--repo-root",
+                str(fixture.repo_root),
+                "--run-id",
+                run_id,
+            ]
+        )
+        == 0
     )
-
-    result = runner.run_frozen_set03_validation(
-        fixture.repo_root,
-        output_dir=output_path,
-        run_id=run_id,
-        revalidation=True,
-        command=command,
-    )
+    result = output_path.resolve()
 
     manifest = _read_json(result / "manifest.json")
     assert result == output_path.resolve()
     assert manifest["output_path"] == str(output_path.resolve())
     assert manifest["run_id"] == run_id
-    assert manifest["command"] == command
-    assert manifest["revalidation"] is True
+    assert "--revalidation" not in manifest["command"]
+    assert "revalidation" not in manifest
+    assert manifest["controlled_revalidation"] is True
     assert manifest["candidate_config_path"] == str(
-        (fixture.repo_root / "data/tests/utfpr_metric_algorithm_candidate_v1.yaml").resolve()
+        (fixture.repo_root / "data/tests/utfpr_stage_isolated_candidate_v1.yaml").resolve()
     )
     assert manifest["candidate_config_sha256"] == fixture.candidate_sha256
 
 
-def test_controlled_validation_revalidation_rejects_output_outside_repository(
+def test_controlled_validation_cli_rejects_output_override(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from ops.evidence.utfpr.metric_validation import runner
 
     fixture = _fixture(tmp_path)
-    monkeypatch.setattr(runner, "_FROZEN_CANDIDATE_SHA256", fixture.candidate_sha256)
+    _patch_inputs(monkeypatch, runner, fixture)
 
-    with pytest.raises(ValueError, match="inside the repository"):
-        runner.run_frozen_set03_validation(
-            fixture.repo_root,
-            output_dir=tmp_path / "outside",
-            run_id="set03-revalidation",
-            revalidation=True,
+    assert "output_dir" not in inspect.signature(runner.run_frozen_set03_validation).parameters
+    with pytest.raises(SystemExit):
+        runner.main(
+            [
+                "--repo-root",
+                str(fixture.repo_root),
+                "--output-dir",
+                str(tmp_path / "outside"),
+            ]
         )
 
 
@@ -131,16 +257,74 @@ def test_controlled_validation_refuses_second_execution_before_input_loading(
 
     fixture = _fixture(tmp_path)
     fixture.output_path.mkdir(parents=True)
-    monkeypatch.setattr(runner, "_FROZEN_CANDIDATE_SHA256", fixture.candidate_sha256)
+    _patch_inputs(monkeypatch, runner, fixture)
 
     def forbidden(*args: object, **kwargs: object) -> object:
         raise AssertionError("validation inputs must not be loaded for a repeated run")
 
     monkeypatch.setattr(runner, "load_truth_events_csv", forbidden)
     monkeypatch.setattr(runner, "load_metric_observation_cache", forbidden)
+    monkeypatch.setattr(runner, "_load_set01_freeze", forbidden, raising=False)
 
     with pytest.raises(FileExistsError, match="already exists"):
         runner.run_frozen_set03_validation(fixture.repo_root)
+
+
+def test_tampered_set01_uncertainty_is_rejected_before_set03_loading(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ops.evidence.utfpr.metric_validation import runner
+
+    fixture = _fixture(tmp_path)
+    _patch_inputs(monkeypatch, runner, fixture)
+    uncertainty_path = fixture.repo_root / "inputs/set01/uncertainty_calibration.json"
+    uncertainty_path.write_text("{}\n", encoding="utf-8")
+
+    def forbidden(*args: object, **kwargs: object) -> object:
+        raise AssertionError("Set03 inputs must not load before Set01 freeze validation")
+
+    monkeypatch.setattr(runner, "load_truth_events_csv", forbidden)
+    monkeypatch.setattr(runner, "load_metric_observation_cache", forbidden)
+
+    with pytest.raises(ValueError, match="Set01 uncertainty calibration SHA256"):
+        runner.run_frozen_set03_validation(fixture.repo_root)
+
+
+def test_policy_source_and_invalid_replay_lineage_fail_closed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ops.evidence.utfpr.metric_validation import runner
+
+    fixture = _fixture(tmp_path)
+    _patch_inputs(monkeypatch, runner, fixture)
+    config_path = fixture.repo_root / "data/tests/utfpr_stage_isolated_candidate_v1.yaml"
+    config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    policy = {"baseline_regression": "filtered_velocity"}
+    config["speed_lineage"]["speed_source_policy"] = policy
+    config["speed_lineage"]["speed_source_policy_hash"] = canonical_hash(policy)
+    config_path.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
+    monkeypatch.setattr(runner, "_FROZEN_CANDIDATE_SHA256", _sha256(config_path))
+
+    with pytest.raises(ValueError, match="speed source policy"):
+        runner.run_frozen_set03_validation(fixture.repo_root)
+
+    replay = runner.replay_metric_observations_v2
+    captured_policy: list[str] = []
+
+    def replay_with_invalid_lineage(*args: object, **kwargs: object) -> object:
+        captured_policy.append(str(kwargs["speed_source_policy"]))
+        kwargs["speed_source_policy"] = "raw_position"
+        result = replay(*args, **kwargs)
+        return replace(result, speed_lineage_schema_version=2)
+
+    monkeypatch.setattr(runner, "_validate_protocol", lambda *args: None)
+    monkeypatch.setattr(runner, "replay_metric_observations_v2", replay_with_invalid_lineage)
+
+    with pytest.raises(ValueError, match="speed lineage schema"):
+        runner.run_frozen_set03_validation(fixture.repo_root)
+    assert captured_policy == ["filtered_velocity"]
 
 
 def test_fixed_denominator_counts_rejected_prediction_without_shrinking() -> None:
@@ -173,7 +357,12 @@ def test_fixed_denominator_counts_rejected_prediction_without_shrinking() -> Non
         ),
     ]
 
-    metrics = _fixed_denominator_metrics(matches, 2, {2: "mixed_lane"})
+    metrics = _fixed_denominator_metrics(
+        matches,
+        2,
+        {2: "mixed_lane"},
+        IntervalCalibration(p50_radius=0.05, p90_radius=0.12),
+    )
 
     assert metrics["common_cohort_count"] == 2
     assert metrics["prediction_success_count"] == 1
@@ -212,13 +401,16 @@ class _Fixture:
 
 def _fixture(tmp_path: Path) -> _Fixture:
     repo_root = tmp_path / "repo"
-    config_path = repo_root / "data/tests/utfpr_metric_algorithm_candidate_v1.yaml"
+    config_path = repo_root / "data/tests/utfpr_stage_isolated_candidate_v1.yaml"
     truth_path = repo_root / "inputs/truth.csv"
     association_path = repo_root / "inputs/associations.csv"
     source_manifest_path = repo_root / "inputs/source_manifest.json"
     metric_cache_path = repo_root / "inputs/metric_cache"
     metric_manifest_path = metric_cache_path / "metric_cache_manifest.json"
     point_path = repo_root / "inputs/point_calibration.json"
+    set01_manifest_path = repo_root / "inputs/set01/manifest.json"
+    uncertainty_path = repo_root / "inputs/set01/uncertainty_calibration.json"
+    ledger_path = repo_root / "inputs/set01/ledger.json"
     output_path = repo_root / "outputs/set03"
     for path, content in (
         (truth_path, b"truth fixture\n"),
@@ -250,10 +442,111 @@ def _fixture(tmp_path: Path) -> _Fixture:
     point_sha256 = _sha256(point_path)
     association_artifact = "7" * 64
 
+    set01_measurement_ids_hash = "a" * 64
+    baseline_calibration_input_hash = "b" * 64
+    candidate_grid_hash = "c" * 64
+    full_fit = {
+        "application_split": "Set03",
+        "calibration": {"p50_radius": 0.05, "p90_radius": 0.12},
+        "profile": "baseline_regression",
+        "same_split_application": "forbidden",
+        "sample_count": 72,
+        "training_split": "Set01",
+    }
+    baseline_calibration_hash = canonical_hash(
+        {
+            "candidate_id": "baseline_regression",
+            "measurement_ids_hash": set01_measurement_ids_hash,
+            "calibration_input_hash": baseline_calibration_input_hash,
+            "full_fit": full_fit,
+        }
+    )
+    uncertainty = {
+        "candidates": {
+            "baseline_regression": {
+                "calibration_hash": baseline_calibration_hash,
+                "calibration_input_hash": baseline_calibration_input_hash,
+                "full_fit": full_fit,
+                "measurement_ids_hash": set01_measurement_ids_hash,
+                "profile": "baseline_regression",
+            }
+        }
+    }
+    uncertainty["artifact_hash"] = canonical_hash(uncertainty)
+    _write_json(uncertainty_path, uncertainty)
+    uncertainty_sha256 = _sha256(uncertainty_path)
+    set01_git_commit = "9" * 40
+    set01_manifest = {
+        "schema_version": 2,
+        "git_commit": set01_git_commit,
+        "uncertainty_calibration_sha256": uncertainty_sha256,
+        "uncertainty_calibration_hash": uncertainty["artifact_hash"],
+        "speed_lineage_schema_version": 1,
+        "stage_boundary_contract_hash": (
+            "bd3255795e48487bc64bbeba23879789c94fff26a56f383afb15f192e1e96722"
+        ),
+        "uncertainty_model_id": "offline_covariance_delta_method_stage_support_v1",
+        "uncertainty_formula_hash": (
+            "483f1033c4aed6dd80c226035286c5b377e91e5f4064ef83a0b5ef5b93b58de3"
+        ),
+        "source_hashes": {
+            "association_artifact_hash": "d" * 64,
+            "metric_cache_hash": "e" * 64,
+            "point_calibration_hash": "1" * 64,
+        },
+        "queue": {"measurement_ids_hash": set01_measurement_ids_hash},
+        "model_weights_hash": model_hash,
+        "point_calibration_hash": "1" * 64,
+        "local_asset_receipt_sha256": "f" * 64,
+    }
+    _write_json(set01_manifest_path, set01_manifest)
+    ledger = {
+        "candidate_grid_hash": candidate_grid_hash,
+        "development_recommendation": "baseline_regression",
+        "existing_formal_selection": "baseline_regression",
+        "queue_measurement_ids_hash": set01_measurement_ids_hash,
+        "metric_cache_hash": "e" * 64,
+        "point_calibration_hash": "1" * 64,
+    }
+    _write_json(ledger_path, ledger)
+
     config: dict[str, Any] = {
-        "schema_version": 1,
+        "schema_version": 2,
         "dataset_id": "utfpr",
         "selection_split": "Set01",
+        "set01_freeze": {
+            "manifest_path": "inputs/set01/manifest.json",
+            "manifest_sha256": _sha256(set01_manifest_path),
+            "git_commit": set01_git_commit,
+            "uncertainty_calibration_path": "inputs/set01/uncertainty_calibration.json",
+            "uncertainty_calibration_sha256": uncertainty_sha256,
+            "uncertainty_calibration_hash": uncertainty["artifact_hash"],
+            "ledger_path": "inputs/set01/ledger.json",
+            "ledger_sha256": _sha256(ledger_path),
+            "candidate_grid_hash": candidate_grid_hash,
+            "baseline_calibration_hash": baseline_calibration_hash,
+            "baseline_calibration_input_hash": baseline_calibration_input_hash,
+            "baseline_interval_calibration": full_fit["calibration"],
+            "association_artifact_hash": "d" * 64,
+            "structure_measurement_ids_hash": set01_measurement_ids_hash,
+            "metric_cache_hash": "e" * 64,
+            "point_calibration_hash": "1" * 64,
+            "model_weights_hash": model_hash,
+            "local_asset_receipt_sha256": "f" * 64,
+        },
+        "speed_lineage": {
+            "speed_lineage_schema_version": 1,
+            "stage_boundary_contract_hash": (
+                "bd3255795e48487bc64bbeba23879789c94fff26a56f383afb15f192e1e96722"
+            ),
+            "speed_source_policy": {"baseline_regression": "raw_position"},
+            "speed_source_policy_hash": canonical_hash({"baseline_regression": "raw_position"}),
+            "candidate_final_speed_source": "raw_position",
+            "uncertainty_model_id": "offline_covariance_delta_method_stage_support_v1",
+            "uncertainty_formula_hash": (
+                "483f1033c4aed6dd80c226035286c5b377e91e5f4064ef83a0b5ef5b93b58de3"
+            ),
+        },
         "frozen_inputs": {
             "metric_observation_projection_hash": "2" * 64,
             "point_calibration_path": "inputs/point_calibration.json",
@@ -297,6 +590,9 @@ def _fixture(tmp_path: Path) -> _Fixture:
             "metric_cache_hash": metric_cache_hash,
             "eligible_truth_count": 2,
             "frozen_associated_count": 2,
+            "structure_eligible_count": 2,
+            "measurement_ids_hash": "pending",
+            "structure_queue_hash": "pending",
             "execution_count": 1,
             "candidate_and_thresholds_must_remain_frozen": True,
             "output_path": "outputs/set03",
@@ -312,10 +608,6 @@ def _fixture(tmp_path: Path) -> _Fixture:
             },
         },
     }
-    config_path.parent.mkdir(parents=True, exist_ok=True)
-    config_path.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
-    candidate_sha256 = _sha256(config_path)
-
     truth_events = [
         _truth("m1", tracker_id=1, frame_start=0, gt_speed_kmh=10.854),
         _truth("m2", tracker_id=2, frame_start=1810, gt_speed_kmh=21.708),
@@ -334,6 +626,28 @@ def _fixture(tmp_path: Path) -> _Fixture:
         )
         for frame in range(1810, 1825)
     )
+    queue = build_structure_evaluation_queue(
+        freeze_association_windows(truth_events, associations),
+        observations,
+    )
+    queue_payload: dict[str, Any] = {
+        "eligible_truth_count": queue.eligible_truth_count,
+        "frozen_associated_count": queue.frozen_associated_count,
+        "structure_eligible_count": queue.structure_eligible_count,
+        "fixed_conditions": dict(queue.fixed_conditions),
+        "measurement_ids": [window.measurement_id for window in queue.eligible_windows],
+        "measurement_ids_hash": queue.measurement_ids_hash,
+        "exclusion_counts": queue.exclusion_counts,
+        "exclusions": [],
+    }
+    queue_payload["structure_queue_hash"] = canonical_hash(queue_payload)
+    validation = config["set03_validation"]
+    assert isinstance(validation, dict)
+    validation["measurement_ids_hash"] = queue.measurement_ids_hash
+    validation["structure_queue_hash"] = queue_payload["structure_queue_hash"]
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    config_path.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
+    candidate_sha256 = _sha256(config_path)
     metric_manifest: dict[str, object] = {
         "metric_cache_hash": metric_cache_hash,
         "metric_observation_projection_hash": "2" * 64,
@@ -365,6 +679,11 @@ def _fixture(tmp_path: Path) -> _Fixture:
 
 
 def _patch_inputs(monkeypatch: pytest.MonkeyPatch, runner: Any, fixture: _Fixture) -> None:
+    monkeypatch.setattr(
+        runner,
+        "_CANDIDATE_PATH",
+        Path("data/tests/utfpr_stage_isolated_candidate_v1.yaml"),
+    )
     monkeypatch.setattr(runner, "_FROZEN_CANDIDATE_SHA256", fixture.candidate_sha256)
     monkeypatch.setattr(runner, "load_truth_events_csv", lambda path: fixture.truth_events)
     monkeypatch.setattr(
@@ -487,3 +806,11 @@ def _read_json(path: Path) -> dict[str, Any]:
 
 def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _write_json(path: Path, payload: object) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")) + "\n",
+        encoding="utf-8",
+    )

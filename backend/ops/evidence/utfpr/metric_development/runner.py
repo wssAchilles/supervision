@@ -885,7 +885,9 @@ def build_post_gate_nis(
     queue: StructureEvaluationQueue,
     reports: Iterable[Mapping[str, Any]],
 ) -> dict[str, object]:
-    if candidate.kind not in {CandidateKind.KALMAN, CandidateKind.FULL}:
+    if candidate.kind is CandidateKind.KALMAN:
+        return {"applicable": False, "reason": "gate_not_enabled"}
+    if candidate.kind is not CandidateKind.FULL:
         return {"applicable": False, "reason": "not_applicable"}
     windows: dict[int, tuple[int, int]] = {}
     for window in queue.eligible_windows:

@@ -886,9 +886,19 @@ def test_nis_diagnostics_do_not_count_post_window_observations() -> None:
     assert scoped["scales"]["1"]["sample_count"] == 15
 
 
-def test_post_gate_nis_uses_explicit_replay_admission_and_rejection() -> None:
+def test_post_gate_nis_is_not_applicable_when_kalman_gate_is_disabled() -> None:
     queue = _queue(1)
     candidate = next(row for row in stage_isolated_candidates() if row.kind is CandidateKind.KALMAN)
+
+    assert metric_runner.build_post_gate_nis(candidate, queue, ()) == {
+        "applicable": False,
+        "reason": "gate_not_enabled",
+    }
+
+
+def test_post_gate_nis_uses_explicit_replay_admission_and_rejection() -> None:
+    queue = _queue(1)
+    candidate = next(row for row in stage_isolated_candidates() if row.kind is CandidateKind.FULL)
     reports = (
         {
             "frame_index": 1,
@@ -938,7 +948,7 @@ def test_post_gate_nis_fails_closed_for_numeric_nis_without_known_gate_status(
     gate_status: str,
 ) -> None:
     queue = _queue(1)
-    candidate = next(row for row in stage_isolated_candidates() if row.kind is CandidateKind.KALMAN)
+    candidate = next(row for row in stage_isolated_candidates() if row.kind is CandidateKind.FULL)
     reports = (
         {
             "frame_index": 1,

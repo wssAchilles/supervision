@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import platform
 import shlex
 import statistics
@@ -220,12 +221,14 @@ def run_frozen_set03_validation(
         matches,
         queue,
         float(frozen_inputs["fps"]),
+        replay.rejected_trackers,
         interval_calibration,
     )
     stratified_payload = _stratified_metrics(
         matches,
         strata,
         len(queue_ids),
+        replay.rejected_trackers,
         interval_calibration,
     )
     calibration_payload = _frozen_calibration_payload(
@@ -392,10 +395,12 @@ def _load_frozen_candidate(path: Path) -> dict[str, Any]:
 
 
 def _scoped_repository_state(root: Path) -> dict[str, Any]:
+    git_env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     commit_command = ["git", "rev-parse", "HEAD"]
     commit = subprocess.run(
         commit_command,
         cwd=root,
+        env=git_env,
         check=False,
         capture_output=True,
         text=True,
@@ -417,6 +422,7 @@ def _scoped_repository_state(root: Path) -> dict[str, Any]:
     diff = subprocess.run(
         diff_command,
         cwd=root,
+        env=git_env,
         check=False,
         capture_output=True,
         text=True,
@@ -435,6 +441,7 @@ def _scoped_repository_state(root: Path) -> dict[str, Any]:
     untracked = subprocess.run(
         untracked_command,
         cwd=root,
+        env=git_env,
         check=False,
         capture_output=True,
         text=True,
@@ -778,12 +785,14 @@ def _fixed_denominator_metrics(
 ) -> dict[str, Any]:
     metrics = build_match_metrics(matches, interval_calibration=interval_calibration)
     matched_count = sum(match.status is MatchStatus.MATCHED for match in matches)
-    rejected_count = sum(
-        match.status is not MatchStatus.MATCHED
+    rejected_reasons = [
+        rejected_trackers[match.tracker_id]
+        for match in matches
+        if match.status is not MatchStatus.MATCHED
         and match.tracker_id is not None
         and match.tracker_id in rejected_trackers
-        for match in matches
-    )
+    ]
+    rejected_count = len(rejected_reasons)
     failed_count = denominator - matched_count - rejected_count
     metrics.update(
         {
@@ -791,9 +800,7 @@ def _fixed_denominator_metrics(
             "prediction_success_count": matched_count,
             "prediction_rejected_count": rejected_count,
             "prediction_failed_count": failed_count,
-            "prediction_rejection_reason_counts": dict(
-                sorted(Counter(rejected_trackers.values()).items())
-            ),
+            "prediction_rejection_reason_counts": dict(sorted(Counter(rejected_reasons).items())),
             "fixed_denominator_coverage": matched_count / denominator if denominator else None,
             "fixed_denominator_rejection_rate": (
                 (rejected_count + failed_count) / denominator if denominator else None
@@ -807,6 +814,7 @@ def _block_metrics(
     matches: Sequence[SpeedGroundTruthMatch],
     queue: StructureEvaluationQueue,
     fps: float,
+    rejected_trackers: Mapping[int, str],
     interval_calibration: IntervalCalibration,
 ) -> dict[str, Any]:
     window_by_id = {window.measurement_id: window for window in queue.eligible_windows}
@@ -822,7 +830,7 @@ def _block_metrics(
         block_id: _fixed_denominator_metrics(
             rows,
             len(rows),
-            {},
+            rejected_trackers,
             interval_calibration,
         )
         for block_id, rows in sorted(grouped.items())
@@ -890,6 +898,7 @@ def _stratified_metrics(
     matches: Sequence[SpeedGroundTruthMatch],
     strata: Mapping[str, Mapping[str, str]],
     denominator: int,
+    rejected_trackers: Mapping[int, str],
     interval_calibration: IntervalCalibration,
 ) -> dict[str, Any]:
     result: dict[str, Any] = {}
@@ -903,7 +912,7 @@ def _stratified_metrics(
             group: _fixed_denominator_metrics(
                 group_matches,
                 len(group_matches),
-                {},
+                rejected_trackers,
                 interval_calibration,
             )
             for group, group_matches in sorted(grouped.items())

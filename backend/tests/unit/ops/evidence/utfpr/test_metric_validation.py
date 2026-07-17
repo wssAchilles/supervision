@@ -251,13 +251,17 @@ def test_controlled_validation_cli_and_repository_scope_fail_closed(
         )
 
     commands: list[tuple[str, ...]] = []
+    subprocess_kwargs: list[dict[str, object]] = []
+    monkeypatch.setenv("GIT_DIR", "/hostile/git-dir")
+    monkeypatch.setenv("GIT_WORK_TREE", "/hostile/work-tree")
+    monkeypatch.setenv("GIT_INDEX_FILE", "/hostile/index")
 
     def clean_git(
         command: list[str],
         **kwargs: object,
     ) -> subprocess.CompletedProcess[str]:
-        del kwargs
         commands.append(tuple(command))
+        subprocess_kwargs.append(kwargs)
         stdout = "9" * 40 + "\n" if command[1:3] == ["rev-parse", "HEAD"] else ""
         return subprocess.CompletedProcess(command, 0, stdout=stdout, stderr="")
 
@@ -267,6 +271,12 @@ def test_controlled_validation_cli_and_repository_scope_fail_closed(
         "git_dirty": False,
     }
     assert not any("status" in command for command in commands)
+    assert len(subprocess_kwargs) == 3
+    for kwargs in subprocess_kwargs:
+        assert kwargs["cwd"] == fixture.repo_root
+        git_env = kwargs["env"]
+        assert isinstance(git_env, dict)
+        assert not any(key.startswith("GIT_") for key in git_env)
     diff_index = next(command for command in commands if "diff-index" in command)
     ls_files = next(command for command in commands if "ls-files" in command)
     for command in (diff_index, ls_files):
@@ -458,6 +468,84 @@ def test_fixed_denominator_counts_rejected_prediction_without_shrinking() -> Non
     assert metrics["prediction_failed_count"] == 0
     assert metrics["fixed_denominator_coverage"] == 0.5
     assert metrics["prediction_rejection_reason_counts"] == {"mixed_lane": 1}
+
+
+def test_block_and_stratified_metrics_preserve_rejected_prediction(
+    tmp_path: Path,
+) -> None:
+    from ops.evidence.utfpr.metric_validation.runner import (
+        _block_metrics,
+        _stratified_metrics,
+    )
+
+    fixture = _fixture(tmp_path)
+    queue = build_structure_evaluation_queue(
+        freeze_association_windows(fixture.truth_events, fixture.associations),
+        fixture.observations,
+    )
+    matches = [
+        SpeedGroundTruthMatch(
+            run_id="run",
+            status=MatchStatus.MATCHED,
+            clip="clip",
+            camera_id="camera",
+            measurement_line="window",
+            measurement_id="m1",
+            tracker_id=1,
+            gt_speed_kmh=10.0,
+            predicted_speed_kmh=11.0,
+            eligible_group="Set03",
+        ),
+        SpeedGroundTruthMatch(
+            run_id="run",
+            status=MatchStatus.UNMATCHED_TRUTH,
+            clip="clip",
+            camera_id="camera",
+            measurement_line="window",
+            measurement_id="m2",
+            tracker_id=2,
+            gt_speed_kmh=20.0,
+            exclusion_reason="no_valid_speed_in_window",
+            eligible_group="Set03",
+        ),
+    ]
+    rejected_trackers = {2: "mixed_lane"}
+    calibration = IntervalCalibration(p50_radius=0.05, p90_radius=0.12)
+
+    block_payload = _block_metrics(
+        matches,
+        queue,
+        30.15,
+        rejected_trackers,
+        calibration,
+    )
+    rejected_block = block_payload["blocks"]["Set03:000060-000120"]
+    assert rejected_block["common_cohort_count"] == 1
+    assert rejected_block["prediction_rejected_count"] == 1
+    assert rejected_block["prediction_failed_count"] == 0
+    assert rejected_block["prediction_rejection_reason_counts"] == {"mixed_lane": 1}
+    matched_block = block_payload["blocks"]["Set03:000000-000060"]
+    assert matched_block["prediction_rejected_count"] == 0
+    assert matched_block["prediction_rejection_reason_counts"] == {}
+
+    strata = {
+        "m1": {"lane_id": "1", "distance": "low_y", "track_age": "new"},
+        "m2": {"lane_id": "1", "distance": "high_y", "track_age": "mature"},
+    }
+    stratified_payload = _stratified_metrics(
+        matches,
+        strata,
+        2,
+        rejected_trackers,
+        calibration,
+    )
+    rejected_stratum = stratified_payload["distance"]["high_y"]
+    assert rejected_stratum["common_cohort_count"] == 1
+    assert rejected_stratum["prediction_rejected_count"] == 1
+    assert rejected_stratum["prediction_failed_count"] == 0
+    assert rejected_stratum["prediction_rejection_reason_counts"] == {"mixed_lane": 1}
+    assert stratified_payload["distance"]["low_y"]["prediction_rejection_reason_counts"] == {}
+    assert sum(row["common_cohort_count"] for row in stratified_payload["distance"].values()) == 2
 
 
 class _Fixture:

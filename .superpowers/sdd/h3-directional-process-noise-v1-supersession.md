@@ -24,4 +24,9 @@ The v1 point predictions remain valid Set01 experiment artifacts. They are not i
 - Config SHA256: `f971b3a786b228f134a6108168df7cd877550aa6d923d2eb2a8fa9bec15b7cc0`
 - Output: `data/outputs/evidence/utfpr/set01_kalman_directional_process_noise_v2`
 
-The v2 config changes only `output_path`. Algorithms, candidate grid, multiplier, receipt, source hashes, fixed cohort, thresholds, and primary candidate are identical to v1. The v2 experiment must be run from a clean scoped Git state; no real experiment was run while preparing this supersession.
+The v2 config changes only `output_path`. Algorithms, candidate grid, multiplier, receipt, source hashes, fixed cohort, thresholds, and primary candidate are identical to v1.
+
+The v2 experiment was subsequently run from clean commit
+`ca3c9b772b1a09595affc48e6ef27999d8b3bb8c`. Its manifest and ledger record
+`may_trigger_set03: false`; the frozen result is documented in
+`docs/superpowers/evidence/2026-07-18-utfpr-kalman-directional-process-noise-result.md`.

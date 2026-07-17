@@ -14,6 +14,10 @@ from domain.speed.estimator import SpeedEstimator
 from domain.speed.evidence import PredictedCrossingEvent, SpeedExperimentProfile
 from domain.speed.interval_estimation import MetricObservationV2
 from domain.speed.trajectory_reconstruction import TrajectoryReconstructor
+from domain.speed.uncertainty_propagation import (
+    propagate_kalman_velocity_speed_sigma_kmh,
+    propagate_position_pair_speed_sigma_kmh,
+)
 from domain.speed.view_transformer import ViewTransformer
 
 SPEED_LINEAGE_SCHEMA_VERSION = 1
@@ -158,7 +162,11 @@ def replay_metric_observations_v2(
         raise TypeError("tuning must be MetricReplayTuning")
     if speed_source_policy is not None:
         expected_policy = _POLICY_BY_PROFILE.get(profile.name)
-        if speed_source_policy != expected_policy:
+        try:
+            canonical_profile = SpeedExperimentProfile.named(profile.name)
+        except ValueError:
+            canonical_profile = None
+        if profile != canonical_profile or speed_source_policy != expected_policy:
             raise ValueError("speed_source_policy is incompatible with the experiment profile")
     if covariance_aware_legacy_kalman and profile != SpeedExperimentProfile.named("kalman"):
         raise ValueError(
@@ -254,6 +262,17 @@ def replay_metric_observations_v2(
             )
             previous_source = previous_source_by_tracker.get(row.tracker_id)
             raw_speed, raw_window = _raw_position_lineage(previous_source, row)
+            raw_uncertainty = (
+                None
+                if previous_source is None or raw_window is None
+                else propagate_position_pair_speed_sigma_kmh(
+                    previous_source.world_point_m,
+                    row.world_point_m,
+                    previous_source.world_covariance_m2,
+                    row.world_covariance_m2,
+                    raw_window[2],
+                )
+            )
             tracker_sources = source_rows_by_tracker[row.tracker_id]
             first_source = tracker_sources[0]
             filtered_window = _window(
@@ -272,6 +291,26 @@ def replay_metric_observations_v2(
                 if kalman_state is None
                 else kalman_state.covariance[2:4, 2:4].astype(np.float64).tolist()
             )
+            filtered_uncertainty = (
+                None
+                if velocity is None or velocity_covariance is None
+                else propagate_kalman_velocity_speed_sigma_kmh(
+                    velocity,
+                    velocity_covariance,
+                )
+            )
+            innovation_nis = track.get("innovation_nis")
+            metric_nis_gate_status = (
+                "unavailable"
+                if not estimator_record_is_current
+                or not isinstance(innovation_nis, int | float)
+                or not math.isfinite(float(innovation_nis))
+                else (
+                    "rejected"
+                    if track.get("rejection_reason") == "mahalanobis_gate"
+                    else "admitted"
+                )
+            )
             track.update(
                 {
                     "tracker_id": row.tracker_id,
@@ -287,12 +326,15 @@ def replay_metric_observations_v2(
                     "detection_confidence": row.detection_confidence,
                     "lane_id": lane_by_tracker[row.tracker_id],
                     "raw_position_speed_kmh": raw_speed,
+                    "raw_position_speed_uncertainty_kmh": raw_uncertainty,
                     "filtered_velocity_speed_kmh": (
                         None if kalman_state is None else float(kalman_state.speed_kmh)
                     ),
+                    "filtered_velocity_speed_uncertainty_kmh": filtered_uncertainty,
                     "filtered_velocity_mps": velocity,
                     "filtered_velocity_covariance_m2ps2": velocity_covariance,
                     "reconstructed_position_speed_kmh": None,
+                    "reconstructed_position_speed_uncertainty_kmh": None,
                     "final_speed_kmh": None,
                     "metric_speed_source": None,
                     "speed_window_frame_start": None,
@@ -309,6 +351,7 @@ def replay_metric_observations_v2(
                     "_metric_raw_window": raw_window,
                     "_metric_filtered_window": filtered_window,
                     "_metric_estimator_record_is_current": estimator_record_is_current,
+                    "metric_nis_gate_status": metric_nis_gate_status,
                 }
             )
             tracks.append(track)
@@ -375,16 +418,21 @@ def _annotate_reconstruction_lineage(
     reports: list[dict[str, Any]],
     source_rows_by_tracker: Mapping[int, list[MetricObservationV2]],
 ) -> None:
+    previous_reconstructed_by_tracker: dict[int, dict[str, Any]] = {}
     for report in reports:
         frame_index = int(report["frame_index"])
+        timestamp_s = float(report["timestamp_sec"])
         for track in report.get("active_tracks", []):
             if not isinstance(track, dict):
                 continue
             track.setdefault("raw_position_speed_kmh", None)
+            track.setdefault("raw_position_speed_uncertainty_kmh", None)
             track.setdefault("filtered_velocity_speed_kmh", None)
+            track.setdefault("filtered_velocity_speed_uncertainty_kmh", None)
             track.setdefault("filtered_velocity_mps", None)
             track.setdefault("filtered_velocity_covariance_m2ps2", None)
             track.setdefault("reconstructed_position_speed_kmh", None)
+            track.setdefault("reconstructed_position_speed_uncertainty_kmh", None)
             track.setdefault("final_speed_kmh", None)
             track.setdefault("metric_speed_source", None)
             track.setdefault("speed_window_frame_start", None)
@@ -402,6 +450,35 @@ def _annotate_reconstruction_lineage(
                 track["reconstructed_position_speed_kmh"] = float(track["speed_kmh"])
 
             tracker_id = int(track.get("tracker_id", -1))
+            previous_reconstructed = previous_reconstructed_by_tracker.get(tracker_id)
+            if reconstruction_applied:
+                current_position = (track.get("ground_x_m"), track.get("ground_y_m"))
+                current_covariance = track.get("world_position_covariance")
+                if (
+                    previous_reconstructed is not None
+                    and all(isinstance(value, int | float) for value in current_position)
+                    and current_covariance is not None
+                ):
+                    duration_s = timestamp_s - float(previous_reconstructed["timestamp_s"])
+                    if duration_s > 0.0 and math.isfinite(duration_s):
+                        track["reconstructed_position_speed_uncertainty_kmh"] = (
+                            propagate_position_pair_speed_sigma_kmh(
+                                previous_reconstructed["position"],
+                                current_position,
+                                previous_reconstructed["covariance"],
+                                current_covariance,
+                                duration_s,
+                            )
+                        )
+                if (
+                    all(isinstance(value, int | float) for value in current_position)
+                    and current_covariance is not None
+                ):
+                    previous_reconstructed_by_tracker[tracker_id] = {
+                        "timestamp_s": timestamp_s,
+                        "position": current_position,
+                        "covariance": current_covariance,
+                    }
             source_rows = source_rows_by_tracker.get(tracker_id, [])
             if not source_rows or not reconstruction_applied:
                 track["_metric_reconstructed_window"] = None
@@ -444,12 +521,20 @@ def _select_stage_speed(
         "filtered_velocity": "filtered_velocity_speed_kmh",
         "reconstructed_position": "reconstructed_position_speed_kmh",
     }
+    uncertainty_keys = {
+        "raw_position": "raw_position_speed_uncertainty_kmh",
+        "filtered_velocity": "filtered_velocity_speed_uncertainty_kmh",
+        "reconstructed_position": "reconstructed_position_speed_uncertainty_kmh",
+    }
     window_keys = {
         "raw_position": "_metric_raw_window",
         "filtered_velocity": "_metric_filtered_window",
         "reconstructed_position": "_metric_reconstructed_window",
     }
     source_key = None if speed_source_policy is None else source_keys.get(speed_source_policy)
+    uncertainty_key = (
+        None if speed_source_policy is None else uncertainty_keys.get(speed_source_policy)
+    )
     window_key = None if speed_source_policy is None else window_keys.get(speed_source_policy)
 
     for report in reports:
@@ -473,6 +558,7 @@ def _select_stage_speed(
                 raise ValueError("unsupported speed_source_policy")
 
             selected_speed = track.get(source_key)
+            selected_uncertainty = None if uncertainty_key is None else track.get(uncertainty_key)
             selected_window = windows[window_key]
             selected_source = (
                 "reconstructed_gap_fill"
@@ -502,6 +588,13 @@ def _select_stage_speed(
                 and float(selected_window[2]) > 0.0
                 else None
             )
+            selected_uncertainty_value = (
+                float(selected_uncertainty)
+                if isinstance(selected_uncertainty, int | float)
+                and math.isfinite(float(selected_uncertainty))
+                and float(selected_uncertainty) >= 0.0
+                else None
+            )
             if selected_speed_value is None:
                 rejection_reason = "missing_source_speed"
             elif selected_window_value is None:
@@ -522,7 +615,9 @@ def _select_stage_speed(
             )
             track["final_speed_kmh"] = None
             track["speed_kmh"] = None if rejection_reason is not None else selected_speed_value
-            track["speed_uncertainty_kmh"] = None
+            track["speed_uncertainty_kmh"] = (
+                None if rejection_reason is not None else selected_uncertainty_value
+            )
             track["speed_confidence_interval_kmh"] = None
             track["speed_calibration_applied"] = False
             if rejection_reason is None:

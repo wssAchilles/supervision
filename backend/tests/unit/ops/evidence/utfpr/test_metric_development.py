@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import inspect
 import json
+import math
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -178,6 +179,7 @@ def test_stage_profile_aggregation_requires_lineage_and_counts_selected_sources(
     )
 
     def report(frame_index: int, raw_speed: float, source: str) -> dict[str, object]:
+        calibrated_speed = raw_speed + 3.0
         return {
             "frame_index": frame_index,
             "active_tracks": [
@@ -188,12 +190,16 @@ def test_stage_profile_aggregation_requires_lineage_and_counts_selected_sources(
                     "raw_position_speed_kmh": raw_speed,
                     "filtered_velocity_speed_kmh": None,
                     "reconstructed_position_speed_kmh": None,
-                    "final_speed_kmh": raw_speed + 3.0,
+                    "final_speed_kmh": calibrated_speed,
+                    "speed_kmh": calibrated_speed,
                     "metric_speed_source": source,
+                    "metric_lineage_valid": True,
+                    "metric_lineage_rejection_reason": None,
                     "speed_window_frame_start": 0,
                     "speed_window_frame_end": frame_index + 1,
                     "speed_window_duration_s": (frame_index + 1) / 30.15,
                     "uncalibrated_speed_kmh": raw_speed,
+                    "speed_uncertainty_kmh": raw_speed / 10.0,
                     "speed_calibration_applied": True,
                     "point_calibration_hash": _POINT_HASH,
                 }
@@ -219,9 +225,170 @@ def test_stage_profile_aggregation_requires_lineage_and_counts_selected_sources(
 
     assert prediction.status == "success"
     assert prediction.raw_speed_kmh == pytest.approx(12.0)
+    assert prediction.speed_uncertainty_kmh == pytest.approx(1.2)
+    assert prediction.uncertainty_status == "success"
+    assert prediction.uncertainty_reason is None
     assert prediction.speed_source_counts == {"raw_position": 2}
     assert invalid.status == "failed"
     assert invalid.reason == "invalid_metric_speed_lineage"
+
+
+@pytest.mark.parametrize(
+    ("field_name", "value"),
+    (
+        ("metric_lineage_valid", False),
+        ("metric_lineage_rejection_reason", "missing_source_speed"),
+        ("speed_kmh", 999.0),
+        ("final_speed_kmh", 999.0),
+        ("speed_window_frame_end", 0),
+    ),
+)
+def test_stage_profile_aggregation_fails_closed_for_tampered_lineage(
+    field_name: str,
+    value: object,
+) -> None:
+    queue = _queue(1)
+    observations = _window_rows(1, 0, lane_id="1")
+    candidate = next(
+        row for row in stage_isolated_candidates() if row.kind is CandidateKind.BASELINE
+    )
+    track = {
+        "tracker_id": 1,
+        "lane_id": "1",
+        "physics_valid": True,
+        "raw_position_speed_kmh": 10.0,
+        "filtered_velocity_speed_kmh": None,
+        "reconstructed_position_speed_kmh": None,
+        "final_speed_kmh": 13.0,
+        "speed_kmh": 13.0,
+        "metric_speed_source": "raw_position",
+        "metric_lineage_valid": True,
+        "metric_lineage_rejection_reason": None,
+        "speed_window_frame_start": 0,
+        "speed_window_frame_end": 1,
+        "speed_window_duration_s": 1 / 30.15,
+        "uncalibrated_speed_kmh": 10.0,
+        "speed_uncertainty_kmh": 1.0,
+        "speed_calibration_applied": True,
+        "point_calibration_hash": _POINT_HASH,
+    }
+    track[field_name] = value
+
+    prediction = aggregate_profile_predictions(
+        queue,
+        observations,
+        ({"frame_index": 0, "active_tracks": [track]},),
+        candidate=candidate,
+        lane_affines={"1": (1.0, 3.0)},
+        point_calibration_hash=_POINT_HASH,
+    )[0]
+
+    assert prediction.status == "failed"
+    assert prediction.reason == "invalid_metric_speed_lineage"
+
+
+@pytest.mark.parametrize(
+    "missing_field",
+    ("speed_calibration_applied", "uncalibrated_speed_kmh", "metric_lineage_valid"),
+)
+def test_stage_profile_bad_physics_valid_frame_fails_the_event(
+    missing_field: str,
+) -> None:
+    queue = _queue(1)
+    observations = _window_rows(1, 0, lane_id="1")
+    candidate = next(
+        row for row in stage_isolated_candidates() if row.kind is CandidateKind.BASELINE
+    )
+
+    def track(frame_index: int) -> dict[str, object]:
+        raw_speed = 10.0 + frame_index
+        return {
+            "tracker_id": 1,
+            "lane_id": "1",
+            "physics_valid": True,
+            "raw_position_speed_kmh": raw_speed,
+            "filtered_velocity_speed_kmh": None,
+            "reconstructed_position_speed_kmh": None,
+            "final_speed_kmh": raw_speed,
+            "speed_kmh": raw_speed,
+            "metric_speed_source": "raw_position",
+            "metric_lineage_valid": True,
+            "metric_lineage_rejection_reason": None,
+            "speed_window_frame_start": frame_index,
+            "speed_window_frame_end": frame_index + 1,
+            "speed_window_duration_s": 1 / 30.15,
+            "uncalibrated_speed_kmh": raw_speed,
+            "speed_uncertainty_kmh": 1.0,
+            "speed_calibration_applied": True,
+            "point_calibration_hash": _POINT_HASH,
+        }
+
+    good = track(0)
+    bad = track(1)
+    bad.pop(missing_field)
+    prediction = aggregate_profile_predictions(
+        queue,
+        observations,
+        (
+            {"frame_index": 0, "active_tracks": [good]},
+            {"frame_index": 1, "active_tracks": [bad]},
+        ),
+        candidate=candidate,
+        lane_affines={"1": (1.0, 0.0)},
+        point_calibration_hash=_POINT_HASH,
+    )[0]
+
+    assert prediction.status == "failed"
+    assert prediction.reason == "invalid_metric_speed_lineage"
+
+
+def test_stage_uncertainty_failure_does_not_remove_point_prediction() -> None:
+    queue = _queue(1)
+    observations = _window_rows(1, 0, lane_id="1")
+    candidate = next(
+        row for row in stage_isolated_candidates() if row.kind is CandidateKind.BASELINE
+    )
+
+    def track(frame_index: int, uncertainty: float | None) -> dict[str, object]:
+        raw_speed = 10.0 + 4.0 * frame_index
+        return {
+            "tracker_id": 1,
+            "lane_id": "1",
+            "physics_valid": True,
+            "raw_position_speed_kmh": raw_speed,
+            "filtered_velocity_speed_kmh": None,
+            "reconstructed_position_speed_kmh": None,
+            "final_speed_kmh": raw_speed,
+            "speed_kmh": raw_speed,
+            "metric_speed_source": "raw_position",
+            "metric_lineage_valid": True,
+            "metric_lineage_rejection_reason": None,
+            "speed_window_frame_start": frame_index,
+            "speed_window_frame_end": frame_index + 1,
+            "speed_window_duration_s": 1 / 30.15,
+            "uncalibrated_speed_kmh": raw_speed,
+            "speed_uncertainty_kmh": uncertainty,
+            "speed_calibration_applied": True,
+            "point_calibration_hash": _POINT_HASH,
+        }
+
+    prediction = aggregate_profile_predictions(
+        queue,
+        observations,
+        (
+            {"frame_index": 0, "active_tracks": [track(0, 1.0)]},
+            {"frame_index": 1, "active_tracks": [track(1, None)]},
+        ),
+        candidate=candidate,
+        lane_affines={"1": (1.0, 0.0)},
+        point_calibration_hash=_POINT_HASH,
+    )[0]
+
+    assert prediction.status == "success"
+    assert prediction.raw_speed_kmh == pytest.approx(12.0)
+    assert prediction.speed_uncertainty_kmh is None
+    assert prediction.uncertainty_status == "failed"
+    assert prediction.uncertainty_reason == "missing_frame_uncertainty"
 
 
 def test_prediction_contract_rejects_duplicate_or_missing_queue_records() -> None:
@@ -502,9 +669,9 @@ def test_selection_uses_oof_only_and_enforces_profile_nis_and_each_block() -> No
     assert ledger["existing_formal_selection"] == "baseline_regression"
     assert ledger["development_recommendation"] == "baseline_regression"
     by_id = {row["candidate_id"]: row for row in ledger["candidate_admission"]}
-    assert "oof_mae_not_better" in by_id["full_q0.05_zero_gap0"]["reasons"]
+    assert "paired_mae_not_better" in by_id["full_q0.05_zero_gap0"]["reasons"]
     assert "nis_p95_above_5_99" in by_id["kalman_q0.05_zero"]["reasons"]
-    assert ledger["selection_basis"] == "candidate_specific_purged_oof_only"
+    assert ledger["selection_basis"] == "baseline_candidate_paired_success_with_fixed_denominator"
 
 
 def test_selection_keeps_interval_estimators_outside_preregistered_admission() -> None:
@@ -521,14 +688,167 @@ def test_selection_keeps_interval_estimators_outside_preregistered_admission() -
 
     assert ledger["development_recommendation"] == "baseline_regression"
     by_id = {row["candidate_id"]: row for row in ledger["candidate_admission"]}
-    assert by_id["interval_ols"] == {
-        "candidate_id": "interval_ols",
-        "admitted": False,
-        "reasons": ["outside_preregistered_search_space"],
-        "oof_mae_kmh": 0.5,
-        "oof_rmse_kmh": 1.0,
-        "coverage": 1.0,
-    }
+    assert by_id["interval_ols"]["candidate_id"] == "interval_ols"
+    assert by_id["interval_ols"]["admitted"] is False
+    assert by_id["interval_ols"]["reasons"] == ["outside_preregistered_search_space"]
+    assert by_id["interval_ols"]["oof_mae_kmh"] == 0.5
+    assert by_id["interval_ols"]["oof_rmse_kmh"] == 1.0
+    assert by_id["interval_ols"]["coverage"] == 1.0
+    assert by_id["interval_ols"]["paired_n"] == 72
+
+
+def test_selection_compares_candidate_on_baseline_paired_successes() -> None:
+    baseline = _evaluation_from_measurements(
+        "baseline_regression",
+        (
+            _measurement("m1", "D0", 1.0),
+            _measurement("m2", "D0", 100.0),
+            _measurement("m3", "D0", None),
+        ),
+    )
+    candidate = _evaluation_from_measurements(
+        "kalman_q0.05_zero",
+        (
+            _measurement("m1", "D0", 2.0),
+            _measurement("m2", "D0", None),
+            _measurement("m3", "D0", 0.0),
+        ),
+    )
+
+    ledger = select_development_recommendation(
+        (baseline, candidate),
+        {
+            "baseline_regression": {"applicable": False, "reason": "not_applicable"},
+            "kalman_q0.05_zero": _passing_nis(),
+        },
+    )
+
+    admission = next(
+        row for row in ledger["candidate_admission"] if row["candidate_id"] == "kalman_q0.05_zero"
+    )
+    assert candidate.pooled_metrics["mae_kmh"] < baseline.pooled_metrics["mae_kmh"]
+    assert admission["paired_n"] == 1
+    assert admission["paired_candidate_mae_kmh"] == 2.0
+    assert admission["paired_baseline_mae_kmh"] == 1.0
+    assert "paired_mae_not_better" in admission["reasons"]
+    assert admission["admitted"] is False
+
+
+def test_selection_records_zero_success_block_without_aborting_grid() -> None:
+    baseline_rows = tuple(
+        _measurement(f"m{index}", block_id, 2.0)
+        for index, block_id in enumerate(("D0", "D1", "D2", "D3"), start=1)
+    )
+    candidate_rows = tuple(
+        _measurement(
+            f"m{index}",
+            block_id,
+            None if block_id == "D2" else 1.0,
+        )
+        for index, block_id in enumerate(("D0", "D1", "D2", "D3"), start=1)
+    )
+
+    ledger = select_development_recommendation(
+        (
+            _evaluation_from_measurements("baseline_regression", baseline_rows),
+            _evaluation_from_measurements("kalman_q0.05_zero", candidate_rows),
+        ),
+        {
+            "baseline_regression": {"applicable": False, "reason": "not_applicable"},
+            "kalman_q0.05_zero": _passing_nis(),
+        },
+    )
+
+    admission = next(
+        row for row in ledger["candidate_admission"] if row["candidate_id"] == "kalman_q0.05_zero"
+    )
+    assert "block_D2_no_success" in admission["reasons"]
+    assert admission["admitted"] is False
+
+
+def test_selection_rejects_swapped_success_ids_with_worse_pooled_error() -> None:
+    baseline = _evaluation_from_measurements(
+        "baseline_regression",
+        (
+            _measurement("m1", "D0", 2.0),
+            _measurement("m2", "D0", 2.0),
+            _measurement("m3", "D0", None),
+        ),
+    )
+    candidate = _evaluation_from_measurements(
+        "kalman_q0.05_zero",
+        (
+            _measurement("m1", "D0", 1.0),
+            _measurement("m2", "D0", None),
+            _measurement("m3", "D0", 100.0),
+        ),
+    )
+
+    ledger = select_development_recommendation(
+        (baseline, candidate),
+        {
+            "baseline_regression": {"applicable": False, "reason": "not_applicable"},
+            "kalman_q0.05_zero": _passing_nis(),
+        },
+    )
+
+    admission = next(
+        row for row in ledger["candidate_admission"] if row["candidate_id"] == "kalman_q0.05_zero"
+    )
+    assert admission["paired_candidate_mae_kmh"] < admission["paired_baseline_mae_kmh"]
+    assert admission["coverage"] == 2 / 3
+    assert "pooled_mae_not_better" in admission["reasons"]
+    assert "pooled_rmse_not_better" in admission["reasons"]
+    assert admission["admitted"] is False
+
+
+def test_point_prediction_signature_ignores_uncertainty_lineage() -> None:
+    window = _queue(1).eligible_windows[0]
+    first = DevelopmentPrediction.success(
+        candidate_id="baseline_regression",
+        window=window,
+        lane_id="1",
+        raw_speed_kmh=10.0,
+        calibrated_speed_kmh=11.0,
+        point_calibration_hash=_POINT_HASH,
+        speed_uncertainty_kmh=1.0,
+        uncertainty_status="success",
+        speed_source_counts={"raw_position": 1},
+    )
+    changed_uncertainty = replace(
+        first,
+        speed_uncertainty_kmh=2.0,
+        speed_source_counts={"raw_position": 2},
+    )
+
+    assert metric_runner._prediction_signature((first,)) == metric_runner._prediction_signature(
+        (changed_uncertainty,)
+    )
+    assert metric_runner._uncertainty_signature((first,)) != metric_runner._uncertainty_signature(
+        (changed_uncertainty,)
+    )
+
+
+def test_selection_rejects_candidate_with_invalid_pre_gate_nis() -> None:
+    diagnostics = _passing_nis()
+    diagnostics["scales"]["1"]["invalid_count"] = 1
+
+    ledger = select_development_recommendation(
+        (
+            _evaluation("baseline_regression", mae=2.0, rmse=3.0),
+            _evaluation("kalman_q0.05_zero", mae=1.0, rmse=2.0),
+        ),
+        {
+            "baseline_regression": {"applicable": False, "reason": "not_applicable"},
+            "kalman_q0.05_zero": diagnostics,
+        },
+    )
+
+    admission = next(
+        row for row in ledger["candidate_admission"] if row["candidate_id"] == "kalman_q0.05_zero"
+    )
+    assert "nis_invalid_observation" in admission["reasons"]
+    assert admission["admitted"] is False
 
 
 def test_nis_is_diagnostic_only_for_kalman_profiles() -> None:
@@ -572,7 +892,14 @@ def test_post_gate_nis_uses_explicit_replay_admission_and_rejection() -> None:
     reports = (
         {
             "frame_index": 1,
-            "active_tracks": [{"tracker_id": 1, "innovation_nis": 2.0, "rejection_reason": None}],
+            "active_tracks": [
+                {
+                    "tracker_id": 1,
+                    "innovation_nis": 2.0,
+                    "metric_nis_gate_status": "admitted",
+                    "rejection_reason": "mahalanobis_gate",
+                }
+            ],
         },
         {
             "frame_index": 2,
@@ -580,13 +907,21 @@ def test_post_gate_nis_uses_explicit_replay_admission_and_rejection() -> None:
                 {
                     "tracker_id": 1,
                     "innovation_nis": 10.0,
-                    "rejection_reason": "mahalanobis_gate",
+                    "metric_nis_gate_status": "rejected",
+                    "rejection_reason": None,
                 }
             ],
         },
         {
             "frame_index": 16,
-            "active_tracks": [{"tracker_id": 1, "innovation_nis": 999.0, "rejection_reason": None}],
+            "active_tracks": [
+                {
+                    "tracker_id": 1,
+                    "innovation_nis": 999.0,
+                    "metric_nis_gate_status": "admitted",
+                    "rejection_reason": None,
+                }
+            ],
         },
     )
 
@@ -596,6 +931,29 @@ def test_post_gate_nis_uses_explicit_replay_admission_and_rejection() -> None:
     assert result["admitted"]["mean"] == 2.0
     assert result["rejected"]["sample_count"] == 1
     assert result["rejected"]["mean"] == 10.0
+
+
+@pytest.mark.parametrize("gate_status", ("unavailable", "unknown"))
+def test_post_gate_nis_fails_closed_for_numeric_nis_without_known_gate_status(
+    gate_status: str,
+) -> None:
+    queue = _queue(1)
+    candidate = next(row for row in stage_isolated_candidates() if row.kind is CandidateKind.KALMAN)
+    reports = (
+        {
+            "frame_index": 1,
+            "active_tracks": [
+                {
+                    "tracker_id": 1,
+                    "innovation_nis": 2.0,
+                    "metric_nis_gate_status": gate_status,
+                }
+            ],
+        },
+    )
+
+    with pytest.raises(ValueError, match="gate status"):
+        metric_runner.build_post_gate_nis(candidate, queue, reports)
 
 
 def test_set01_runner_publishes_exact_hashed_outputs_without_overwrite(
@@ -735,7 +1093,7 @@ def test_stage_runner_publishes_frozen_lineage_and_separate_nis_contracts(
 ) -> None:
     config_path = tmp_path / "stage.yaml"
     config_path.write_text(
-        _stage_development_config_yaml("e" * 64),
+        _stage_development_config_yaml("f" * 64),
         encoding="utf-8",
     )
     payloads = {
@@ -746,10 +1104,22 @@ def test_stage_runner_publishes_frozen_lineage_and_separate_nis_contracts(
         "stratified_metrics.json": b"{}\n",
         "nis_pre_gate.json": b'{"pre":true}\n',
         "nis_post_gate.json": b'{"post":true}\n',
+        "uncertainty_calibration.json": (
+            b'{"artifact_hash":"9999999999999999999999999999999999999999999999999999999999999999"}\n'
+        ),
         "lineage_audit.json": b'{"candidates":{}}\n',
         "ledger.json": b"{}\n",
     }
-    monkeypatch.setattr(metric_runner, "_build_development_outputs", lambda _config: payloads)
+    monkeypatch.setattr(
+        metric_runner,
+        "_verify_local_asset_receipt",
+        lambda _config: "e" * 64,
+    )
+    monkeypatch.setattr(
+        metric_runner,
+        "_build_development_outputs",
+        lambda _config, **_kwargs: payloads,
+    )
     monkeypatch.setattr(
         metric_runner,
         "repository_provenance",
@@ -773,13 +1143,23 @@ def test_stage_runner_publishes_frozen_lineage_and_separate_nis_contracts(
     assert manifest["candidate_count"] == 19
     assert manifest["stage_boundary_contract_hash"] == metric_runner._STAGE_BOUNDARY_CONTRACT_HASH
     assert manifest["local_asset_receipt_sha256"] == "e" * 64
+    assert manifest["local_asset_set_hash"] == "f" * 64
+    assert manifest["stage"] == "stage_isolated_metric_development"
+    assert manifest["may_trigger_set03"] is True
     assert (
         manifest["pre_gate_nis_hash"] == hashlib.sha256(payloads["nis_pre_gate.json"]).hexdigest()
     )
     assert (
         manifest["post_gate_nis_hash"] == hashlib.sha256(payloads["nis_post_gate.json"]).hexdigest()
     )
-    assert "uncertainty_model_id" not in manifest
+    assert manifest["uncertainty_calibration_hash"] == "9" * 64
+    assert (
+        manifest["uncertainty_calibration_sha256"]
+        == hashlib.sha256(payloads["uncertainty_calibration.json"]).hexdigest()
+    )
+    assert manifest["uncertainty_model_id"] == metric_runner._UNCERTAINTY_MODEL_ID
+    assert manifest["uncertainty_formula_hash"] == metric_runner._UNCERTAINTY_FORMULA_HASH
+    assert manifest["uncertainty_calibration_split"] == "set01_60s_block_oof"
 
 
 def test_bundle_model_provenance_is_bound_to_manifest_hash(tmp_path: Path) -> None:
@@ -886,6 +1266,7 @@ def test_stage_config_and_local_asset_receipt_are_hash_bound_and_set_scoped(
     )
     receipt_path.parent.mkdir(parents=True)
     unsigned = {
+        "schema_version": 1,
         "actual_file_count": 1,
         "actual_total_bytes": asset.stat().st_size,
         "entries": [
@@ -898,22 +1279,75 @@ def test_stage_config_and_local_asset_receipt_are_hash_bound_and_set_scoped(
         "forbidden_reference_strings": ["data/utfpr/Set02/path-string-only"],
     }
     receipt_hash = metric_runner.canonical_hash(unsigned)
+    asset_set_hash = metric_runner.canonical_hash(
+        {
+            "schema_version": 1,
+            "actual_file_count": 1,
+            "actual_total_bytes": asset.stat().st_size,
+            "entries": [
+                {
+                    "relative_path": "data/cache/evidence/utfpr/Set01/asset.bin",
+                    "size_bytes": asset.stat().st_size,
+                    "sha256": hashlib.sha256(asset.read_bytes()).hexdigest(),
+                }
+            ],
+        }
+    )
     receipt_path.write_text(
         json.dumps({**unsigned, "receipt_sha256": receipt_hash}),
         encoding="utf-8",
     )
     config_path = tmp_path / "stage.yaml"
     config_path.write_text(
-        _stage_development_config_yaml(receipt_hash),
+        _stage_development_config_yaml(asset_set_hash),
         encoding="utf-8",
     )
     config = metric_runner._load_development_config(config_path, tmp_path)
 
-    metric_runner._verify_local_asset_receipt(config)
+    assert metric_runner._verify_local_asset_receipt(config) == receipt_hash
 
     assert config.schema_version == 2
     assert config.candidate_protocol_id == "utfpr_stage_isolated_v1"
     assert config.stage_boundary_contract_hash == metric_runner._STAGE_BOUNDARY_CONTRACT_HASH
+    assert config.local_asset_set_hash == asset_set_hash
+
+    environment_variant = {
+        **unsigned,
+        "created_at": "later",
+        "target_worktree": "/different/worktree",
+        "entries": [
+            {
+                **unsigned["entries"][0],
+                "action": "copied",
+                "dataset_role": "Set01",
+                "source_worktree": "/different/source",
+                "tier": "B",
+            }
+        ],
+    }
+    variant_hash = metric_runner.canonical_hash(environment_variant)
+    receipt_path.write_text(
+        json.dumps({**environment_variant, "receipt_sha256": variant_hash}),
+        encoding="utf-8",
+    )
+    assert metric_runner._verify_local_asset_receipt(config) == variant_hash
+
+    changed_asset = {
+        **environment_variant,
+        "entries": [
+            {
+                **environment_variant["entries"][0],
+                "sha256": "9" * 64,
+            }
+        ],
+    }
+    changed_hash = metric_runner.canonical_hash(changed_asset)
+    receipt_path.write_text(
+        json.dumps({**changed_asset, "receipt_sha256": changed_hash}),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="asset-set hash"):
+        metric_runner._verify_local_asset_receipt(config)
 
     forbidden = {
         **unsigned,
@@ -930,9 +1364,65 @@ def test_stage_config_and_local_asset_receipt_are_hash_bound_and_set_scoped(
         encoding="utf-8",
     )
     with pytest.raises(ValueError, match="forbidden UTFPR test set"):
-        metric_runner._verify_local_asset_receipt(
-            replace(config, local_asset_receipt_sha256=forbidden_hash)
-        )
+        metric_runner._verify_local_asset_receipt(config)
+
+
+def test_stage_config_rejects_forbidden_config_name_before_read(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config_path = tmp_path / "synthetic-Set02-config.yaml"
+    config_path.write_text(_stage_development_config_yaml("f" * 64), encoding="utf-8")
+    original_read_bytes = Path.read_bytes
+    reads = 0
+
+    def counted_read_bytes(path: Path) -> bytes:
+        nonlocal reads
+        if path == config_path:
+            reads += 1
+        return original_read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", counted_read_bytes)
+
+    with pytest.raises(ValueError, match="forbidden UTFPR test set"):
+        metric_runner._load_development_config(config_path, tmp_path)
+    assert reads == 0
+
+
+def test_stage_config_rejects_forbidden_output_before_path_resolution(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config_path = tmp_path / "stage.yaml"
+    config_path.write_text(
+        _stage_development_config_yaml("f" * 64).replace(
+            "outputs/set01_stage_isolated_v1",
+            "outputs/synthetic-SeT04-stage",
+        ),
+        encoding="utf-8",
+    )
+    original_repo_path = metric_runner._repo_path
+
+    def guarded_repo_path(repo_root: Path, value: str) -> Path:
+        if metric_runner._contains_forbidden_set_reference(value):
+            pytest.fail("forbidden output reached path resolution")
+        return original_repo_path(repo_root, value)
+
+    monkeypatch.setattr(metric_runner, "_repo_path", guarded_repo_path)
+
+    with pytest.raises(ValueError, match="output_path references a forbidden"):
+        metric_runner._load_development_config(config_path, tmp_path)
+
+
+def test_stage_config_rejects_fps_drift(tmp_path: Path) -> None:
+    config_path = tmp_path / "stage.yaml"
+    config_path.write_text(
+        _stage_development_config_yaml("f" * 64).replace("fps: 30.15", "fps: 30.0"),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="FPS is not frozen"):
+        metric_runner._load_development_config(config_path, tmp_path)
 
 
 def test_stage_build_produces_19_candidates_on_fixed_72_queue(
@@ -940,7 +1430,7 @@ def test_stage_build_produces_19_candidates_on_fixed_72_queue(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     config_path = tmp_path / "stage.yaml"
-    config_path.write_text(_stage_development_config_yaml("e" * 64), encoding="utf-8")
+    config_path.write_text(_stage_development_config_yaml("f" * 64), encoding="utf-8")
     config = metric_runner._load_development_config(config_path, tmp_path)
     times = tuple(
         block_start + offset for block_start in (10.0, 70.0, 130.0, 190.0) for offset in range(18)
@@ -1011,14 +1501,19 @@ def test_stage_build_produces_19_candidates_on_fixed_72_queue(
                 "filtered_velocity_speed_kmh": None,
                 "reconstructed_position_speed_kmh": None,
                 "final_speed_kmh": 20.0,
+                "speed_kmh": 20.0,
                 "metric_speed_source": speed_source_policy,
+                "metric_lineage_valid": True,
+                "metric_lineage_rejection_reason": None,
                 "speed_window_frame_start": max(0, row.frame_index - 1),
                 "speed_window_frame_end": row.frame_index,
                 "speed_window_duration_s": 1 / 30.15,
                 "uncalibrated_speed_kmh": 20.0,
+                "speed_uncertainty_kmh": 1.0,
                 "speed_calibration_applied": True,
                 "point_calibration_hash": "a" * 64,
                 "innovation_nis": 2.0,
+                "metric_nis_gate_status": "admitted",
                 "rejection_reason": None,
             }
             track[selected_field] = 20.0
@@ -1029,7 +1524,11 @@ def test_stage_build_produces_19_candidates_on_fixed_72_queue(
             stage_boundary_contract_hash=metric_runner._STAGE_BOUNDARY_CONTRACT_HASH,
         )
 
-    monkeypatch.setattr(metric_runner, "_verify_local_asset_receipt", lambda _config: None)
+    monkeypatch.setattr(
+        metric_runner,
+        "_verify_local_asset_receipt",
+        lambda _config: "e" * 64,
+    )
     monkeypatch.setattr(metric_runner, "sha256_file", lambda _path: "a" * 64)
     monkeypatch.setattr(metric_runner, "association_artifact_hash", lambda _path: "a" * 64)
     monkeypatch.setattr(
@@ -1073,6 +1572,13 @@ def test_stage_build_produces_19_candidates_on_fixed_72_queue(
     assert lineage["candidates"]["baseline_regression"]["speed_source_counts"] == {
         "raw_position": 72
     }
+    assert "pooled_frozen_calibration" in metrics["candidates"]["baseline_regression"]
+    assert "pooled_oof" not in metrics["candidates"]["baseline_regression"]
+    ledger = json.loads(outputs["ledger.json"])
+    assert ledger["selection_basis"] == (
+        "frozen_point_calibration_baseline_candidate_paired_success_fixed_denominator"
+    )
+    assert ledger["may_trigger_set03"] is True
 
 
 def _queue(count: int) -> StructureEvaluationQueue:
@@ -1105,6 +1611,18 @@ def _evaluation(
     rmse: float,
     resubstitution_mae: float = 0.0,
 ) -> CandidateOOFEvaluation:
+    sample_count = 72
+    spread = math.sqrt(max(0.0, rmse * rmse - mae * mae))
+    low_error = mae - spread / math.sqrt(sample_count - 1)
+    high_error = mae + spread * math.sqrt(sample_count - 1)
+    measurements = tuple(
+        _measurement(
+            f"m{index:02d}",
+            f"D{index // 18}",
+            high_error if index == 0 else low_error,
+        )
+        for index in range(sample_count)
+    )
     block = {
         "denominator": 18,
         "n": 18,
@@ -1117,7 +1635,7 @@ def _evaluation(
     }
     return CandidateOOFEvaluation(
         candidate_id=candidate_id,
-        oof_predictions=(),
+        oof_predictions=measurements,
         folds=(),
         pooled_metrics={**block, "denominator": 72, "n": 72},
         block_metrics={
@@ -1131,11 +1649,62 @@ def _evaluation(
     )
 
 
+def _measurement(
+    measurement_id: str,
+    block_id: str,
+    signed_error_kmh: float | None,
+) -> metric_runner.OOFMeasurement:
+    success = signed_error_kmh is not None
+    return metric_runner.OOFMeasurement(
+        measurement_id=measurement_id,
+        validation_block=block_id,
+        status="success" if success else "rejected",
+        reason=None if success else "no_prediction",
+        lane_id="1",
+        raw_speed_kmh=(100.0 + signed_error_kmh if success else None),
+        predicted_speed_kmh=(100.0 + signed_error_kmh if success else None),
+        gt_speed_kmh=100.0,
+        signed_error_kmh=signed_error_kmh,
+    )
+
+
+def _evaluation_from_measurements(
+    candidate_id: str,
+    measurements: tuple[metric_runner.OOFMeasurement, ...],
+) -> CandidateOOFEvaluation:
+    blocks = {
+        block_id: metric_runner._measurement_metrics(
+            (row for row in measurements if row.validation_block == block_id),
+            sum(row.validation_block == block_id for row in measurements),
+        )
+        for block_id in ("D0", "D1", "D2", "D3")
+    }
+    return CandidateOOFEvaluation(
+        candidate_id=candidate_id,
+        oof_predictions=measurements,
+        folds=(),
+        pooled_metrics=metric_runner._measurement_metrics(measurements, len(measurements)),
+        block_metrics={
+            "blocks": blocks,
+            "macro": metric_runner._metric_mapping_macro(blocks.values()),
+        },
+        resubstitution_diagnostic={"selection_eligible": False},
+    )
+
+
 def _passing_nis() -> dict[str, object]:
     return {
         "applicable": True,
         "admission_scale": 1.0,
-        "scales": {"1": {"mean": 2.0, "p95": 5.0, "above_9_21_ratio": 0.005}},
+        "scales": {
+            "1": {
+                "sample_count": 10,
+                "invalid_count": 0,
+                "mean": 2.0,
+                "p95": 5.0,
+                "above_9_21_ratio": 0.005,
+            }
+        },
     }
 
 
@@ -1172,7 +1741,7 @@ output_path: outputs/set01_metric_development_v1
 """
 
 
-def _stage_development_config_yaml(receipt_hash: str) -> str:
+def _stage_development_config_yaml(asset_set_hash: str) -> str:
     digest = "a" * 64
     return f"""\
 schema_version: 2
@@ -1193,7 +1762,7 @@ inputs:
   point_calibration_sha256: {digest}
   point_calibration_hash: {digest}
   local_asset_receipt_path: data/cache/evidence/local_sync/main_1a31d7c_set01_set03_v1/manifest.json
-  local_asset_receipt_sha256: {receipt_hash}
+  local_asset_set_hash: {asset_set_hash}
 fixed_queue:
   eligible_truth_count: 101
   frozen_associated_count: 78

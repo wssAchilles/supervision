@@ -13,6 +13,7 @@ from domain.speed.kalman import MetricGroundSpeedFilter, kalman_config_for_motio
 @dataclass(frozen=True)
 class PreGateNISSummary:
     sample_count: int
+    invalid_count: int
     mean: float | None
     p95: float | None
     above_9_21_ratio: float | None
@@ -68,6 +69,7 @@ def summarize_pre_gate_nis(
     router = MotionRouter()
     filters: dict[int, MetricGroundSpeedFilter] = {}
     values: list[float] = []
+    invalid_count = 0
     rows = sorted(
         (row for row in observations if row.tracker_id in selected),
         key=lambda row: (row.tracker_id, row.frame_index, row.timestamp_s),
@@ -102,17 +104,22 @@ def summarize_pre_gate_nis(
             measurement_noise=covariance,
         )
         frame_start, frame_end = windows[row.tracker_id]
-        if frame_start <= row.frame_index <= frame_end and math.isfinite(prediction.mahalanobis_d2):
-            values.append(float(prediction.mahalanobis_d2))
+        if frame_start <= row.frame_index <= frame_end:
+            nis = float(prediction.mahalanobis_d2)
+            if math.isfinite(nis) and nis >= 0.0:
+                values.append(nis)
+            else:
+                invalid_count += 1
         tracker_filter.update(
             row.world_point_m,
             row.timestamp_s,
             measurement_noise=covariance,
         )
     if not values:
-        return PreGateNISSummary(0, None, None, None)
+        return PreGateNISSummary(0, invalid_count, None, None, None)
     return PreGateNISSummary(
         sample_count=len(values),
+        invalid_count=invalid_count,
         mean=float(mean(values)),
         p95=_percentile(values, 0.95),
         above_9_21_ratio=sum(value > 9.21 for value in values) / len(values),

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 from numbers import Real
 from typing import TypeAlias
@@ -10,6 +12,27 @@ from numpy.typing import NDArray
 Covariance2x2: TypeAlias = tuple[tuple[float, float], tuple[float, float]]
 
 _PSD_NEGATIVE_TOLERANCE = 1e-9
+
+UNCERTAINTY_MODEL_ID = "offline_covariance_delta_method_stage_support_v1"
+UNCERTAINTY_FORMULA_CONTRACT = {
+    "affine_sigma": "abs(slope)*sigma",
+    "filtered_velocity_covariance": "kalman_state_covariance_vx_vy_block",
+    "filtered_velocity_formula": "3.6*sqrt(unit_v.T@P_vv@unit_v)",
+    "position_pair_formula": "3.6*sqrt(unit_d.T@(Sigma0+Sigma1)@unit_d/dt^2)",
+    "raw_position_support": "adjacent_metric_observation_v2_source_points",
+    "reconstructed_position_covariance": "carried_or_convex_interpolated_source_covariance",
+    "reconstructed_position_support": "adjacent_reconstructed_points_approximation",
+    "schema_version": 1,
+    "timestamp_uncertainty_s": 0,
+    "zero_vector_direction": "largest_covariance_eigenvalue",
+}
+UNCERTAINTY_FORMULA_HASH = hashlib.sha256(
+    json.dumps(
+        UNCERTAINTY_FORMULA_CONTRACT,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("ascii")
+).hexdigest()
 
 
 def validate_and_symmetrize_covariance_2x2(

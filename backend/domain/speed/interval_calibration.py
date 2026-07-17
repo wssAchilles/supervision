@@ -178,6 +178,8 @@ def fit_interval_calibrations_by_profile(
     rows = list(blocks)
     if not rows:
         raise ValueError("at least one calibration block is required")
+    if any(not block.block_id.startswith("Set03:") for block in rows):
+        raise ValueError("multi-profile calibration accepts only Set03 blocks")
     grouped: dict[str, list[IntervalCalibrationBlock]] = {}
     for block in rows:
         grouped.setdefault(block.profile, []).append(block)
@@ -220,7 +222,7 @@ def fit_interval_calibration_for_profile(
     cluster_bootstrap_iterations: int = _BOOTSTRAP_ITERATIONS,
     cluster_bootstrap_seed: int = _BOOTSTRAP_SEED,
 ) -> IntervalCalibrationFit:
-    """Fit the one profile frozen before a controlled Set03 validation."""
+    """Fit one profile from blocks belonging to exactly one dataset split."""
     selected_profile = _validated_profile(profile)
     if (
         type(cluster_bootstrap_iterations) is not int
@@ -239,6 +241,8 @@ def fit_interval_calibration_for_profile(
     block_ids = [block.block_id for block in ordered]
     if len(set(block_ids)) != len(block_ids):
         raise ValueError("calibration block IDs must be unique")
+    if len({block_id.split(":", 1)[0] for block_id in block_ids}) != 1:
+        raise ValueError("calibration blocks must use one Set namespace")
     if len(block_ids) < 2:
         raise ValueError("calibration fit requires at least two blocks")
     return _fit_profile_calibration(
@@ -319,10 +323,10 @@ def _validated_profile(value: object) -> str:
 
 def _validated_block_id(value: object) -> str:
     if not isinstance(value, str):
-        raise ValueError("block_id must use Set03:start-end with ASCII digits")
-    match = re.fullmatch(r"Set03:([0-9]{6})-([0-9]{6})", value)
+        raise ValueError("block_id must use Set03 or Set01:start-end with ASCII digits")
+    match = re.fullmatch(r"Set(?:01|03):([0-9]{6})-([0-9]{6})", value)
     if match is None:
-        raise ValueError("block_id must use Set03:start-end with ASCII digits")
+        raise ValueError("block_id must use Set03 or Set01:start-end with ASCII digits")
     start_s, end_s = (int(part) for part in match.groups())
     if start_s % 60 != 0 or end_s - start_s != 60:
         raise ValueError("block_id must be an aligned 60 second block")

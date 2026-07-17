@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import math
 from inspect import signature
+from types import SimpleNamespace
 
+import pytest
 from domain.speed.interval_estimation import MetricObservationV2
 from ops.evidence.utfpr.metric_nis import summarize_post_gate_nis, summarize_pre_gate_nis
 
@@ -77,6 +80,30 @@ def test_post_gate_nis_summarizes_explicit_admitted_and_rejected_samples() -> No
 def test_covariance_scale_remains_pre_gate_diagnostic_only() -> None:
     assert "covariance_scale" in signature(summarize_pre_gate_nis).parameters
     assert "covariance_scale" not in signature(summarize_post_gate_nis).parameters
+
+
+def test_pre_gate_nis_counts_non_finite_predictions_as_invalid(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "ops.evidence.utfpr.metric_nis.MetricGroundSpeedFilter.predict_measurement",
+        lambda *args, **kwargs: SimpleNamespace(mahalanobis_d2=math.nan),
+    )
+
+    summary = summarize_pre_gate_nis(
+        (
+            _observation(frame_index=0, world_y=0.0),
+            _observation(frame_index=1, world_y=0.2),
+        ),
+        frame_windows_by_tracker={7: (0, 1)},
+        q_low=0.2,
+        velocity_initialization="zero",
+        covariance_scale=1.0,
+    )
+
+    assert summary.sample_count == 0
+    assert summary.invalid_count == 1
+    assert summary.mean is None
 
 
 def _observation(*, frame_index: int, world_y: float) -> MetricObservationV2:

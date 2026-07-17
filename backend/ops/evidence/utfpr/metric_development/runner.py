@@ -28,6 +28,10 @@ from domain.speed.lane_scale_calibration import (
     LaneSpeedCalibration,
     fit_lane_speed_calibration,
 )
+from domain.speed.uncertainty_propagation import (
+    UNCERTAINTY_FORMULA_HASH,
+    UNCERTAINTY_MODEL_ID,
+)
 
 from ops.evidence.core import (
     association_artifact_hash,
@@ -44,6 +48,10 @@ from ops.evidence.utfpr.evaluation_queue import (
     StructureEvaluationQueue,
     build_structure_evaluation_queue,
     freeze_association_windows,
+)
+from ops.evidence.utfpr.metric_development.uncertainty_calibration import (
+    StageUncertaintySample,
+    build_set01_stage_uncertainty_calibration,
 )
 from ops.evidence.utfpr.metric_nis import (
     NISObservationSummary,
@@ -102,7 +110,7 @@ class Set01MetricDevelopmentConfig:
     track_age_thresholds_source_frames: tuple[float, float]
     output_path: Path
     local_asset_receipt_path: Path | None = None
-    local_asset_receipt_sha256: str | None = None
+    local_asset_set_hash: str | None = None
     candidate_protocol_id: str | None = None
     speed_lineage_schema_version: int | None = None
     stage_boundary_contract_hash: str | None = None
@@ -177,13 +185,21 @@ class DevelopmentPrediction:
     calibrated_speed_kmh: float | None
     point_calibration_hash: str
     sample_count: int
+    speed_uncertainty_kmh: float | None = None
+    uncertainty_status: str = "not_applicable"
+    uncertainty_reason: str | None = None
     speed_source_counts: Mapping[str, int] = field(default_factory=dict)
 
     VALID_STATUSES: ClassVar[frozenset[str]] = frozenset({"success", "rejected", "failed"})
+    VALID_UNCERTAINTY_STATUSES: ClassVar[frozenset[str]] = frozenset(
+        {"success", "failed", "not_applicable"}
+    )
 
     def __post_init__(self) -> None:
         if self.status not in self.VALID_STATUSES:
             raise ValueError("prediction status is invalid")
+        if self.uncertainty_status not in self.VALID_UNCERTAINTY_STATUSES:
+            raise ValueError("uncertainty status is invalid")
         if len(self.point_calibration_hash) != 64:
             raise ValueError("point_calibration_hash must be a SHA256")
         if self.status == "success":
@@ -197,6 +213,22 @@ class DevelopmentPrediction:
             or self.calibrated_speed_kmh is not None
         ):
             raise ValueError("unsuccessful prediction has invalid status fields")
+        if self.status != "success" and self.uncertainty_status != "not_applicable":
+            raise ValueError("unsuccessful point prediction cannot carry uncertainty status")
+        if self.uncertainty_status == "success":
+            if self.speed_uncertainty_kmh is None or self.uncertainty_reason is not None:
+                raise ValueError("successful uncertainty cannot have a reason")
+            _finite_non_negative(
+                self.speed_uncertainty_kmh,
+                "speed_uncertainty_kmh",
+            )
+            if self.speed_uncertainty_kmh <= 0.0:
+                raise ValueError("successful uncertainty must be positive")
+        elif self.uncertainty_status == "failed":
+            if self.speed_uncertainty_kmh is not None or not self.uncertainty_reason:
+                raise ValueError("failed uncertainty requires a reason and no value")
+        elif self.speed_uncertainty_kmh is not None or self.uncertainty_reason is not None:
+            raise ValueError("not-applicable uncertainty cannot carry a value or reason")
         if any(
             not isinstance(source, str)
             or not source
@@ -218,6 +250,9 @@ class DevelopmentPrediction:
         calibrated_speed_kmh: float,
         point_calibration_hash: str,
         sample_count: int = 0,
+        speed_uncertainty_kmh: float | None = None,
+        uncertainty_status: str = "not_applicable",
+        uncertainty_reason: str | None = None,
         speed_source_counts: Mapping[str, int] | None = None,
     ) -> DevelopmentPrediction:
         return cls(
@@ -232,6 +267,9 @@ class DevelopmentPrediction:
             ),
             point_calibration_hash=point_calibration_hash,
             sample_count=sample_count,
+            speed_uncertainty_kmh=speed_uncertainty_kmh,
+            uncertainty_status=uncertainty_status,
+            uncertainty_reason=uncertainty_reason,
             speed_source_counts=dict(speed_source_counts or {}),
         )
 
@@ -532,9 +570,11 @@ def aggregate_profile_predictions(
             else {window.tracker_id}
         )
         frame_values: dict[int, list[float]] = {}
+        frame_uncertainties: dict[int, list[float]] = {}
         source_counts: dict[str, int] = {}
         mixed_connected_lane = False
         invalid_lineage = False
+        uncertainty_failure = False
         for report in report_rows:
             frame_index = int(report["frame_index"])
             if not window.frame_start <= frame_index <= window.frame_end:
@@ -555,19 +595,41 @@ def aggregate_profile_predictions(
                     mixed_connected_lane = True
                     break
                 if track.get("speed_calibration_applied") is not True:
+                    if candidate.speed_source_policy is not None:
+                        invalid_lineage = True
+                        break
                     continue
-                if track.get("point_calibration_hash") != point_calibration_hash:
+                track_calibration_hash = track.get("point_calibration_hash")
+                if track_calibration_hash is None and candidate.speed_source_policy is not None:
+                    invalid_lineage = True
+                    break
+                if track_calibration_hash != point_calibration_hash:
                     raise ValueError("profile report point calibration hash mismatch")
                 raw = _optional_finite_non_negative(track.get("uncalibrated_speed_kmh"))
-                if raw is not None:
+                if raw is None:
                     if candidate.speed_source_policy is not None:
-                        try:
-                            source = _stage_track_source(track, candidate, raw)
-                        except ValueError:
-                            invalid_lineage = True
-                            break
-                        source_counts[source] = source_counts.get(source, 0) + 1
-                    frame_values.setdefault(frame_index, []).append(raw)
+                        invalid_lineage = True
+                        break
+                    continue
+                if candidate.speed_source_policy is not None:
+                    try:
+                        source = _stage_track_source(
+                            track,
+                            candidate,
+                            raw,
+                            lane_id=lane_id,
+                            lane_affines=lane_affines,
+                        )
+                    except ValueError:
+                        invalid_lineage = True
+                        break
+                    source_counts[source] = source_counts.get(source, 0) + 1
+                    uncertainty = _optional_finite_non_negative(track.get("speed_uncertainty_kmh"))
+                    if uncertainty is None or uncertainty <= 0.0:
+                        uncertainty_failure = True
+                    else:
+                        frame_uncertainties.setdefault(frame_index, []).append(uncertainty)
+                frame_values.setdefault(frame_index, []).append(raw)
             if mixed_connected_lane or invalid_lineage:
                 break
         if mixed_connected_lane:
@@ -612,6 +674,15 @@ def aggregate_profile_predictions(
         raw_speed = float(
             statistics.median(statistics.median(values) for values in frame_values.values())
         )
+        speed_uncertainty = (
+            None
+            if candidate.speed_source_policy is None or uncertainty_failure
+            else float(
+                statistics.median(
+                    statistics.median(values) for values in frame_uncertainties.values()
+                )
+            )
+        )
         predictions.append(
             DevelopmentPrediction.success(
                 candidate_id=candidate.candidate_id,
@@ -621,6 +692,13 @@ def aggregate_profile_predictions(
                 calibrated_speed_kmh=_apply_lane_affine(raw_speed, lane_id, lane_affines),
                 point_calibration_hash=point_calibration_hash,
                 sample_count=len(frame_values),
+                speed_uncertainty_kmh=speed_uncertainty,
+                uncertainty_status=(
+                    "not_applicable"
+                    if candidate.speed_source_policy is None
+                    else ("failed" if uncertainty_failure else "success")
+                ),
+                uncertainty_reason=("missing_frame_uncertainty" if uncertainty_failure else None),
                 speed_source_counts=source_counts,
             )
         )
@@ -790,6 +868,7 @@ def build_nis_diagnostics(
         )
         scales[f"{scale:g}"] = {
             "sample_count": summary.sample_count,
+            "invalid_count": summary.invalid_count,
             "mean": summary.mean,
             "p95": summary.p95,
             "above_9_21_ratio": summary.above_9_21_ratio,
@@ -829,7 +908,10 @@ def build_post_gate_nis(
                 continue
             if isinstance(value, bool) or not isinstance(value, int | float):
                 raise ValueError("post-gate innovation_nis must be numeric")
-            target = rejected if track.get("rejection_reason") == "mahalanobis_gate" else admitted
+            gate_status = track.get("metric_nis_gate_status")
+            if gate_status not in {"admitted", "rejected"}:
+                raise ValueError("post-gate innovation_nis has no known gate status")
+            target = rejected if gate_status == "rejected" else admitted
             target.append(float(value))
     summary = summarize_post_gate_nis(
         admitted_nis=admitted,
@@ -867,11 +949,22 @@ def select_development_recommendation(
     baseline_rmse = _metric_float(baseline.pooled_metrics, "rmse_kmh")
     baseline_coverage = _metric_float(baseline.pooled_metrics, "coverage")
     baseline_blocks = _mapping_field(baseline.block_metrics, "blocks")
+    baseline_measurements = _evaluation_measurements_by_id(baseline)
+    block_ids = tuple(
+        sorted({measurement.validation_block for measurement in baseline_measurements.values()})
+    )
+    if not block_ids:
+        raise ValueError("baseline evaluation has no validation blocks")
 
     admissions: list[dict[str, object]] = []
-    admitted: list[CandidateOOFEvaluation] = []
+    admitted: list[tuple[CandidateOOFEvaluation, Mapping[str, object]]] = []
     for evaluation in sorted(rows, key=lambda row: row.candidate_id):
         candidate = definitions[evaluation.candidate_id]
+        candidate_measurements = _evaluation_measurements_by_id(evaluation)
+        paired = _paired_error_metrics(
+            baseline_measurements,
+            candidate_measurements,
+        )
         reasons: list[str] = []
         if candidate.kind is CandidateKind.BASELINE:
             admitted_flag = True
@@ -879,26 +972,84 @@ def select_development_recommendation(
             reasons.append("outside_preregistered_search_space")
             admitted_flag = False
         else:
-            mae = _metric_float(evaluation.pooled_metrics, "mae_kmh")
-            rmse = _metric_float(evaluation.pooled_metrics, "rmse_kmh")
+            mae = _optional_metric_float(evaluation.pooled_metrics, "mae_kmh")
+            rmse = _optional_metric_float(evaluation.pooled_metrics, "rmse_kmh")
             coverage = _metric_float(evaluation.pooled_metrics, "coverage")
-            if mae >= baseline_mae:
-                reasons.append("oof_mae_not_better")
-            if rmse >= baseline_rmse:
-                reasons.append("oof_rmse_not_better")
+            if mae is None or rmse is None:
+                reasons.append("no_success")
+            else:
+                if mae >= baseline_mae:
+                    reasons.append("pooled_mae_not_better")
+                if rmse >= baseline_rmse:
+                    reasons.append("pooled_rmse_not_better")
+            if _metric_count(paired, "n") == 0:
+                reasons.append("no_paired_success")
+            else:
+                if _metric_float(paired, "candidate_mae_kmh") >= _metric_float(
+                    paired,
+                    "baseline_mae_kmh",
+                ):
+                    reasons.append("paired_mae_not_better")
+                if _metric_float(paired, "candidate_rmse_kmh") >= _metric_float(
+                    paired,
+                    "baseline_rmse_kmh",
+                ):
+                    reasons.append("paired_rmse_not_better")
             if coverage < baseline_coverage:
                 reasons.append("coverage_below_baseline")
             candidate_blocks = _mapping_field(evaluation.block_metrics, "blocks")
-            for block_id, baseline_raw in baseline_blocks.items():
-                baseline_block = _mapping(baseline_raw, f"baseline block {block_id}")
+            for block_id in block_ids:
+                candidate_block_rows = tuple(
+                    measurement
+                    for measurement in candidate_measurements.values()
+                    if measurement.validation_block == block_id
+                )
+                if not any(row.signed_error_kmh is not None for row in candidate_block_rows):
+                    reasons.append(f"block_{block_id}_no_success")
+                    continue
+                baseline_block = _mapping(
+                    baseline_blocks.get(block_id),
+                    f"baseline block {block_id}",
+                )
                 candidate_block = _mapping(
                     candidate_blocks.get(block_id),
                     f"candidate block {block_id}",
                 )
-                if _metric_float(candidate_block, "mae_kmh") > _metric_float(
-                    baseline_block, "mae_kmh"
-                ) or _metric_float(candidate_block, "rmse_kmh") > _metric_float(
-                    baseline_block, "rmse_kmh"
+                candidate_block_mae = _optional_metric_float(candidate_block, "mae_kmh")
+                candidate_block_rmse = _optional_metric_float(candidate_block, "rmse_kmh")
+                baseline_block_mae = _optional_metric_float(baseline_block, "mae_kmh")
+                baseline_block_rmse = _optional_metric_float(baseline_block, "rmse_kmh")
+                if (
+                    candidate_block_mae is None
+                    or candidate_block_rmse is None
+                    or baseline_block_mae is None
+                    or baseline_block_rmse is None
+                ):
+                    reasons.append(f"block_{block_id}_pooled_metrics_missing")
+                elif (
+                    candidate_block_mae > baseline_block_mae
+                    or candidate_block_rmse > baseline_block_rmse
+                ):
+                    reasons.append(f"block_{block_id}_pooled_degraded")
+                paired_block = _paired_error_metrics(
+                    baseline_measurements,
+                    candidate_measurements,
+                    block_id=block_id,
+                )
+                if _metric_count(paired_block, "n") == 0:
+                    reasons.append(f"block_{block_id}_no_paired_success")
+                elif _metric_float(
+                    paired_block,
+                    "candidate_mae_kmh",
+                ) > _metric_float(
+                    paired_block,
+                    "baseline_mae_kmh",
+                ) or _metric_float(
+                    paired_block,
+                    "candidate_rmse_kmh",
+                ) > _metric_float(
+                    paired_block,
+                    "baseline_rmse_kmh",
                 ):
                     reasons.append(f"block_{block_id}_degraded")
             if candidate.kind in {
@@ -909,32 +1060,39 @@ def select_development_recommendation(
                 reasons.extend(_nis_admission_reasons(nis_diagnostics.get(candidate.candidate_id)))
             admitted_flag = not reasons
             if admitted_flag:
-                admitted.append(evaluation)
+                admitted.append((evaluation, paired))
         admissions.append(
             {
                 "candidate_id": candidate.candidate_id,
                 "admitted": admitted_flag,
                 "reasons": reasons,
-                "oof_mae_kmh": _metric_float(evaluation.pooled_metrics, "mae_kmh"),
-                "oof_rmse_kmh": _metric_float(evaluation.pooled_metrics, "rmse_kmh"),
+                "oof_mae_kmh": _optional_metric_float(evaluation.pooled_metrics, "mae_kmh"),
+                "oof_rmse_kmh": _optional_metric_float(evaluation.pooled_metrics, "rmse_kmh"),
                 "coverage": _metric_float(evaluation.pooled_metrics, "coverage"),
+                "paired_n": paired["n"],
+                "paired_measurement_ids_hash": paired["measurement_ids_hash"],
+                "paired_candidate_mae_kmh": paired["candidate_mae_kmh"],
+                "paired_candidate_rmse_kmh": paired["candidate_rmse_kmh"],
+                "paired_baseline_mae_kmh": paired["baseline_mae_kmh"],
+                "paired_baseline_rmse_kmh": paired["baseline_rmse_kmh"],
             }
         )
-    recommendation = min(
+    recommended_pair = min(
         admitted,
         key=lambda row: (
-            _metric_float(row.pooled_metrics, "mae_kmh"),
-            _metric_float(row.pooled_metrics, "rmse_kmh"),
-            row.candidate_id,
+            _metric_float(row[0].pooled_metrics, "mae_kmh"),
+            _metric_float(row[0].pooled_metrics, "rmse_kmh"),
+            row[0].candidate_id,
         ),
-        default=baseline,
+        default=None,
     )
+    recommendation = baseline if recommended_pair is None else recommended_pair[0]
     return {
         "stage": "Set01_post_freeze_metric_development",
         "may_trigger_set03": False,
         "existing_formal_selection": CandidateKind.BASELINE.value,
         "development_recommendation": recommendation.candidate_id,
-        "selection_basis": "candidate_specific_purged_oof_only",
+        "selection_basis": "baseline_candidate_paired_success_with_fixed_denominator",
         "candidate_admission": admissions,
     }
 
@@ -959,14 +1117,15 @@ _STAGE_ISOLATED_OUTPUT_FILES = frozenset(
         "stratified_metrics.json",
         "nis_pre_gate.json",
         "nis_post_gate.json",
+        "uncertainty_calibration.json",
         "lineage_audit.json",
         "ledger.json",
     }
 )
 
 _STAGE_BOUNDARY_CONTRACT_HASH = "bd3255795e48487bc64bbeba23879789c94fff26a56f383afb15f192e1e96722"
-_UNCERTAINTY_MODEL_ID = "offline_covariance_delta_method_v1"
-_UNCERTAINTY_FORMULA_HASH = "ef90c0c745245fe3cf5af0b5fb63f4e35e4ae1d419b60d35f3ba2d0744c95b70"
+_UNCERTAINTY_MODEL_ID = UNCERTAINTY_MODEL_ID
+_UNCERTAINTY_FORMULA_HASH = UNCERTAINTY_FORMULA_HASH
 
 _MODEL_HASH_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 
@@ -1014,7 +1173,17 @@ def run_set01_metric_development(config_path: Path, repo_root: Path) -> Path:
     config = _load_development_config(config_path, repo_root)
     if config.output_path.exists() or config.output_path.is_symlink():
         raise FileExistsError(config.output_path)
-    payloads = _build_development_outputs(config)
+    local_asset_receipt_sha256 = (
+        _verify_local_asset_receipt(config) if config.schema_version == 2 else None
+    )
+    payloads = (
+        _build_development_outputs(
+            config,
+            verified_local_asset_receipt_sha256=local_asset_receipt_sha256,
+        )
+        if config.schema_version == 2
+        else _build_development_outputs(config)
+    )
     expected_outputs = (
         _STAGE_ISOLATED_OUTPUT_FILES if config.schema_version == 2 else _DEVELOPMENT_OUTPUT_FILES_V1
     )
@@ -1064,8 +1233,12 @@ def run_set01_metric_development(config_path: Path, repo_root: Path) -> Path:
         "dataset_id": "utfpr",
         "set_id": "Set01",
         "split": "dev",
-        "stage": "post_freeze_metric_development",
-        "may_trigger_set03": False,
+        "stage": (
+            "stage_isolated_metric_development"
+            if config.schema_version == 2
+            else "post_freeze_metric_development"
+        ),
+        "may_trigger_set03": config.schema_version == 2,
         "config_path": str(config.config_path),
         "config_sha256": config.config_sha256,
         "source_hashes": {
@@ -1090,6 +1263,14 @@ def run_set01_metric_development(config_path: Path, repo_root: Path) -> Path:
         lineage = _mapping(
             json.loads(payloads["lineage_audit.json"]),
             "lineage audit",
+        )
+        uncertainty_calibration = _mapping(
+            json.loads(payloads["uncertainty_calibration.json"]),
+            "uncertainty calibration",
+        )
+        uncertainty_calibration_hash = _required_sha(
+            uncertainty_calibration,
+            "artifact_hash",
         )
         lineage_candidates = _mapping_field(lineage, "candidates")
         manifest.update(
@@ -1119,10 +1300,17 @@ def run_set01_metric_development(config_path: Path, repo_root: Path) -> Path:
                 },
                 "pre_gate_nis_hash": output_hashes["nis_pre_gate.json"],
                 "post_gate_nis_hash": output_hashes["nis_post_gate.json"],
-                "local_asset_receipt_sha256": config.local_asset_receipt_sha256,
+                "uncertainty_calibration_hash": uncertainty_calibration_hash,
+                "uncertainty_calibration_sha256": output_hashes["uncertainty_calibration.json"],
+                "local_asset_receipt_sha256": local_asset_receipt_sha256,
+                "local_asset_set_hash": config.local_asset_set_hash,
                 "observation_cache_hash": config.metric_cache_hash,
                 "structure_measurement_ids_hash": config.measurement_ids_hash,
-                "calibration_hash": config.point_calibration_hash,
+                "calibration_hash": uncertainty_calibration_hash,
+                "point_calibration_hash": config.point_calibration_hash,
+                "uncertainty_model_id": config.uncertainty_model_id,
+                "uncertainty_formula_hash": config.uncertainty_formula_hash,
+                "uncertainty_calibration_split": config.uncertainty_calibration_split,
             }
         )
     _publish_development_outputs(
@@ -1136,6 +1324,8 @@ def _load_development_config(
     config_path: Path,
     repo_root: Path,
 ) -> Set01MetricDevelopmentConfig:
+    if _contains_forbidden_set_reference(str(config_path)):
+        raise ValueError("config_path references a forbidden UTFPR test set")
     source = config_path.read_bytes()
     payload = _mapping(yaml.safe_load(source), "metric development config")
     schema_version = payload.get("schema_version")
@@ -1182,7 +1372,7 @@ def _load_development_config(
         input_fields.update(
             {
                 "local_asset_receipt_path",
-                "local_asset_receipt_sha256",
+                "local_asset_set_hash",
             }
         )
     if set(inputs) != input_fields:
@@ -1202,6 +1392,14 @@ def _load_development_config(
         "track_age_thresholds_source_frames",
     }:
         raise ValueError("metric development protocol fields differ from contract")
+    fps = _required_positive_float(protocol, "fps")
+    if schema_version == 2 and not math.isclose(
+        fps,
+        30.15,
+        rel_tol=0.0,
+        abs_tol=1e-12,
+    ):
+        raise ValueError("stage-isolated FPS is not frozen at 30.15")
     path_names = [
         "bundle_manifest_path",
         "truth_events_path",
@@ -1241,6 +1439,9 @@ def _load_development_config(
             or candidate_protocol.get("uncertainty_calibration_split") != "set01_60s_block_oof"
         ):
             raise ValueError("stage-isolated candidate protocol is not frozen")
+    raw_output_path = _required_text(payload, "output_path")
+    if _contains_forbidden_set_reference(raw_output_path):
+        raise ValueError("output_path references a forbidden UTFPR test set")
     return Set01MetricDevelopmentConfig(
         schema_version=int(schema_version),
         config_path=config_path.resolve(),
@@ -1265,16 +1466,16 @@ def _load_development_config(
         frozen_associated_count=_required_count(fixed, "frozen_associated_count"),
         common_cohort_count=_required_count(fixed, "common_cohort_count"),
         measurement_ids_hash=_required_sha(fixed, "measurement_ids_hash"),
-        fps=_required_positive_float(protocol, "fps"),
+        fps=fps,
         distance_thresholds_m=_two_thresholds(protocol, "distance_thresholds_m"),
         track_age_thresholds_source_frames=_two_thresholds(
             protocol,
             "track_age_thresholds_source_frames",
         ),
-        output_path=_repo_path(repo_root, _required_text(payload, "output_path")),
+        output_path=_repo_path(repo_root, raw_output_path),
         local_asset_receipt_path=paths.get("local_asset_receipt_path"),
-        local_asset_receipt_sha256=(
-            _required_sha(inputs, "local_asset_receipt_sha256") if schema_version == 2 else None
+        local_asset_set_hash=(
+            _required_sha(inputs, "local_asset_set_hash") if schema_version == 2 else None
         ),
         candidate_protocol_id=(
             _required_text(candidate_protocol, "id") if schema_version == 2 else None
@@ -1305,9 +1506,16 @@ def _load_development_config(
 
 def _build_development_outputs(
     config: Set01MetricDevelopmentConfig,
+    *,
+    verified_local_asset_receipt_sha256: str | None = None,
 ) -> dict[str, bytes]:
     if config.schema_version == 2:
-        _verify_local_asset_receipt(config)
+        if verified_local_asset_receipt_sha256 is None:
+            verified_local_asset_receipt_sha256 = _verify_local_asset_receipt(config)
+        _required_sha(
+            {"verified_local_asset_receipt_sha256": verified_local_asset_receipt_sha256},
+            "verified_local_asset_receipt_sha256",
+        )
     if sha256_file(config.bundle_manifest_path) != config.bundle_manifest_sha256:
         raise ValueError("Set01 bundle manifest SHA256 mismatch")
     if sha256_file(config.truth_events_path) != config.truth_events_sha256:
@@ -1425,6 +1633,17 @@ def _build_development_outputs(
             {"applicable": False, "reason": "not_applicable"},
         )
 
+    uncertainty_calibration = (
+        _build_stage_uncertainty_calibration(
+            candidates,
+            all_predictions,
+            queue,
+            truths,
+            fps=config.fps,
+        )
+        if config.schema_version == 2
+        else None
+    )
     ledger = select_development_recommendation(
         evaluations,
         pre_nis_by_candidate,
@@ -1432,6 +1651,12 @@ def _build_development_outputs(
     )
     prediction_signatures = {
         candidate.candidate_id: _prediction_signature(
+            row for row in all_predictions if row.candidate_id == candidate.candidate_id
+        )
+        for candidate in candidates
+    }
+    uncertainty_signatures = {
+        candidate.candidate_id: _uncertainty_signature(
             row for row in all_predictions if row.candidate_id == candidate.candidate_id
         )
         for candidate in candidates
@@ -1462,13 +1687,26 @@ def _build_development_outputs(
         }
     )
     if config.schema_version == 2:
+        candidate_admission = ledger.get("candidate_admission")
+        if not isinstance(candidate_admission, list):
+            raise ValueError("stage ledger candidate admission is invalid")
+        for raw_admission in candidate_admission:
+            admission = _mapping(raw_admission, "stage candidate admission")
+            if not isinstance(admission, dict):
+                raise ValueError("stage candidate admission must be mutable")
+            admission["mae_kmh"] = admission.pop("oof_mae_kmh")
+            admission["rmse_kmh"] = admission.pop("oof_rmse_kmh")
         ledger.update(
             {
                 "stage": "Set01_stage_isolated_metric_development",
                 "may_trigger_set03": True,
+                "selection_basis": (
+                    "frozen_point_calibration_baseline_candidate_paired_success_fixed_denominator"
+                ),
                 "candidate_protocol_id": config.candidate_protocol_id,
                 "candidate_identifiability": identifiability,
                 "candidate_prediction_signature_hashes": prediction_signatures,
+                "candidate_uncertainty_signature_hashes": uncertainty_signatures,
             }
         )
     evaluation_by_id = {row.candidate_id: row for row in evaluations}
@@ -1487,13 +1725,20 @@ def _build_development_outputs(
                     if config.schema_version == 2
                     else _candidate_mapping(candidate_by_id[candidate_id])
                 ),
-                "pooled_oof": dict(evaluation.pooled_metrics),
+                ("pooled_frozen_calibration" if config.schema_version == 2 else "pooled_oof"): dict(
+                    evaluation.pooled_metrics
+                ),
                 "resubstitution_diagnostic": dict(evaluation.resubstitution_diagnostic),
                 **(
                     {
                         "speed_source_counts": source_counts[candidate_id],
                         "prediction_signature_hash": prediction_signatures[candidate_id],
+                        "uncertainty_signature_hash": uncertainty_signatures[candidate_id],
                         "identifiability_status": identifiability[candidate_id],
+                        "uncertainty_calibration": _candidate_uncertainty_summary(
+                            uncertainty_calibration,
+                            candidate_id,
+                        ),
                     }
                     if config.schema_version == 2
                     else {}
@@ -1532,7 +1777,13 @@ def _build_development_outputs(
     }
     prediction_bytes = b"".join(
         _json_bytes(
-            {**row.to_mapping(), "speed_source_counts": dict(row.speed_source_counts)}
+            {
+                **row.to_mapping(),
+                "speed_uncertainty_kmh": row.speed_uncertainty_kmh,
+                "uncertainty_status": row.uncertainty_status,
+                "uncertainty_reason": row.uncertainty_reason,
+                "speed_source_counts": dict(row.speed_source_counts),
+            }
             if config.schema_version == 2
             else row.to_mapping()
         )
@@ -1565,6 +1816,7 @@ def _build_development_outputs(
                 row for row in all_predictions if row.candidate_id == candidate.candidate_id
             ),
             "prediction_signature_hash": prediction_signatures[candidate.candidate_id],
+            "uncertainty_signature_hash": uncertainty_signatures[candidate.candidate_id],
             "identifiability_status": identifiability[candidate.candidate_id],
         }
         for candidate in candidates
@@ -1573,6 +1825,7 @@ def _build_development_outputs(
         **common_outputs,
         "nis_pre_gate.json": _json_bytes(dict(sorted(pre_nis_by_candidate.items()))),
         "nis_post_gate.json": _json_bytes(dict(sorted(post_nis_by_candidate.items()))),
+        "uncertainty_calibration.json": _json_bytes(uncertainty_calibration),
         "lineage_audit.json": _json_bytes(
             {
                 "speed_lineage_schema_version": config.speed_lineage_schema_version,
@@ -1656,8 +1909,23 @@ def _prediction_signature(
                 "measurement_id": row.measurement_id,
                 "status": row.status,
                 "reason": row.reason,
-                "raw_speed_kmh": row.raw_speed_kmh,
                 "calibrated_speed_kmh": row.calibrated_speed_kmh,
+            }
+            for row in sorted(predictions, key=lambda item: item.measurement_id)
+        ]
+    )
+
+
+def _uncertainty_signature(
+    predictions: Iterable[DevelopmentPrediction],
+) -> str:
+    return canonical_hash(
+        [
+            {
+                "measurement_id": row.measurement_id,
+                "speed_uncertainty_kmh": row.speed_uncertainty_kmh,
+                "uncertainty_status": row.uncertainty_status,
+                "uncertainty_reason": row.uncertainty_reason,
                 "speed_source_counts": dict(sorted(row.speed_source_counts.items())),
             }
             for row in sorted(predictions, key=lambda item: item.measurement_id)
@@ -1704,6 +1972,107 @@ def _candidate_source_counts(
     return dict(sorted(counts.items()))
 
 
+def _build_stage_uncertainty_calibration(
+    candidates: Iterable[DevelopmentCandidate],
+    predictions: Iterable[DevelopmentPrediction],
+    queue: StructureEvaluationQueue,
+    truth_events: Iterable[SpeedGroundTruthEvent],
+    *,
+    fps: float,
+) -> dict[str, object]:
+    candidate_rows = tuple(candidates)
+    prediction_rows = tuple(predictions)
+    truth_by_id = _truth_by_queue(queue, truth_events)
+    profiles = {candidate.candidate_id: candidate.kind.value for candidate in candidate_rows}
+    point_success_counts = {
+        candidate_id: sum(
+            row.candidate_id == candidate_id and row.status == "success" for row in prediction_rows
+        )
+        for candidate_id in profiles
+    }
+    uncertainty_failure_counts = {
+        candidate_id: sum(
+            row.candidate_id == candidate_id
+            and row.status == "success"
+            and row.uncertainty_status == "failed"
+            for row in prediction_rows
+        )
+        for candidate_id in profiles
+    }
+    samples: list[StageUncertaintySample] = []
+    for row in prediction_rows:
+        if row.status != "success":
+            continue
+        if row.uncertainty_status == "failed":
+            continue
+        if (
+            row.uncertainty_status != "success"
+            or row.calibrated_speed_kmh is None
+            or row.speed_uncertainty_kmh is None
+            or row.speed_uncertainty_kmh <= 0.0
+        ):
+            raise ValueError("successful stage prediction has incomplete uncertainty lineage")
+        truth = truth_by_id[row.measurement_id]
+        samples.append(
+            StageUncertaintySample(
+                candidate_id=row.candidate_id,
+                profile=profiles[row.candidate_id],
+                measurement_id=row.measurement_id,
+                timestamp_s=measurement_midpoint_s(
+                    row.frame_start,
+                    row.frame_end,
+                    fps=fps,
+                ),
+                gt_speed_kmh=truth.gt_speed_kmh,
+                predicted_speed_kmh=row.calibrated_speed_kmh,
+                speed_uncertainty_kmh=row.speed_uncertainty_kmh,
+            )
+        )
+    return build_set01_stage_uncertainty_calibration(
+        samples,
+        candidate_profiles=profiles,
+        fixed_denominator=queue.structure_eligible_count,
+        point_success_counts=point_success_counts,
+        uncertainty_failure_counts=uncertainty_failure_counts,
+    )
+
+
+def _candidate_uncertainty_summary(
+    artifact: Mapping[str, object] | None,
+    candidate_id: str,
+) -> dict[str, object]:
+    if artifact is None:
+        raise ValueError("stage uncertainty calibration artifact is missing")
+    candidate = _mapping(
+        _mapping_field(artifact, "candidates").get(candidate_id),
+        f"candidate uncertainty {candidate_id}",
+    )
+    block_oof = candidate.get("block_oof")
+    full_fit = candidate.get("full_fit")
+    return {
+        "calibration_status": candidate.get("calibration_status"),
+        "failure_reason": candidate.get("failure_reason"),
+        "uncertainty_success_count": candidate.get("uncertainty_success_count"),
+        "uncertainty_failure_count": candidate.get("uncertainty_failure_count"),
+        "block_oof_metrics": (
+            None
+            if block_oof is None
+            else dict(_mapping_field(_mapping(block_oof, "block OOF"), "metrics"))
+        ),
+        "full_fit_calibration": (
+            None
+            if full_fit is None
+            else dict(
+                _mapping_field(
+                    _mapping(full_fit, "full uncertainty fit"),
+                    "calibration",
+                )
+            )
+        ),
+        "calibration_hash": candidate.get("calibration_hash"),
+    }
+
+
 def _source_completeness_counts(
     predictions: Iterable[DevelopmentPrediction],
 ) -> dict[str, int]:
@@ -1715,34 +2084,44 @@ def _source_completeness_counts(
         "rejected_predictions": sum(row.status == "rejected" for row in rows),
         "failed_predictions": sum(row.status == "failed" for row in rows),
         "predictions_with_source": sum(bool(row.speed_source_counts) for row in rows),
+        "predictions_with_uncertainty": sum(row.uncertainty_status == "success" for row in rows),
+        "uncertainty_failures": sum(row.uncertainty_status == "failed" for row in rows),
         "selected_source_frames": sum(sum(row.speed_source_counts.values()) for row in rows),
     }
 
 
-def _verify_local_asset_receipt(config: Set01MetricDevelopmentConfig) -> None:
+def _verify_local_asset_receipt(config: Set01MetricDevelopmentConfig) -> str:
     receipt_path = config.local_asset_receipt_path
-    expected_hash = config.local_asset_receipt_sha256
-    if receipt_path is None or expected_hash is None:
+    expected_asset_set_hash = config.local_asset_set_hash
+    if receipt_path is None or expected_asset_set_hash is None:
         raise ValueError("stage-isolated run requires a local asset receipt")
     try:
         source = receipt_path.read_bytes()
         payload = _mapping(json.loads(source), "local asset receipt")
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ValueError("local asset receipt cannot be read") from exc
-    if payload.get("receipt_sha256") != expected_hash:
-        raise ValueError("local asset receipt declared hash mismatch")
+    receipt_sha256 = _required_sha(payload, "receipt_sha256")
     unsigned = {key: value for key, value in payload.items() if key != "receipt_sha256"}
-    if canonical_hash(unsigned) != expected_hash:
+    if canonical_hash(unsigned) != receipt_sha256:
         raise ValueError("local asset receipt self-hash mismatch")
     entries = payload.get("entries")
     if not isinstance(entries, list) or payload.get("actual_file_count") != len(entries):
         raise ValueError("local asset receipt file count mismatch")
+    schema_version = payload.get("schema_version")
+    if isinstance(schema_version, bool) or not isinstance(schema_version, int):
+        raise ValueError("local asset receipt schema version is invalid")
+    normalized_entries: list[dict[str, object]] = []
+    parsed_entries: list[tuple[Path, int, str]] = []
+    relative_paths: set[str] = set()
     total_bytes = 0
     for raw_entry in entries:
         entry = _mapping(raw_entry, "local asset receipt entry")
         relative = _required_text(entry, "relative_path")
         if _contains_forbidden_set_reference(relative):
             raise ValueError("local asset receipt references a forbidden UTFPR test set")
+        if relative in relative_paths:
+            raise ValueError("local asset receipt contains a duplicate relative path")
+        relative_paths.add(relative)
         relative_path = Path(relative)
         if (
             relative_path.is_absolute()
@@ -1753,22 +2132,42 @@ def _verify_local_asset_receipt(config: Set01MetricDevelopmentConfig) -> None:
             )
         ):
             raise ValueError("local asset receipt entry is outside Set01/Set03")
-        asset_path = config.repo_root / relative_path
-        if asset_path.is_symlink() or not asset_path.is_file():
-            raise ValueError("local asset receipt entry must be a regular file")
         expected_size = entry.get("size_bytes")
         if (
             isinstance(expected_size, bool)
             or not isinstance(expected_size, int)
             or expected_size < 0
-            or asset_path.stat().st_size != expected_size
         ):
             raise ValueError("local asset receipt entry size mismatch")
-        if sha256_file(asset_path) != _required_sha(entry, "sha256"):
-            raise ValueError("local asset receipt entry SHA256 mismatch")
+        expected_sha256 = _required_sha(entry, "sha256")
+        normalized_entries.append(
+            {
+                "relative_path": relative,
+                "sha256": expected_sha256,
+                "size_bytes": expected_size,
+            }
+        )
+        parsed_entries.append((relative_path, expected_size, expected_sha256))
         total_bytes += expected_size
     if payload.get("actual_total_bytes") != total_bytes:
         raise ValueError("local asset receipt total byte count mismatch")
+    asset_set_payload = {
+        "actual_file_count": len(entries),
+        "actual_total_bytes": total_bytes,
+        "entries": sorted(normalized_entries, key=lambda row: str(row["relative_path"])),
+        "schema_version": schema_version,
+    }
+    if canonical_hash(asset_set_payload) != expected_asset_set_hash:
+        raise ValueError("local asset receipt asset-set hash mismatch")
+    for relative_path, expected_size, expected_sha256 in parsed_entries:
+        asset_path = config.repo_root / relative_path
+        if asset_path.is_symlink() or not asset_path.is_file():
+            raise ValueError("local asset receipt entry must be a regular file")
+        if asset_path.stat().st_size != expected_size:
+            raise ValueError("local asset receipt entry size mismatch")
+        if sha256_file(asset_path) != expected_sha256:
+            raise ValueError("local asset receipt entry SHA256 mismatch")
+    return receipt_sha256
 
 
 def _stratified_payload(
@@ -2057,6 +2456,62 @@ def _measurement_metrics(
     return metrics
 
 
+def _evaluation_measurements_by_id(
+    evaluation: CandidateOOFEvaluation,
+) -> dict[str, OOFMeasurement]:
+    rows = tuple(evaluation.oof_predictions)
+    if not rows:
+        raise ValueError("candidate evaluation has no fixed-cohort measurements")
+    by_id = {row.measurement_id: row for row in rows}
+    if len(by_id) != len(rows):
+        raise ValueError("candidate evaluation contains duplicate measurements")
+    return by_id
+
+
+def _paired_error_metrics(
+    baseline: Mapping[str, OOFMeasurement],
+    candidate: Mapping[str, OOFMeasurement],
+    *,
+    block_id: str | None = None,
+) -> dict[str, object]:
+    if set(candidate) != set(baseline):
+        raise ValueError("candidate evaluation differs from the fixed measurement cohort")
+    measurement_ids: list[str] = []
+    baseline_errors: list[float] = []
+    candidate_errors: list[float] = []
+    for measurement_id in sorted(baseline):
+        baseline_row = baseline[measurement_id]
+        candidate_row = candidate[measurement_id]
+        if candidate_row.validation_block != baseline_row.validation_block:
+            raise ValueError("candidate evaluation changes a measurement block")
+        if block_id is not None and baseline_row.validation_block != block_id:
+            continue
+        if baseline_row.signed_error_kmh is None or candidate_row.signed_error_kmh is None:
+            continue
+        measurement_ids.append(measurement_id)
+        baseline_errors.append(float(baseline_row.signed_error_kmh))
+        candidate_errors.append(float(candidate_row.signed_error_kmh))
+
+    def summarize(errors: list[float]) -> tuple[float | None, float | None]:
+        if not errors:
+            return None, None
+        return (
+            statistics.fmean(abs(error) for error in errors),
+            math.sqrt(statistics.fmean(error * error for error in errors)),
+        )
+
+    baseline_mae, baseline_rmse = summarize(baseline_errors)
+    candidate_mae, candidate_rmse = summarize(candidate_errors)
+    return {
+        "n": len(measurement_ids),
+        "measurement_ids_hash": canonical_hash(measurement_ids),
+        "baseline_mae_kmh": baseline_mae,
+        "baseline_rmse_kmh": baseline_rmse,
+        "candidate_mae_kmh": candidate_mae,
+        "candidate_rmse_kmh": candidate_rmse,
+    }
+
+
 def _block_macro(folds: Iterable[OOFFoldResult]) -> dict[str, float]:
     return _metric_mapping_macro(row.metrics for row in folds)
 
@@ -2099,6 +2554,11 @@ def _nis_admission_reasons(diagnostic: Mapping[str, object] | None) -> list[str]
     p95 = _optional_metric_float(scale_one, "p95")
     tail = _optional_metric_float(scale_one, "above_9_21_ratio")
     reasons: list[str] = []
+    invalid_count = scale_one.get("invalid_count")
+    if isinstance(invalid_count, bool) or not isinstance(invalid_count, int) or invalid_count < 0:
+        reasons.append("nis_invalid_count_missing")
+    elif invalid_count > 0:
+        reasons.append("nis_invalid_observation")
     if mean is None or not 1.0 <= mean <= 3.0:
         reasons.append("nis_mean_outside_1_3")
     if p95 is None or p95 > 5.99:
@@ -2131,6 +2591,13 @@ def _metric_float(payload: Mapping[str, object], field_name: str) -> float:
     value = _optional_metric_float(payload, field_name)
     if value is None:
         raise ValueError(f"metric {field_name} must be finite")
+    return value
+
+
+def _metric_count(payload: Mapping[str, object], field_name: str) -> int:
+    value = payload.get(field_name)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"metric {field_name} must be a non-negative integer")
     return value
 
 
@@ -2260,6 +2727,9 @@ def _stage_track_source(
     track: Mapping[str, object],
     candidate: DevelopmentCandidate,
     raw_speed_kmh: float,
+    *,
+    lane_id: str,
+    lane_affines: Mapping[str, tuple[float, float]],
 ) -> str:
     required = {
         "raw_position_speed_kmh",
@@ -2270,9 +2740,17 @@ def _stage_track_source(
         "speed_window_frame_start",
         "speed_window_frame_end",
         "speed_window_duration_s",
+        "metric_lineage_valid",
+        "metric_lineage_rejection_reason",
+        "speed_kmh",
     }
     if not required <= set(track):
         raise ValueError("stage track is missing speed lineage fields")
+    if (
+        track.get("metric_lineage_valid") is not True
+        or track.get("metric_lineage_rejection_reason") is not None
+    ):
+        raise ValueError("stage track declares invalid speed lineage")
     source = track.get("metric_speed_source")
     allowed_sources = {
         "raw_position": {"raw_position"},
@@ -2294,7 +2772,16 @@ def _stage_track_source(
     }[source]
     selected = _optional_finite_non_negative(track.get(selected_field))
     final_speed = _optional_finite_non_negative(track.get("final_speed_kmh"))
-    if selected is None or final_speed is None or not math.isclose(selected, raw_speed_kmh):
+    compatibility_speed = _optional_finite_non_negative(track.get("speed_kmh"))
+    expected_final_speed = _apply_lane_affine(raw_speed_kmh, lane_id, lane_affines)
+    if (
+        selected is None
+        or final_speed is None
+        or compatibility_speed is None
+        or not math.isclose(selected, raw_speed_kmh, rel_tol=0.0, abs_tol=1e-9)
+        or not math.isclose(final_speed, expected_final_speed, rel_tol=0.0, abs_tol=1e-9)
+        or not math.isclose(compatibility_speed, final_speed, rel_tol=0.0, abs_tol=1e-9)
+    ):
         raise ValueError("stage track selected speed differs from replay raw speed")
     start = track.get("speed_window_frame_start")
     end = track.get("speed_window_frame_end")
@@ -2304,7 +2791,7 @@ def _stage_track_source(
         or not isinstance(start, int)
         or isinstance(end, bool)
         or not isinstance(end, int)
-        or end < start
+        or end <= start
         or isinstance(duration, bool)
         or not isinstance(duration, int | float)
         or not math.isfinite(float(duration))

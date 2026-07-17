@@ -5,12 +5,27 @@ import math
 import numpy as np
 import pytest
 from domain.speed.uncertainty_propagation import (
+    UNCERTAINTY_FORMULA_CONTRACT,
+    UNCERTAINTY_FORMULA_HASH,
+    UNCERTAINTY_MODEL_ID,
     interpolate_covariance_2x2,
     propagate_affine_sigma,
     propagate_kalman_velocity_speed_sigma_kmh,
     propagate_position_pair_speed_sigma_kmh,
     validate_and_symmetrize_covariance_2x2,
 )
+
+
+def test_offline_uncertainty_formula_contract_is_stable_and_stage_explicit() -> None:
+    assert UNCERTAINTY_MODEL_ID == "offline_covariance_delta_method_stage_support_v1"
+    assert UNCERTAINTY_FORMULA_HASH == (
+        "483f1033c4aed6dd80c226035286c5b377e91e5f4064ef83a0b5ef5b93b58de3"
+    )
+    assert (
+        UNCERTAINTY_FORMULA_CONTRACT["reconstructed_position_support"]
+        == "adjacent_reconstructed_points_approximation"
+    )
+    assert UNCERTAINTY_FORMULA_CONTRACT["timestamp_uncertainty_s"] == 0
 
 
 @pytest.mark.parametrize(

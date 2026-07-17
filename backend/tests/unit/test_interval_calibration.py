@@ -119,6 +119,18 @@ def test_interval_calibration_block_rejects_invalid_values(
         IntervalCalibrationBlock(profile, block_id, residuals)  # type: ignore[arg-type]
 
 
+def test_interval_calibration_block_accepts_explicit_set01_namespace() -> None:
+    from domain.speed.interval_calibration import IntervalCalibrationBlock
+
+    block = IntervalCalibrationBlock(
+        "baseline_regression",
+        "Set01:000000-000060",
+        (1.0,),
+    )
+
+    assert block.block_id == "Set01:000000-000060"
+
+
 @pytest.mark.parametrize(
     ("field_name", "value", "message"),
     [
@@ -270,6 +282,45 @@ def test_fit_single_frozen_profile_rejects_mixed_profiles() -> None:
 
     with pytest.raises(ValueError, match="only the selected profile"):
         fit_interval_calibration_for_profile(blocks, profile="baseline_regression")
+
+
+def test_fit_single_frozen_profile_rejects_mixed_set_namespaces() -> None:
+    from domain.speed.interval_calibration import (
+        IntervalCalibrationBlock,
+        fit_interval_calibration_for_profile,
+    )
+
+    blocks = (
+        IntervalCalibrationBlock(
+            "baseline_regression",
+            "Set01:000000-000060",
+            (1.0,),
+        ),
+        IntervalCalibrationBlock(
+            "baseline_regression",
+            "Set03:000060-000120",
+            (2.0,),
+        ),
+    )
+
+    with pytest.raises(ValueError, match="one Set namespace"):
+        fit_interval_calibration_for_profile(blocks, profile="baseline_regression")
+
+
+def test_multi_profile_fit_rejects_set01_blocks() -> None:
+    from domain.speed.interval_calibration import (
+        IntervalCalibrationBlock,
+        fit_interval_calibrations_by_profile,
+    )
+
+    blocks = tuple(
+        IntervalCalibrationBlock(profile, f"Set01:{start:06d}-{start + 60:06d}", (1.0,))
+        for profile in _PROFILES
+        for start in (0, 60)
+    )
+
+    with pytest.raises(ValueError, match="only Set03"):
+        fit_interval_calibrations_by_profile(blocks)
 
 
 @pytest.mark.parametrize(

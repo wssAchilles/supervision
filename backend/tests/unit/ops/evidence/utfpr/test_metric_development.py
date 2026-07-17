@@ -7,6 +7,7 @@ import math
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import ops.evidence.utfpr.metric_development as metric_development
 import pytest
@@ -17,6 +18,7 @@ from ops.evidence.utfpr.evaluation_queue import (
     StructureEvaluationQueue,
 )
 from ops.evidence.utfpr.metric_development import __main__ as metric_main
+from ops.evidence.utfpr.metric_development import lineage_audit
 from ops.evidence.utfpr.metric_development import runner as metric_runner
 from ops.evidence.utfpr.metric_development.runner import (
     CandidateKind,
@@ -1207,15 +1209,17 @@ def test_lineage_audit_export_is_deterministic_hash_bound_and_gt_blind(
         lambda *_args, **_kwargs: {"git_commit": "b" * 40, "git_dirty": True},
     )
 
+    output_one_path = _lineage_audit_output(tmp_path, "audit-one")
+    output_two_path = _lineage_audit_output(tmp_path, "audit-two")
     output_one = metric_development.export_set01_lineage_audit(
         config_path,
         tmp_path,
-        tmp_path / "audit-one",
+        output_one_path,
     )
     output_two = metric_development.export_set01_lineage_audit(
         config_path,
         tmp_path,
-        tmp_path / "audit-two",
+        output_two_path,
     )
 
     assert {path.name for path in output_one.iterdir()} == {
@@ -1282,13 +1286,14 @@ def test_lineage_audit_export_rejects_source_and_reproduction_drift(
         lambda *_args, **_kwargs: pytest.fail("build ran before source validation"),
     )
 
+    source_drift_output = _lineage_audit_output(tmp_path, "audit-source-drift")
     with pytest.raises(ValueError, match="source manifest.*cache"):
         metric_development.export_set01_lineage_audit(
             config_path,
             tmp_path,
-            tmp_path / "audit-source-drift",
+            source_drift_output,
         )
-    assert not (tmp_path / "audit-source-drift").exists()
+    assert not source_drift_output.exists()
 
     (source_dir / "manifest.json").write_bytes(metric_runner._json_bytes(source_manifest))
     changed = {**payloads, "ledger.json": b'{"changed":true}\n'}
@@ -1297,13 +1302,14 @@ def test_lineage_audit_export_rejects_source_and_reproduction_drift(
         "_build_development_outputs",
         lambda *_args, **_kwargs: {**changed, "lineage_records.jsonl": b""},
     )
+    code_drift_output = _lineage_audit_output(tmp_path, "audit-code-drift")
     with pytest.raises(ValueError, match="reproduce"):
         metric_development.export_set01_lineage_audit(
             config_path,
             tmp_path,
-            tmp_path / "audit-code-drift",
+            code_drift_output,
         )
-    assert not (tmp_path / "audit-code-drift").exists()
+    assert not code_drift_output.exists()
 
 
 def test_lineage_audit_export_rejects_existing_directory_or_symlink_without_build(
@@ -1316,15 +1322,94 @@ def test_lineage_audit_export_rejects_existing_directory_or_symlink_without_buil
         "_build_development_outputs",
         lambda *_args, **_kwargs: pytest.fail("build ran for an existing target"),
     )
-    existing = tmp_path / "audit-existing"
+    existing = _lineage_audit_output(tmp_path, "audit-existing")
     existing.mkdir()
-    symlink = tmp_path / "audit-symlink"
+    symlink = _lineage_audit_output(tmp_path, "audit-symlink")
     symlink.symlink_to(source_dir, target_is_directory=True)
 
-    for target in (existing, symlink):
-        with pytest.raises(FileExistsError):
-            metric_development.export_set01_lineage_audit(config_path, tmp_path, target)
-        assert not any(tmp_path.glob(f".{target.name}.*"))
+    with pytest.raises(FileExistsError):
+        metric_development.export_set01_lineage_audit(config_path, tmp_path, existing)
+
+    original_exists = Path.exists
+
+    def reject_following_final_symlink(path: Path) -> bool:
+        if path == symlink:
+            pytest.fail("final lineage audit symlink was followed")
+        return original_exists(path)
+
+    monkeypatch.setattr(Path, "exists", reject_following_final_symlink)
+    with pytest.raises(FileExistsError):
+        metric_development.export_set01_lineage_audit(config_path, tmp_path, symlink)
+
+
+def test_lineage_audit_export_rejects_parent_symlink_before_config_or_build(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config_path, _source_dir, _payloads, _manifest = _prepare_lineage_source_run(tmp_path)
+    trusted_root = _lineage_audit_output(tmp_path, "placeholder").parent
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    alias = trusted_root / "alias"
+    alias.symlink_to(outside, target_is_directory=True)
+    output = alias / "audit"
+    monkeypatch.setattr(
+        metric_runner,
+        "_load_development_config",
+        lambda *_args, **_kwargs: pytest.fail("config loaded before output preflight"),
+    )
+
+    with pytest.raises(ValueError, match="symlink"):
+        metric_development.export_set01_lineage_audit(config_path, tmp_path, output)
+    assert not (outside / "audit").exists()
+
+
+def test_lineage_audit_export_rejects_output_outside_trusted_root_before_build(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config_path, _source_dir, _payloads, _manifest = _prepare_lineage_source_run(tmp_path)
+    monkeypatch.setattr(
+        metric_runner,
+        "_load_development_config",
+        lambda *_args, **_kwargs: pytest.fail("config loaded for an untrusted output"),
+    )
+
+    with pytest.raises(ValueError, match="data/outputs/evidence/utfpr"):
+        metric_development.export_set01_lineage_audit(
+            config_path,
+            tmp_path,
+            tmp_path / "outside-audit",
+        )
+
+
+def test_lineage_records_reject_missing_required_track_field() -> None:
+    report = _valid_lineage_report()
+    del report["active_tracks"][0]["physics_valid"]
+
+    with pytest.raises(ValueError, match="physics_valid"):
+        lineage_audit.build_lineage_records_jsonl({"baseline_regression": (report,)})
+
+
+@pytest.mark.parametrize(
+    ("field_name", "value"),
+    (
+        ("tracker_id", True),
+        ("physics_valid", 1),
+        ("metric_lineage_valid", "true"),
+        ("reconstructed", None),
+        ("speed_calibration_applied", "true"),
+    ),
+)
+def test_lineage_records_reject_invalid_required_track_field_type(
+    field_name: str,
+    value: object,
+) -> None:
+    report = _valid_lineage_report()
+    report["active_tracks"][0][field_name] = value
+
+    with pytest.raises(TypeError, match=field_name):
+        lineage_audit.build_lineage_records_jsonl({"baseline_regression": (report,)})
 
 
 def test_lineage_audit_cli_does_not_run_normal_metric_development(
@@ -1952,6 +2037,40 @@ def _passing_nis() -> dict[str, object]:
                 "above_9_21_ratio": 0.005,
             }
         },
+    }
+
+
+def _lineage_audit_output(tmp_path: Path, name: str) -> Path:
+    root = tmp_path / "data/outputs/evidence/utfpr"
+    root.mkdir(parents=True, exist_ok=True)
+    return root / name
+
+
+def _valid_lineage_report() -> dict[str, Any]:
+    return {
+        "frame_index": 1,
+        "timestamp_sec": 0.1,
+        "active_tracks": [
+            {
+                "tracker_id": 7,
+                "lane_id": "1",
+                "raw_position_speed_kmh": None,
+                "filtered_velocity_speed_kmh": None,
+                "reconstructed_position_speed_kmh": None,
+                "uncalibrated_speed_kmh": None,
+                "final_speed_kmh": None,
+                "speed_kmh": None,
+                "metric_speed_source": "raw_position",
+                "speed_window_frame_start": None,
+                "speed_window_frame_end": None,
+                "speed_window_duration_s": None,
+                "metric_lineage_valid": False,
+                "metric_lineage_rejection_reason": "missing_source_speed",
+                "physics_valid": True,
+                "reconstructed": False,
+                "speed_calibration_applied": False,
+            }
+        ],
     }
 
 

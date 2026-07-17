@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
+import math
+import os
 from collections.abc import Iterable, Mapping
+from numbers import Real
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +17,18 @@ _TRACK_FIELDS = (
     "speed_window_duration_s metric_lineage_valid metric_lineage_rejection_reason "
     "physics_valid reconstructed speed_calibration_applied"
 ).split()
+_BOOLEAN_TRACK_FIELDS = (
+    "physics_valid",
+    "metric_lineage_valid",
+    "reconstructed",
+    "speed_calibration_applied",
+)
+_OPTIONAL_NUMERIC_TRACK_FIELDS = (
+    "raw_position_speed_kmh filtered_velocity_speed_kmh "
+    "reconstructed_position_speed_kmh uncalibrated_speed_kmh final_speed_kmh speed_kmh "
+    "speed_window_duration_s"
+).split()
+_OPTIONAL_INTEGER_TRACK_FIELDS = ("speed_window_frame_start", "speed_window_frame_end")
 
 
 def build_lineage_records_jsonl(
@@ -20,18 +36,29 @@ def build_lineage_records_jsonl(
 ) -> bytes:
     rows: list[dict[str, Any]] = []
     for candidate_id, reports in reports_by_candidate.items():
+        if not isinstance(candidate_id, str) or not candidate_id:
+            raise TypeError("candidate_id must be a non-empty string")
         for report in reports:
             frame_index = report["frame_index"]
             timestamp_sec = report["timestamp_sec"]
+            if isinstance(frame_index, bool) or not isinstance(frame_index, int):
+                raise TypeError("frame_index must be an integer")
+            if (
+                isinstance(timestamp_sec, bool)
+                or not isinstance(timestamp_sec, Real)
+                or not math.isfinite(float(timestamp_sec))
+            ):
+                raise TypeError("timestamp_sec must be a finite number")
             for track in report.get("active_tracks", ()):
                 if not isinstance(track, Mapping):
                     raise ValueError("metric replay active_tracks must contain mappings")
+                _validate_track(track)
                 rows.append(
                     {
                         "candidate_id": candidate_id,
                         "frame_index": frame_index,
                         "timestamp_sec": timestamp_sec,
-                        **{field: track.get(field) for field in _TRACK_FIELDS},
+                        **{field: track[field] for field in _TRACK_FIELDS},
                     }
                 )
     rows.sort(
@@ -54,8 +81,7 @@ def export_set01_lineage_audit(
 
     if runner._contains_forbidden_set_reference(str(output_path)):
         raise ValueError("lineage audit output references a forbidden UTFPR test set")
-    if output_path.exists() or output_path.is_symlink():
-        raise FileExistsError(output_path)
+    output_path = _preflight_output_path(repo_root, output_path)
     config = runner._load_development_config(config_path, repo_root)
     if config.schema_version != 2:
         raise ValueError("lineage audit requires metric development schema version 2")
@@ -129,11 +155,92 @@ def export_set01_lineage_audit(
         "alters_frozen_selection": False,
         "requires_set03_revalidation": False,
     }
+    _preflight_output_path(repo_root, output_path)
     runner._publish_development_outputs(
         output_path,
         {"lineage_records.jsonl": lineage_records, "manifest.json": _json_bytes(manifest)},
     )
     return output_path
+
+
+def _validate_track(track: Mapping[str, Any]) -> None:
+    missing = [field for field in _TRACK_FIELDS if field not in track]
+    if missing:
+        raise ValueError(f"metric replay track missing required fields: {', '.join(missing)}")
+    if isinstance(track["tracker_id"], bool) or not isinstance(track["tracker_id"], int):
+        raise TypeError("tracker_id must be an integer")
+    for field in _BOOLEAN_TRACK_FIELDS:
+        if not isinstance(track[field], bool):
+            raise TypeError(f"{field} must be a boolean")
+    for field in ("lane_id", "metric_speed_source"):
+        if not isinstance(track[field], str) or not track[field]:
+            raise TypeError(f"{field} must be a non-empty string")
+    reason = track["metric_lineage_rejection_reason"]
+    if reason is not None and not isinstance(reason, str):
+        raise TypeError("metric_lineage_rejection_reason must be a string or None")
+    for field in _OPTIONAL_NUMERIC_TRACK_FIELDS:
+        value = track[field]
+        if value is not None and (
+            isinstance(value, bool)
+            or not isinstance(value, Real)
+            or not math.isfinite(float(value))
+        ):
+            raise TypeError(f"{field} must be a finite number or None")
+    for field in _OPTIONAL_INTEGER_TRACK_FIELDS:
+        value = track[field]
+        if value is not None and (isinstance(value, bool) or not isinstance(value, int)):
+            raise TypeError(f"{field} must be an integer or None")
+
+
+def _preflight_output_path(repo_root: Path, output_path: Path) -> Path:
+    repo_root = Path(os.path.abspath(repo_root))
+    trusted_root = repo_root / "data/outputs/evidence/utfpr"
+    output_path = Path(
+        os.path.abspath(output_path if output_path.is_absolute() else repo_root / output_path)
+    )
+    try:
+        relative = output_path.relative_to(trusted_root)
+    except ValueError as exc:
+        raise ValueError("lineage audit output must be under data/outputs/evidence/utfpr") from exc
+    if not relative.parts:
+        raise ValueError("lineage audit output must name a directory below the trusted root")
+
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    directory_fd = _open_directory_chain(repo_root, flags)
+    try:
+        for part in ("data", "outputs", "evidence", "utfpr", *relative.parts[:-1]):
+            try:
+                next_fd = os.open(part, flags, dir_fd=directory_fd)
+            except FileNotFoundError:
+                return output_path
+            except OSError as exc:
+                if exc.errno in {errno.ELOOP, errno.ENOTDIR}:
+                    raise ValueError("lineage audit output parent contains a symlink") from exc
+                raise
+            os.close(directory_fd)
+            directory_fd = next_fd
+        try:
+            os.stat(relative.parts[-1], dir_fd=directory_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return output_path
+        raise FileExistsError(output_path)
+    finally:
+        os.close(directory_fd)
+
+
+def _open_directory_chain(path: Path, flags: int) -> int:
+    directory_fd = os.open(path.anchor, flags)
+    try:
+        for part in path.parts[1:]:
+            next_fd = os.open(part, flags, dir_fd=directory_fd)
+            os.close(directory_fd)
+            directory_fd = next_fd
+    except OSError as exc:
+        os.close(directory_fd)
+        raise ValueError(
+            "repo_root and its parents must be regular non-symlink directories"
+        ) from exc
+    return directory_fd
 
 
 def _validate_source_run(config: Any, runner: Any) -> tuple[str, dict[str, str]]:

@@ -511,6 +511,33 @@ def test_stage_isolated_filtered_velocity_uses_kalman_state_copy() -> None:
     assert track["speed_uncertainty_kmh"] == pytest.approx(1.5 * expected_sigma)
 
 
+def test_filtered_velocity_lineage_survives_subthreshold_observation() -> None:
+    observations = (
+        _observation(frame_index=1, timestamp_s=0.1, world_point_m=(0.0, 0.0)),
+        _observation(frame_index=2, timestamp_s=0.2, world_point_m=(0.05, 0.0)),
+    )
+
+    result = replay_metric_observations_v2(
+        observations,
+        profile=SpeedExperimentProfile.named("kalman"),
+        speed_source_policy="filtered_velocity",
+        lane_affines={"1": (1.0, 0.0)},
+        point_calibration_hash="e" * 64,
+        clip="synthetic",
+        camera_id="synthetic",
+        tuning=MetricReplayTuning(velocity_initialization="two_point"),
+    )
+
+    track = _track_at(result, frame_index=2)
+    assert track["filtered_velocity_speed_kmh"] is not None
+    assert track["metric_speed_source"] == "filtered_velocity"
+    assert track["metric_lineage_valid"] is True
+    assert track["speed_window_frame_start"] == 1
+    assert track["speed_window_frame_end"] == 2
+    assert track["speed_window_duration_s"] == pytest.approx(0.1)
+    assert track["final_speed_kmh"] is not None
+
+
 def test_filtered_velocity_covariance_is_exact_kalman_velocity_block(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -794,10 +794,7 @@ class SpeedEstimator:
             timestamp_uncertainty_sec=self.timestamp_uncertainty_sec,
         )
         filtered_displacement = min_displacement_filter(displacement, self.min_displacement_m)
-        if filtered_displacement == 0.0:
-            speed_kmh = 0.0
-            velocity_mps = (0.0, 0.0)
-        elif process_noise is not None:
+        if process_noise is not None:
             kalman_filter = self._kalman_filters.setdefault(
                 tracker_id,
                 KalmanFilter2D(
@@ -824,6 +821,9 @@ class SpeedEstimator:
                 position_rmse_m=self.position_rmse_m,
                 timestamp_uncertainty_sec=self.timestamp_uncertainty_sec,
             )
+        elif filtered_displacement == 0.0:
+            speed_kmh = 0.0
+            velocity_mps = (0.0, 0.0)
         else:
             speed_kmh = (filtered_displacement / delta_t) * 3.6
             velocity_mps = measured_velocity

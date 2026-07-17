@@ -6,6 +6,7 @@ import math
 import re
 import shutil
 import statistics
+import subprocess
 import tempfile
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
@@ -110,6 +111,7 @@ class Set01MetricDevelopmentConfig:
     track_age_thresholds_source_frames: tuple[float, float]
     output_path: Path
     parallel_process_noise_multiplier: float = 1.0
+    primary_candidate_id: str | None = None
     local_asset_receipt_path: Path | None = None
     local_asset_set_hash: str | None = None
     candidate_protocol_id: str | None = None
@@ -935,6 +937,7 @@ def select_development_recommendation(
     nis_diagnostics: Mapping[str, Mapping[str, object]],
     *,
     candidate_definitions: Iterable[DevelopmentCandidate] | None = None,
+    primary_candidate_id: str | None = None,
 ) -> dict[str, object]:
     rows = tuple(evaluations)
     by_id = {row.candidate_id: row for row in rows}
@@ -950,6 +953,15 @@ def select_development_recommendation(
     }
     if not set(by_id) <= set(definitions):
         raise ValueError("development evaluation contains an unknown candidate")
+    if primary_candidate_id is not None:
+        primary_definition = definitions.get(primary_candidate_id)
+        if (
+            primary_candidate_id != _H3_PRIMARY_CANDIDATE_ID
+            or primary_definition is None
+            or primary_definition.kind is not CandidateKind.KALMAN
+            or primary_candidate_id not in by_id
+        ):
+            raise ValueError("directional primary candidate is not the frozen Kalman candidate")
     baseline = by_id[CandidateKind.BASELINE.value]
     baseline_mae = _metric_float(baseline.pooled_metrics, "mae_kmh")
     baseline_rmse = _metric_float(baseline.pooled_metrics, "rmse_kmh")
@@ -1063,7 +1075,16 @@ def select_development_recommendation(
                 CandidateKind.ADAPTIVE_FUSION,
                 CandidateKind.FULL,
             }:
-                reasons.extend(_nis_admission_reasons(nis_diagnostics.get(candidate.candidate_id)))
+                reasons.extend(
+                    _nis_admission_reasons(
+                        nis_diagnostics.get(candidate.candidate_id),
+                        expected_sample_count=(
+                            _H3_PRE_GATE_NIS_SAMPLE_COUNT
+                            if candidate.candidate_id == primary_candidate_id
+                            else None
+                        ),
+                    )
+                )
             admitted_flag = not reasons
             if admitted_flag:
                 admitted.append((evaluation, paired))
@@ -1083,17 +1104,24 @@ def select_development_recommendation(
                 "paired_baseline_rmse_kmh": paired["baseline_rmse_kmh"],
             }
         )
-    recommended_pair = min(
-        admitted,
-        key=lambda row: (
-            _metric_float(row[0].pooled_metrics, "mae_kmh"),
-            _metric_float(row[0].pooled_metrics, "rmse_kmh"),
-            row[0].candidate_id,
-        ),
-        default=None,
-    )
-    recommendation = baseline if recommended_pair is None else recommended_pair[0]
-    return {
+    if primary_candidate_id is None:
+        recommended_pair = min(
+            admitted,
+            key=lambda row: (
+                _metric_float(row[0].pooled_metrics, "mae_kmh"),
+                _metric_float(row[0].pooled_metrics, "rmse_kmh"),
+                row[0].candidate_id,
+            ),
+            default=None,
+        )
+        recommendation = baseline if recommended_pair is None else recommended_pair[0]
+    else:
+        recommendation = (
+            by_id[primary_candidate_id]
+            if any(row[0].candidate_id == primary_candidate_id for row in admitted)
+            else baseline
+        )
+    ledger: dict[str, object] = {
         "stage": "Set01_post_freeze_metric_development",
         "may_trigger_set03": False,
         "existing_formal_selection": CandidateKind.BASELINE.value,
@@ -1101,6 +1129,9 @@ def select_development_recommendation(
         "selection_basis": "baseline_candidate_paired_success_with_fixed_denominator",
         "candidate_admission": admissions,
     }
+    if primary_candidate_id is not None:
+        ledger["primary_candidate_id"] = primary_candidate_id
+    return ledger
 
 
 _DEVELOPMENT_OUTPUT_FILES_V1 = frozenset(
@@ -1132,6 +1163,8 @@ _STAGE_ISOLATED_OUTPUT_FILES = frozenset(
 _STAGE_BOUNDARY_CONTRACT_HASH = "bd3255795e48487bc64bbeba23879789c94fff26a56f383afb15f192e1e96722"
 _UNCERTAINTY_MODEL_ID = UNCERTAINTY_MODEL_ID
 _UNCERTAINTY_FORMULA_HASH = UNCERTAINTY_FORMULA_HASH
+_H3_PRIMARY_CANDIDATE_ID = "kalman_filtered_velocity_q0.20_zero"
+_H3_PRE_GATE_NIS_SAMPLE_COUNT = 2161
 
 _MODEL_HASH_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 
@@ -1175,8 +1208,45 @@ def _bundle_model_provenance(
     return model_name, model_hash
 
 
+def _h3_scoped_repository_state(config: Set01MetricDevelopmentConfig) -> dict[str, object]:
+    try:
+        config_pathspec = config.config_path.relative_to(config.repo_root).as_posix()
+    except ValueError as exc:
+        raise ValueError("directional config must be inside the repository") from exc
+    pathspecs = ("backend", config_pathspec, "pyproject.toml", "uv.lock")
+    commit = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=config.repo_root,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    dirty_output = subprocess.run(
+        [
+            "git",
+            "status",
+            "--porcelain=v1",
+            "--untracked-files=all",
+            "--",
+            *pathspecs,
+        ],
+        cwd=config.repo_root,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    if dirty_output:
+        raise ValueError("directional scoped Git state is dirty")
+    return {"git_commit": commit, "git_dirty": False}
+
+
 def run_set01_metric_development(config_path: Path, repo_root: Path) -> Path:
     config = _load_development_config(config_path, repo_root)
+    h3_repository_state = (
+        _h3_scoped_repository_state(config)
+        if config.parallel_process_noise_multiplier == 4.0
+        else None
+    )
     if config.output_path.exists() or config.output_path.is_symlink():
         raise FileExistsError(config.output_path)
     local_asset_receipt_sha256 = (
@@ -1209,6 +1279,9 @@ def run_set01_metric_development(config_path: Path, repo_root: Path) -> Path:
     ]
     if config.local_asset_receipt_path is not None:
         dataset_paths.append(config.local_asset_receipt_path)
+    repository_state_kwargs: dict[str, Any] = {}
+    if h3_repository_state is not None:
+        repository_state_kwargs["repository_state"] = h3_repository_state
     provenance = repository_provenance(
         config.repo_root,
         config={"config_sha256": config.config_sha256},
@@ -1221,6 +1294,7 @@ def run_set01_metric_development(config_path: Path, repo_root: Path) -> Path:
             f"--config {config.config_path}"
         ),
         random_seed=0,
+        **repository_state_kwargs,
     )
     bundle_model_name, bundle_model_hash = _bundle_model_provenance(
         config.bundle_manifest_path,
@@ -1321,6 +1395,11 @@ def run_set01_metric_development(config_path: Path, repo_root: Path) -> Path:
         )
         if config.parallel_process_noise_multiplier != 1.0:
             manifest["parallel_process_noise_multiplier"] = config.parallel_process_noise_multiplier
+            manifest["primary_candidate_id"] = config.primary_candidate_id
+    if h3_repository_state is not None:
+        final_repository_state = _h3_scoped_repository_state(config)
+        if final_repository_state != h3_repository_state:
+            raise ValueError("directional scoped Git commit changed before publication")
     _publish_development_outputs(
         config.output_path,
         {**payloads, "manifest.json": _json_bytes(manifest)},
@@ -1427,6 +1506,7 @@ def _load_development_config(
             raise ValueError(f"{name} must be bound to Set01")
     candidate_protocol: Mapping[str, object] = {}
     parallel_process_noise_multiplier = 1.0
+    primary_candidate_id: str | None = None
     if schema_version == 2:
         candidate_protocol = _mapping_field(payload, "candidate_protocol")
         candidate_protocol_fields = {
@@ -1439,7 +1519,13 @@ def _load_development_config(
         }
         if frozenset(candidate_protocol) not in {
             frozenset(candidate_protocol_fields),
-            frozenset({*candidate_protocol_fields, "parallel_process_noise_multiplier"}),
+            frozenset(
+                {
+                    *candidate_protocol_fields,
+                    "parallel_process_noise_multiplier",
+                    "primary_candidate_id",
+                }
+            ),
         }:
             raise ValueError("stage-isolated candidate protocol fields differ from contract")
         if (
@@ -1459,6 +1545,9 @@ def _load_development_config(
             )
             if parallel_process_noise_multiplier != 4.0:
                 raise ValueError("parallel_process_noise_multiplier treatment must be frozen at 4")
+            primary_candidate_id = _required_text(candidate_protocol, "primary_candidate_id")
+            if primary_candidate_id != _H3_PRIMARY_CANDIDATE_ID:
+                raise ValueError("directional primary candidate is not frozen")
     raw_output_path = _required_text(payload, "output_path")
     if _contains_forbidden_set_reference(raw_output_path):
         raise ValueError("output_path references a forbidden UTFPR test set")
@@ -1494,6 +1583,7 @@ def _load_development_config(
         ),
         output_path=_repo_path(repo_root, raw_output_path),
         parallel_process_noise_multiplier=parallel_process_noise_multiplier,
+        primary_candidate_id=primary_candidate_id,
         local_asset_receipt_path=paths.get("local_asset_receipt_path"),
         local_asset_set_hash=(
             _required_sha(inputs, "local_asset_set_hash") if schema_version == 2 else None
@@ -1687,6 +1777,7 @@ def _build_development_outputs(
         evaluations,
         pre_nis_by_candidate,
         candidate_definitions=candidates,
+        primary_candidate_id=config.primary_candidate_id,
     )
     prediction_signatures = {
         candidate.candidate_id: _prediction_signature(
@@ -2160,6 +2251,7 @@ def _verify_local_asset_receipt(config: Set01MetricDevelopmentConfig) -> str:
     parsed_entries: list[tuple[Path, int, str]] = []
     relative_paths: set[str] = set()
     total_bytes = 0
+    require_set01_only = config.parallel_process_noise_multiplier == 4.0
     for raw_entry in entries:
         entry = _mapping(raw_entry, "local asset receipt entry")
         relative = _required_text(entry, "relative_path")
@@ -2169,15 +2261,18 @@ def _verify_local_asset_receipt(config: Set01MetricDevelopmentConfig) -> str:
             raise ValueError("local asset receipt contains a duplicate relative path")
         relative_paths.add(relative)
         relative_path = Path(relative)
+        path_parts = tuple(part.casefold() for part in relative_path.parts)
         if (
             relative_path.is_absolute()
             or ".." in relative_path.parts
-            or not any(
-                "set01" in part.casefold() or "set03" in part.casefold()
-                for part in relative_path.parts
-            )
+            or not any("set01" in part or "set03" in part for part in path_parts)
         ):
             raise ValueError("local asset receipt entry is outside Set01/Set03")
+        if require_set01_only and (
+            not any("set01" in part for part in path_parts)
+            or any("set03" in part for part in path_parts)
+        ):
+            raise ValueError("directional treatment requires a Set01-only local asset receipt")
         expected_size = entry.get("size_bytes")
         if (
             isinstance(expected_size, bool)
@@ -2591,7 +2686,11 @@ def _calibration_mapping(calibration: LaneSpeedCalibration) -> dict[str, object]
     }
 
 
-def _nis_admission_reasons(diagnostic: Mapping[str, object] | None) -> list[str]:
+def _nis_admission_reasons(
+    diagnostic: Mapping[str, object] | None,
+    *,
+    expected_sample_count: int | None = None,
+) -> list[str]:
     if diagnostic is None or diagnostic.get("applicable") is not True:
         return ["nis_scale1_missing"]
     scales = _mapping_field(diagnostic, "scales")
@@ -2600,6 +2699,11 @@ def _nis_admission_reasons(diagnostic: Mapping[str, object] | None) -> list[str]
     p95 = _optional_metric_float(scale_one, "p95")
     tail = _optional_metric_float(scale_one, "above_9_21_ratio")
     reasons: list[str] = []
+    sample_count = scale_one.get("sample_count")
+    if expected_sample_count is not None and (
+        isinstance(sample_count, bool) or sample_count != expected_sample_count
+    ):
+        reasons.append(f"nis_sample_count_not_{expected_sample_count}")
     invalid_count = scale_one.get("invalid_count")
     if isinstance(invalid_count, bool) or not isinstance(invalid_count, int) or invalid_count < 0:
         reasons.append("nis_invalid_count_missing")

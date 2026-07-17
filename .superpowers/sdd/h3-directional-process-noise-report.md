@@ -8,7 +8,10 @@
 - point replay 与 pre-gate NIS replay 均通过同一 `KalmanConfig`/`KalmanFilter2D` 语义接入；离线入口只接受 1.0 或冻结的 4.0。
 - treatment 仅允许 canonical covariance-aware legacy Kalman；baseline/full 始终传 1.0，候选网格保持 19。
 - 新 Set01 配置输出固定为 `set01_kalman_directional_process_noise_v1`，runner 保留既有 no-overwrite 行为。
-- H3 manifest 显式记录全局 `parallel_process_noise_multiplier: 4.0`；H2 multiplier=1 时不增加该字段，避免改变既有 manifest 字节。
+- H3 使用 Set01-only 本地资产 receipt；在读取任何 receipt 实体前拒绝共享 Set01/Set03 receipt。
+- H3 在任何实验输入或实体访问前执行限定到 `backend`、版本化配置、`pyproject.toml` 与 `uv.lock` 的 Git provenance 检查，并在发布前复查同一 clean commit。
+- H3 冻结 primary candidate 为 `kalman_filtered_velocity_q0.20_zero`，其 pre-gate NIS 样本数必须为 2161；不通过时仅回退 baseline，不允许其他候选替代。
+- H3 manifest 显式记录 `parallel_process_noise_multiplier: 4.0`、`primary_candidate_id` 与 `git_dirty: false`；H2 multiplier=1 时不增加 treatment 字段，避免改变既有 manifest 字节。
 
 ## RED 证据
 
@@ -44,13 +47,42 @@ PYTHONPATH=backend uv run --locked pytest -q backend/tests/unit/ops/evidence/utf
 
 结果：退出码 1，1 failed；manifest 缺少 `parallel_process_noise_multiplier`，触发 `KeyError`。
 
+### Set01-only receipt 预访问范围
+
+```text
+PYTHONPATH=backend uv run --locked pytest -q backend/tests/unit/ops/evidence/utfpr/test_metric_development.py::test_directional_treatment_rejects_shared_receipt_before_asset_access
+```
+
+结果：退出码 1；旧实现先对 Set01 实体执行 `stat`，之后才发现 receipt 同时包含 Set03，符合 RED 预期。
+
+### scoped Git provenance 与冻结 primary
+
+```text
+PYTHONPATH=backend uv run --locked pytest -q backend/tests/unit/ops/evidence/utfpr/test_metric_development.py::test_directional_selection_uses_only_frozen_primary_or_baseline backend/tests/unit/ops/evidence/utfpr/test_metric_development.py::test_directional_runner_rejects_scoped_dirty_git_before_asset_access
+```
+
+结果：退出码 1，2 failed；selection 尚无 `primary_candidate_id` 参数，runner 在 scoped Git gate 前触达 receipt，符合 RED 预期。
+
+## Set01-only receipt 锚点
+
+- 路径：`data/cache/evidence/local_sync/main_1a31d7c_set01_only_v1/manifest.json`
+- receipt SHA256：`3d49aa77c89ff1eae195b78c209997b5053b4eb688913b397f506cc401a69707`
+- asset-set hash：`7f80b8d15126fe3e887ac6a88494832eb82e753ef78b964de8c46b13e4aeca7e`
+- receipt 由共享 receipt 的 JSON 元数据筛选生成，共 49 个 Set01 条目、16,400,494 bytes；未读取 Set03 实体。
+
 ## GREEN 与最终验证
 
 ```text
 PYTHONPATH=backend uv run --locked pytest -q backend/tests/unit/test_kalman_speed.py backend/tests/unit/test_kalman_covariance_noise.py backend/tests/unit/test_speed_evidence.py backend/tests/unit/test_physics_speed_model.py backend/tests/unit/ops/evidence/utfpr/test_metric_replay.py backend/tests/unit/ops/evidence/utfpr/test_metric_nis.py backend/tests/unit/ops/evidence/utfpr/test_metric_development.py
 ```
 
-结果：退出码 0，164 passed。
+结果：退出码 0，168 passed。
+
+```text
+PYTHONPATH=backend uv run --locked pytest -q backend/tests/unit/ops/evidence/utfpr/test_metric_development.py::test_directional_selection_uses_only_frozen_primary_or_baseline backend/tests/unit/ops/evidence/utfpr/test_metric_development.py::test_directional_runner_rejects_scoped_dirty_git_before_asset_access backend/tests/unit/ops/evidence/utfpr/test_metric_development.py::test_directional_treatment_rejects_shared_receipt_before_asset_access backend/tests/unit/ops/evidence/utfpr/test_metric_development.py::test_versioned_directional_config_uses_set01_only_receipt backend/tests/unit/ops/evidence/utfpr/test_metric_development.py::test_stage_runner_publishes_frozen_lineage_and_separate_nis_contracts backend/tests/unit/ops/evidence/utfpr/test_metric_development.py::test_stage_config_freezes_directional_process_noise_treatment
+```
+
+结果：退出码 0，6 passed；覆盖 receipt、scoped provenance、冻结 primary、版本化配置与 manifest 合同。
 
 ```text
 PYTHONPATH=backend uv run --locked ruff check backend/domain/speed/kalman.py backend/domain/speed/estimator.py backend/ops/evidence/utfpr/metric_replay.py backend/ops/evidence/utfpr/metric_nis.py backend/ops/evidence/utfpr/metric_development/runner.py backend/tests/unit/test_kalman_speed.py backend/tests/unit/ops/evidence/utfpr/test_metric_replay.py backend/tests/unit/ops/evidence/utfpr/test_metric_nis.py backend/tests/unit/ops/evidence/utfpr/test_metric_development.py
@@ -68,7 +100,7 @@ PYTHONPATH=backend uv run --locked ruff format --check backend/domain/speed/kalm
 PYTHONPATH=backend uv run --locked mypy backend/domain/speed/kalman.py backend/domain/speed/estimator.py backend/ops/evidence/utfpr/metric_replay.py backend/ops/evidence/utfpr/metric_nis.py backend/ops/evidence/utfpr/metric_development/runner.py
 ```
 
-结果：退出码 1，仅命中 `estimator.py` 未修改调用点已有的 48 个 `SpeedRecord(**dict)` `[arg-type]` 错误。
+结果：退出码 1，仅命中 `estimator.py` 未修改调用点已有的 48 个 `SpeedRecord(**dict)` `[arg-type]` 错误；变更后的 runner 单独 Mypy 通过。
 
 ```text
 PYTHONPATH=backend uv run --locked mypy --disable-error-code=arg-type backend/domain/speed/kalman.py backend/domain/speed/estimator.py backend/ops/evidence/utfpr/metric_replay.py backend/ops/evidence/utfpr/metric_nis.py backend/ops/evidence/utfpr/metric_development/runner.py

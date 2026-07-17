@@ -4,6 +4,7 @@ import hashlib
 import inspect
 import json
 import math
+import subprocess
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -678,6 +679,49 @@ def test_selection_uses_oof_only_and_enforces_profile_nis_and_each_block() -> No
     assert ledger["selection_basis"] == "baseline_candidate_paired_success_with_fixed_denominator"
 
 
+def test_directional_selection_uses_only_frozen_primary_or_baseline() -> None:
+    primary_candidate_id = "kalman_filtered_velocity_q0.20_zero"
+    alternate_candidate_id = "kalman_filtered_velocity_q0.05_zero"
+    primary_nis = _passing_nis()
+    primary_nis["scales"]["1"]["sample_count"] = 2161
+    evaluations = (
+        _evaluation("baseline_regression", mae=3.0, rmse=4.0),
+        _evaluation(primary_candidate_id, mae=2.0, rmse=3.0),
+        _evaluation(alternate_candidate_id, mae=1.0, rmse=2.0),
+    )
+    diagnostics = {
+        "baseline_regression": {"applicable": False, "reason": "not_applicable"},
+        primary_candidate_id: primary_nis,
+        alternate_candidate_id: _passing_nis(),
+    }
+
+    ledger = select_development_recommendation(
+        evaluations,
+        diagnostics,
+        candidate_definitions=stage_isolated_candidates(),
+        primary_candidate_id=primary_candidate_id,
+    )
+
+    assert ledger["primary_candidate_id"] == primary_candidate_id
+    assert ledger["development_recommendation"] == primary_candidate_id
+
+    primary_nis["scales"]["1"]["sample_count"] = 2160
+    rejected_ledger = select_development_recommendation(
+        evaluations,
+        diagnostics,
+        candidate_definitions=stage_isolated_candidates(),
+        primary_candidate_id=primary_candidate_id,
+    )
+
+    assert rejected_ledger["development_recommendation"] == "baseline_regression"
+    primary_admission = next(
+        row
+        for row in rejected_ledger["candidate_admission"]
+        if row["candidate_id"] == primary_candidate_id
+    )
+    assert "nis_sample_count_not_2161" in primary_admission["reasons"]
+
+
 def test_selection_keeps_interval_estimators_outside_preregistered_admission() -> None:
     baseline = _evaluation("baseline_regression", mae=2.0, rmse=3.0)
     interval = _evaluation("interval_ols", mae=0.5, rmse=1.0)
@@ -1138,7 +1182,8 @@ def test_stage_runner_publishes_frozen_lineage_and_separate_nis_contracts(
         _stage_development_config_yaml("f" * 64).replace(
             "  uncertainty_calibration_split: set01_60s_block_oof\n",
             "  uncertainty_calibration_split: set01_60s_block_oof\n"
-            "  parallel_process_noise_multiplier: 4.0\n",
+            "  parallel_process_noise_multiplier: 4.0\n"
+            "  primary_candidate_id: kalman_filtered_velocity_q0.20_zero\n",
         ),
         encoding="utf-8",
     )
@@ -1156,6 +1201,26 @@ def test_stage_runner_publishes_frozen_lineage_and_separate_nis_contracts(
         "lineage_audit.json": b'{"candidates":{}}\n',
         "ledger.json": b"{}\n",
     }
+    scoped_state = {"git_commit": "b" * 40, "git_dirty": False}
+    provenance_kwargs: dict[str, object] = {}
+
+    def fake_repository_provenance(*_args: object, **kwargs: object) -> dict[str, object]:
+        provenance_kwargs.update(kwargs)
+        return {
+            **scoped_state,
+            "dependency_lock_hash": "c" * 64,
+            "configuration_hash": "d" * 64,
+            "dataset_file_hashes": {},
+            "command": "stage-command",
+            "random_seed": 0,
+            "observation_cache_hash": "a" * 64,
+        }
+
+    monkeypatch.setattr(
+        metric_runner,
+        "_h3_scoped_repository_state",
+        lambda _config: dict(scoped_state),
+    )
     monkeypatch.setattr(
         metric_runner,
         "_verify_local_asset_receipt",
@@ -1169,16 +1234,7 @@ def test_stage_runner_publishes_frozen_lineage_and_separate_nis_contracts(
     monkeypatch.setattr(
         metric_runner,
         "repository_provenance",
-        lambda *_args, **_kwargs: {
-            "git_commit": "b" * 40,
-            "git_dirty": True,
-            "dependency_lock_hash": "c" * 64,
-            "configuration_hash": "d" * 64,
-            "dataset_file_hashes": {},
-            "command": "stage-command",
-            "random_seed": 0,
-            "observation_cache_hash": "a" * 64,
-        },
+        fake_repository_provenance,
     )
 
     output_dir = run_set01_metric_development(config_path, tmp_path)
@@ -1188,6 +1244,9 @@ def test_stage_runner_publishes_frozen_lineage_and_separate_nis_contracts(
     assert manifest["schema_version"] == 2
     assert manifest["candidate_count"] == 19
     assert manifest["parallel_process_noise_multiplier"] == 4.0
+    assert manifest["primary_candidate_id"] == "kalman_filtered_velocity_q0.20_zero"
+    assert manifest["git_dirty"] is False
+    assert provenance_kwargs["repository_state"] == scoped_state
     assert manifest["stage_boundary_contract_hash"] == metric_runner._STAGE_BOUNDARY_CONTRACT_HASH
     assert manifest["local_asset_receipt_sha256"] == "e" * 64
     assert manifest["local_asset_set_hash"] == "f" * 64
@@ -1207,6 +1266,60 @@ def test_stage_runner_publishes_frozen_lineage_and_separate_nis_contracts(
     assert manifest["uncertainty_model_id"] == metric_runner._UNCERTAINTY_MODEL_ID
     assert manifest["uncertainty_formula_hash"] == metric_runner._UNCERTAINTY_FORMULA_HASH
     assert manifest["uncertainty_calibration_split"] == "set01_60s_block_oof"
+
+
+def test_directional_runner_rejects_scoped_dirty_git_before_asset_access(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config_path = tmp_path / "stage.yaml"
+    config_path.write_text(
+        _stage_development_config_yaml("f" * 64).replace(
+            "  uncertainty_calibration_split: set01_60s_block_oof\n",
+            "  uncertainty_calibration_split: set01_60s_block_oof\n"
+            "  parallel_process_noise_multiplier: 4.0\n"
+            "  primary_candidate_id: kalman_filtered_velocity_q0.20_zero\n",
+        ),
+        encoding="utf-8",
+    )
+    commands: list[list[str]] = []
+
+    def fake_run(command: list[str], **_kwargs: object) -> SimpleNamespace:
+        commands.append(command)
+        stdout = "b" * 40 if command[1:3] == ["rev-parse", "HEAD"] else " M backend/x.py\n"
+        return SimpleNamespace(stdout=stdout)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(
+        metric_runner,
+        "_verify_local_asset_receipt",
+        lambda *_args, **_kwargs: pytest.fail("receipt accessed before scoped Git gate"),
+    )
+    monkeypatch.setattr(
+        metric_runner,
+        "_build_development_outputs",
+        lambda *_args, **_kwargs: pytest.fail("experiment inputs accessed before scoped Git gate"),
+    )
+    monkeypatch.setattr(
+        metric_runner,
+        "repository_provenance",
+        lambda *_args, **_kwargs: pytest.fail("unscoped provenance reached"),
+    )
+
+    with pytest.raises(ValueError, match="scoped Git state is dirty"):
+        run_set01_metric_development(config_path, tmp_path)
+
+    status_command = next(command for command in commands if command[1] == "status")
+    separator = status_command.index("--")
+    pathspecs = status_command[separator + 1 :]
+    assert "backend" in pathspecs
+    assert "stage.yaml" in pathspecs
+    assert "uv.lock" in pathspecs
+    assert "pyproject.toml" in pathspecs
+    assert all("data/cache" not in pathspec for pathspec in pathspecs)
+    assert all(
+        f"set0{set_number}" not in " ".join(pathspecs).casefold() for set_number in range(2, 6)
+    )
 
 
 def test_lineage_audit_export_is_deterministic_hash_bound_and_gt_blind(
@@ -1683,6 +1796,86 @@ def test_stage_config_and_local_asset_receipt_are_hash_bound_and_set_scoped(
         metric_runner._verify_local_asset_receipt(config)
 
 
+def test_directional_treatment_rejects_shared_receipt_before_asset_access(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    entries = [
+        {
+            "relative_path": "data/cache/evidence/utfpr/Set01/asset.bin",
+            "size_bytes": 1,
+            "sha256": "1" * 64,
+        },
+        {
+            "relative_path": "data/cache/evidence/utfpr/Set03/never-open.bin",
+            "size_bytes": 1,
+            "sha256": "3" * 64,
+        },
+    ]
+    unsigned = {
+        "schema_version": 1,
+        "actual_file_count": len(entries),
+        "actual_total_bytes": 2,
+        "entries": entries,
+    }
+    receipt_path = (
+        tmp_path / "data/cache/evidence/local_sync/main_1a31d7c_set01_set03_v1/manifest.json"
+    )
+    receipt_path.parent.mkdir(parents=True)
+    receipt_path.write_text(
+        json.dumps(
+            {
+                **unsigned,
+                "receipt_sha256": metric_runner.canonical_hash(unsigned),
+            }
+        ),
+        encoding="utf-8",
+    )
+    asset_set_hash = metric_runner.canonical_hash(
+        {
+            "schema_version": 1,
+            "actual_file_count": len(entries),
+            "actual_total_bytes": 2,
+            "entries": entries,
+        }
+    )
+    config_path = tmp_path / "directional.yaml"
+    config_path.write_text(
+        _stage_development_config_yaml(asset_set_hash).replace(
+            "  uncertainty_calibration_split: set01_60s_block_oof\n",
+            "  uncertainty_calibration_split: set01_60s_block_oof\n"
+            "  parallel_process_noise_multiplier: 4.0\n"
+            "  primary_candidate_id: kalman_filtered_velocity_q0.20_zero\n",
+        ),
+        encoding="utf-8",
+    )
+    config = metric_runner._load_development_config(config_path, tmp_path)
+
+    asset_names = {"asset.bin", "never-open.bin"}
+    original_is_file = Path.is_file
+    original_stat = Path.stat
+
+    def guarded_is_file(path: Path) -> bool:
+        if path.name in asset_names:
+            pytest.fail("asset entity is_file occurred before receipt scope validation")
+        return original_is_file(path)
+
+    def guarded_stat(path: Path, *args: object, **kwargs: object) -> object:
+        if path.name in asset_names:
+            pytest.fail("asset entity stat occurred before receipt scope validation")
+        return original_stat(path, *args, **kwargs)
+
+    def forbidden_sha256(*args: object, **kwargs: object) -> str:
+        pytest.fail("asset entity sha256 occurred before receipt scope validation")
+
+    monkeypatch.setattr(Path, "is_file", guarded_is_file)
+    monkeypatch.setattr(Path, "stat", guarded_stat)
+    monkeypatch.setattr(metric_runner, "sha256_file", forbidden_sha256)
+
+    with pytest.raises(ValueError, match="Set01-only local asset receipt"):
+        metric_runner._verify_local_asset_receipt(config)
+
+
 def test_stage_config_freezes_directional_process_noise_treatment(tmp_path: Path) -> None:
     config_path = tmp_path / "directional.yaml"
     config_path.write_text(
@@ -1690,7 +1883,8 @@ def test_stage_config_freezes_directional_process_noise_treatment(tmp_path: Path
         .replace(
             "  uncertainty_calibration_split: set01_60s_block_oof\n",
             "  uncertainty_calibration_split: set01_60s_block_oof\n"
-            "  parallel_process_noise_multiplier: 4.0\n",
+            "  parallel_process_noise_multiplier: 4.0\n"
+            "  primary_candidate_id: kalman_filtered_velocity_q0.20_zero\n",
         )
         .replace(
             "output_path: outputs/set01_stage_isolated_v1",
@@ -1702,7 +1896,26 @@ def test_stage_config_freezes_directional_process_noise_treatment(tmp_path: Path
     config = metric_runner._load_development_config(config_path, tmp_path)
 
     assert config.parallel_process_noise_multiplier == 4.0
+    assert config.primary_candidate_id == "kalman_filtered_velocity_q0.20_zero"
     assert config.output_path == (tmp_path / "outputs/set01_kalman_directional_process_noise_v1")
+
+
+def test_versioned_directional_config_uses_set01_only_receipt() -> None:
+    repo_root = Path(__file__).resolve().parents[6]
+    config = metric_runner._load_development_config(
+        repo_root / "data/tests/utfpr_set01_kalman_directional_process_noise_v1.yaml",
+        repo_root,
+    )
+
+    assert config.parallel_process_noise_multiplier == 4.0
+    assert config.primary_candidate_id == "kalman_filtered_velocity_q0.20_zero"
+    assert config.local_asset_receipt_path == (
+        repo_root / "data/cache/evidence/local_sync/main_1a31d7c_set01_only_v1/manifest.json"
+    )
+    assert (
+        config.local_asset_set_hash
+        == "7f80b8d15126fe3e887ac6a88494832eb82e753ef78b964de8c46b13e4aeca7e"
+    )
 
 
 def test_stage_config_rejects_forbidden_config_name_before_read(

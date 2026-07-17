@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import inspect
 import json
+import subprocess
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -228,12 +229,13 @@ def test_controlled_validation_revalidation_records_explicit_provenance(
     assert manifest["candidate_config_sha256"] == fixture.candidate_sha256
 
 
-def test_controlled_validation_cli_rejects_output_override(
+def test_controlled_validation_cli_and_repository_scope_fail_closed(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from ops.evidence.utfpr.metric_validation import runner
 
+    scoped_repository_state = runner._scoped_repository_state
     fixture = _fixture(tmp_path)
     _patch_inputs(monkeypatch, runner, fixture)
 
@@ -247,6 +249,73 @@ def test_controlled_validation_cli_rejects_output_override(
                 str(tmp_path / "outside"),
             ]
         )
+
+    commands: list[tuple[str, ...]] = []
+
+    def clean_git(
+        command: list[str],
+        **kwargs: object,
+    ) -> subprocess.CompletedProcess[str]:
+        del kwargs
+        commands.append(tuple(command))
+        stdout = "9" * 40 + "\n" if command[1:3] == ["rev-parse", "HEAD"] else ""
+        return subprocess.CompletedProcess(command, 0, stdout=stdout, stderr="")
+
+    monkeypatch.setattr(runner.subprocess, "run", clean_git)
+    assert scoped_repository_state(fixture.repo_root) == {
+        "git_commit": "9" * 40,
+        "git_dirty": False,
+    }
+    assert not any("status" in command for command in commands)
+    ls_files = next(command for command in commands if "ls-files" in command)
+    assert "." not in ls_files
+    assert not any(
+        forbidden in part
+        for part in ls_files
+        for forbidden in ("Set02", "Set04", "Set05", "data/cache", "data/outputs", "data/uploads")
+    )
+    assert {"backend", "frontend", "docs", "prompt", "data/tests"}.issubset(ls_files)
+
+    def dirty_git(
+        command: list[str],
+        **kwargs: object,
+    ) -> subprocess.CompletedProcess[str]:
+        del kwargs
+        stdout = "9" * 40 + "\n" if command[1:3] == ["rev-parse", "HEAD"] else ""
+        return subprocess.CompletedProcess(
+            command,
+            1 if "diff-index" in command else 0,
+            stdout=stdout,
+            stderr="",
+        )
+
+    monkeypatch.setattr(runner.subprocess, "run", dirty_git)
+    assert scoped_repository_state(fixture.repo_root)["git_dirty"] is True
+    monkeypatch.setattr(
+        runner,
+        "_scoped_repository_state",
+        lambda root: {"git_commit": "9" * 40, "git_dirty": True},
+    )
+    with pytest.raises(RuntimeError, match="clean Git worktree"):
+        runner.run_frozen_set03_validation(fixture.repo_root)
+
+    def failed_git(
+        command: list[str],
+        **kwargs: object,
+    ) -> subprocess.CompletedProcess[str]:
+        del kwargs
+        if command[1:3] == ["rev-parse", "HEAD"]:
+            return subprocess.CompletedProcess(
+                command,
+                0,
+                stdout="9" * 40 + "\n",
+                stderr="",
+            )
+        return subprocess.CompletedProcess(command, 2, stdout="", stderr="failure")
+
+    monkeypatch.setattr(runner.subprocess, "run", failed_git)
+    with pytest.raises(RuntimeError, match="git diff-index"):
+        scoped_repository_state(fixture.repo_root)
 
 
 def test_controlled_validation_refuses_second_execution_before_input_loading(
@@ -301,6 +370,15 @@ def test_policy_source_and_invalid_replay_lineage_fail_closed(
     _patch_inputs(monkeypatch, runner, fixture)
     config_path = fixture.repo_root / "data/tests/utfpr_stage_isolated_candidate_v1.yaml"
     config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    expected_formula_hash = config["speed_lineage"]["uncertainty_formula_hash"]
+    config["speed_lineage"]["uncertainty_formula_hash"] = "0" * 64
+    config_path.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
+    monkeypatch.setattr(runner, "_FROZEN_CANDIDATE_SHA256", _sha256(config_path))
+
+    with pytest.raises(ValueError, match="runtime uncertainty contract"):
+        runner.run_frozen_set03_validation(fixture.repo_root)
+
+    config["speed_lineage"]["uncertainty_formula_hash"] = expected_formula_hash
     policy = {"baseline_regression": "filtered_velocity"}
     config["speed_lineage"]["speed_source_policy"] = policy
     config["speed_lineage"]["speed_source_policy_hash"] = canonical_hash(policy)
@@ -685,6 +763,12 @@ def _patch_inputs(monkeypatch: pytest.MonkeyPatch, runner: Any, fixture: _Fixtur
         Path("data/tests/utfpr_stage_isolated_candidate_v1.yaml"),
     )
     monkeypatch.setattr(runner, "_FROZEN_CANDIDATE_SHA256", fixture.candidate_sha256)
+    monkeypatch.setattr(
+        runner,
+        "_scoped_repository_state",
+        lambda root: {"git_commit": "9" * 40, "git_dirty": False},
+        raising=False,
+    )
     monkeypatch.setattr(runner, "load_truth_events_csv", lambda path: fixture.truth_events)
     monkeypatch.setattr(
         runner,
@@ -716,12 +800,14 @@ def _patch_inputs(monkeypatch: pytest.MonkeyPatch, runner: Any, fixture: _Fixtur
         "load_point_calibration_artifact",
         lambda path, expected_sha256, expected_artifact_hash: fixture.point_calibration,
     )
-    monkeypatch.setattr(
-        runner,
-        "repository_provenance",
-        lambda *args, **kwargs: {
-            "git_commit": "9" * 40,
-            "git_dirty": False,
+
+    def provenance(*args: object, **kwargs: object) -> dict[str, object]:
+        del args
+        repository_state = kwargs.get("repository_state")
+        state = repository_state if isinstance(repository_state, dict) else {}
+        return {
+            "git_commit": state.get("git_commit", "9" * 40),
+            "git_dirty": state.get("git_dirty", False),
             "dependency_lock_hash": "a" * 64,
             "configuration_hash": fixture.candidate_sha256,
             "dataset_file_hashes": {},
@@ -730,8 +816,9 @@ def _patch_inputs(monkeypatch: pytest.MonkeyPatch, runner: Any, fixture: _Fixtur
             "observation_cache_hash": fixture.metric_cache_hash,
             "command": "fixture",
             "random_seed": 0,
-        },
-    )
+        }
+
+    monkeypatch.setattr(runner, "repository_provenance", provenance)
 
 
 def _truth(

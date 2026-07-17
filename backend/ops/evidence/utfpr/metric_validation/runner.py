@@ -6,6 +6,7 @@ import math
 import platform
 import shlex
 import statistics
+import subprocess
 import sys
 import tempfile
 from collections import Counter
@@ -27,6 +28,10 @@ from domain.speed.interval_calibration import (
     IntervalCalibration,
 )
 from domain.speed.interval_estimation import MetricObservationV2
+from domain.speed.uncertainty_propagation import (
+    UNCERTAINTY_FORMULA_HASH,
+    UNCERTAINTY_MODEL_ID,
+)
 
 from ops.evidence.core import (
     association_artifact_hash,
@@ -58,6 +63,28 @@ _CANDIDATE_PATH = Path("data/tests/utfpr_stage_isolated_candidate_v1.yaml")
 _FROZEN_CANDIDATE_SHA256 = "54c89b1039667ea026f39261fa9fc03d34556be335f54d50dbe0180fbbe27041"
 _RUN_ID = "utfpr-set03-stage-isolated-validation-v1"
 _COMMAND = "python -m ops.evidence.utfpr.metric_validation"
+_SCOPED_UNTRACKED_PATHS = (
+    "backend",
+    "frontend",
+    "docs",
+    "prompt",
+    "data/tests",
+    ".claude",
+    ".codex",
+    ".superpowers",
+    "AGENTS.md",
+    "README.md",
+    "pyproject.toml",
+    "uv.lock",
+    "package.json",
+    "package-lock.json",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+    "docker-compose.yml",
+    "Dockerfile",
+    ".gitignore",
+    ".python-version",
+)
 
 
 def run_frozen_set03_validation(
@@ -83,10 +110,12 @@ def run_frozen_set03_validation(
     if output_path.exists() or output_path.is_symlink():
         raise FileExistsError(f"controlled Set03 output already exists: {output_path}")
 
+    initial_repository_state = _scoped_repository_state(root)
     initial_state = repository_provenance(
         root,
         config=config,
         include_asset_hashes=False,
+        repository_state=initial_repository_state,
     )
     if initial_state.get("git_dirty") is not False:
         raise RuntimeError("controlled Set03 validation requires a clean Git worktree")
@@ -210,6 +239,7 @@ def run_frozen_set03_validation(
         "mean_interval_width_kmh": metrics.get("mean_interval_width_kmh"),
     }
 
+    final_repository_state = _scoped_repository_state(root)
     final_state = repository_provenance(
         root,
         config=config,
@@ -225,6 +255,7 @@ def run_frozen_set03_validation(
         observation_cache_hash=metric_cache_hash,
         command=effective_command,
         random_seed=0,
+        repository_state=final_repository_state,
     )
     if final_state.get("git_dirty") is not False:
         raise RuntimeError("Git worktree changed during controlled Set03 validation")
@@ -358,6 +389,55 @@ def _load_frozen_candidate(path: Path) -> dict[str, Any]:
     if not isinstance(payload, dict) or not all(isinstance(key, str) for key in payload):
         raise ValueError("UTFPR metric candidate YAML must contain a mapping")
     return dict(payload)
+
+
+def _scoped_repository_state(root: Path) -> dict[str, Any]:
+    commit_command = ["git", "rev-parse", "HEAD"]
+    commit = subprocess.run(
+        commit_command,
+        cwd=root,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if commit.returncode != 0:
+        raise RuntimeError(f"git rev-parse failed: {commit.stderr.strip()}")
+    commit_hash = commit.stdout.strip()
+    if len(commit_hash) != 40 or any(char not in "0123456789abcdef" for char in commit_hash):
+        raise RuntimeError("git rev-parse returned an invalid commit")
+
+    diff_command = ["git", "diff-index", "--quiet", "HEAD", "--"]
+    diff = subprocess.run(
+        diff_command,
+        cwd=root,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if diff.returncode not in (0, 1):
+        raise RuntimeError(f"git diff-index failed: {diff.stderr.strip()}")
+
+    untracked_command = [
+        "git",
+        "ls-files",
+        "--others",
+        "--exclude-standard",
+        "--",
+        *_SCOPED_UNTRACKED_PATHS,
+    ]
+    untracked = subprocess.run(
+        untracked_command,
+        cwd=root,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if untracked.returncode != 0:
+        raise RuntimeError(f"git ls-files failed: {untracked.stderr.strip()}")
+    return {
+        "git_commit": commit_hash,
+        "git_dirty": diff.returncode == 1 or bool(untracked.stdout.strip()),
+    }
 
 
 def _load_set01_freeze(
@@ -534,6 +614,11 @@ def _validate_protocol(
         or speed_lineage.get("candidate_final_speed_source") != "raw_position"
     ):
         raise ValueError("Set03 speed lineage contract drift")
+    if (
+        speed_lineage.get("uncertainty_model_id") != UNCERTAINTY_MODEL_ID
+        or speed_lineage.get("uncertainty_formula_hash") != UNCERTAINTY_FORMULA_HASH
+    ):
+        raise ValueError("Set03 runtime uncertainty contract drift")
     _sha256_text(speed_lineage, "stage_boundary_contract_hash")
     _sha256_text(speed_lineage, "uncertainty_formula_hash")
     expected_upstream = {

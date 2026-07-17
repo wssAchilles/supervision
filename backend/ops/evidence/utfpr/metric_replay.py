@@ -251,6 +251,8 @@ def replay_metric_observations_v2(
                 timestamp_sec=timestamp_s,
             )
             track = asdict(record) if record is not None else {}
+            track.setdefault("physics_valid", False)
+            track.setdefault("reconstructed", False)
             estimator_record_is_current = bool(
                 record is not None
                 and math.isclose(

@@ -425,6 +425,12 @@ def test_stage_isolated_raw_position_uses_adjacent_source_time_and_one_affine() 
     assert first["speed_kmh"] is None
     assert first["metric_lineage_valid"] is False
     assert first["speed_calibration_applied"] is False
+    assert first["physics_valid"] is False
+    assert first["reconstructed"] is False
+    for report in result.reports:
+        for active_track in report["active_tracks"]:
+            assert isinstance(active_track["physics_valid"], bool)
+            assert isinstance(active_track["reconstructed"], bool)
 
     track = _track_at(result, frame_index=4)
     expected_raw = 3.6 * 0.5 / 0.2

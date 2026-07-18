@@ -1,0 +1,160 @@
+schema_version: 1
+config_kind: tumtraf_r2_s1_retained_ols_external_validation
+dataset_id: tumtraf
+subset: R2_S1
+split: external_validation
+
+source_artifact_contract:
+  source_subset: R2_S1
+  pilot_config:
+    path: data/tests/tumtraf_r2_s1_pilot.yaml
+    sha256: c66239e28d70ff18fed7e4c1707baf322907151b8d1041e486256612a2d04838
+  asset_manifest:
+    path: data/tests/thesis_datasets.yaml
+    sha256: beb22b31d0bd8f25382edb98b3fbc7b112c3a011fe416726b26d769723e26031
+  asset:
+    id: a9_dataset_r02_s01.zip
+    name: a9_dataset_r02_s01.zip
+    drive_file_id: 1mFAoJ9aSba3c9Q2w_WhGwhB5qPb3YP8Y
+    size_bytes: 841710200
+    drive_md5: ecf5821be5baf8845223c128803ceb0e
+    sha256: 38ec70cb5efd12a948179dd7fb1595bf3328072666e0e671f90702bd5500eda5
+    role: lidar_annotation_derived_reference
+    split: external_validation
+  expected_extraction_root_relpath: tumtraf/R2/R2_S1/a9_dataset_r02_s01
+  historical_reference_inventory:
+    manifest_path: data/outputs/evidence/tumtraf/r2_s1_reference_inventory_v3/manifest.json
+    manifest_sha256: 9b31820ed68878c796e59bccc3fd3e86a54cb9fc7b0f23b8f387fc6caf6d7ec2
+    inventory_hash: 954cf6236cc6991a3812ab5c58cd08291b0b7b8ef78fa3100b26db8b2cd9cf4f
+  camera_linkage_audit:
+    path: data/outputs/evidence/tumtraf/r2_s1_camera_linkage_audit_v4.json
+    sha256: bbcacb53c615dbb4d64986a2c673173f6ef41518d9c10989efb850ebeac69072
+
+h5_handoff:
+  manifest_path: data/outputs/evidence/utfpr/set01_h5_interval_regression_v1/manifest.json
+  manifest_sha256: cf3daf71b27c4bfadf30b970eb22290411196450be676e88c83ef767f204831e
+  ledger_path: data/outputs/evidence/utfpr/set01_h5_interval_regression_v1/ledger.json
+  ledger_sha256: b637d240f9aea4a4cc29aa3a0521a7791fe58d005058e0888c582cde0ef28886
+  drive_receipt_path: data/tests/utfpr_h5_set01_drive_archive_receipt_v1.json
+  drive_receipt_sha256: 81a1ada1438d69b28c7cbe6a74e0a1534cc0d8e80915a9edc0389fa471a885da
+  source_commit: b3177e0c02b75a87ebd80bc4bc501c1035c42b1c
+  candidate_namespace: utfpr_h5_interval_regression_v1
+  candidate_grid_hash: d99af01740d9cd127a2175689c9d59b8a4ba33febc06152acbe0614d697b07bf
+  promotion_status: not_admitted
+  retained_winner_candidate_id: interval_ols_stage_isolated
+  retained_winner_contract_hash: 6fac6d9cf7d076dbc974c458c553693a15d1dc2c0b9f8a1d979b98cab2a83710
+  may_trigger_set03: false
+
+method_contract:
+  external_method_name: retained_method_core_identity_external_transform
+  retained_core_method: interval_ols_stage_isolated
+  interval_method: ols
+  raw_estimator: interval_longitudinal_regression
+  structural_conditions:
+    min_samples: 8
+    min_span_s: 0.4
+    min_frame_coverage: 0.5
+    max_source_frame_gap: 20
+  timestamp_policy: actual_camera_timestamp
+  affine_policy: identity_no_reference_fit
+  affine_slope: 1.0
+  affine_offset_kmh: 0.0
+  truth_refit_permitted: false
+  parameter_tuning_permitted: false
+  h5_readmission_permitted: false
+  may_update_utfpr_parameters: false
+  set03_trigger_permitted: false
+  interval_claim: unavailable_no_external_recalibration
+
+upstream_runtime:
+  model_path: yolo11n.pt
+  model_sha256: 0ebbc80d4a7680d14987a577cd21342b65ecfd94632bd9a8da63ae6417644ee1
+  device: mps
+  detector_confidence: 0.25
+  detector_iou: 0.45
+  allowed_class_ids: [2, 3, 5, 7]
+  tracker: ByteTrack
+  tracker_parameter_policy: supervision_bytetrack_defaults
+  tracker_parameter_overrides: {}
+  timestamp_policy: actual_camera_timestamp
+  fps_override_permitted: false
+
+geometry_freeze_protocol:
+  receipt_path: data/tests/tumtraf_r2_s1_official_static_geometry_freeze_receipt_v1.json
+  receipt_required_before_phase_a: true
+  receipt_verification_stage: external_prediction_preflight
+  geometry_source: official_static_geometry
+  road_plane_bound_by_receipt: true
+  longitudinal_axis_bound_by_receipt: true
+  road_plane_value_in_this_contract: null
+  longitudinal_axis_value_in_this_contract: null
+  reference_trajectory_may_define_geometry: false
+
+camera_execution_protocol:
+  camera_streams: [s110_camera_basler_south1_8mm, s110_camera_basler_south2_8mm]
+  execution_policy: independent_per_camera_stream
+  timestamp_policy: actual_camera_timestamp_per_stream
+  cross_camera_track_fusion_permitted: false
+  lidar_time_offset_allowed_for_prediction: false
+  lidar_offset_allowed_for_prediction_filtering: false
+  reference_alignment_stage: after_camera_prediction_seal
+
+reference_protocol:
+  role: lidar_annotation_trajectory_derived_reference
+  direct_ground_truth: false
+  reference_wording_en: reference speed derived from TUMTraf R2 LiDAR-annotated 3D trajectories
+  reference_wording_zh: 由 TUMTraf R2 LiDAR 三维标注轨迹导出的参考速度
+  within_track_sigma_role: descriptive_dispersion_not_truth_uncertainty
+  min_reference_count: 30
+
+prediction_reference_separation:
+  prediction_source: camera_detector_bytetrack_official_static_geometry
+  camera_only_prediction_seal_required: true
+  seal_before_reference_access: true
+  reference_values_allowed_during_prediction: false
+  reference_speed_allowed_for_association: false
+  reference_speed_allowed_for_eligibility: false
+  official_static_geometry_only: true
+
+evaluation_protocol:
+  fixed_reference_denominator: true
+  min_point_success: 30
+  point_metrics: [mae_kmh, rmse_kmh, median_ae_kmh, p95_ae_kmh, signed_bias_kmh]
+  interval_metrics_permitted: false
+  bootstrap_cluster: sixty_second_time_block
+  bootstrap_iterations: 10000
+  bootstrap_seed: 0
+  minimum_nonempty_blocks_for_ci: 4
+  duration_strata_s: [1.0, 2.0]
+  association_audit_count_per_subset: 10
+  external_results_may_select_parameters: false
+  cross_dataset_mae_pooling_permitted: false
+
+access_policy:
+  allowed_tumtraf_subset: R2_S1
+  set03_access_permitted: false
+  set02_set04_set05_access_permitted: false
+  locked_test_access_permitted: false
+  r0_r1_speed_validation_permitted: false
+
+drive_policy:
+  raw_asset_kinds: [zip, camera_images, openlabel_json]
+  raw_asset_protection_scope: local_and_drive
+  raw_assets_read_only: true
+  raw_asset_overwrite_permitted: false
+  raw_asset_move_permitted: false
+  raw_asset_delete_permitted: false
+  derived_archive_create_permitted: true
+  derived_archive_upload_permitted: true
+  derived_archive_download_permitted: true
+  derived_archive_overwrite_permitted: true
+
+stop_protocol:
+  insufficient_reference_or_match_status: insufficient_external_cohort
+  association_audit_failure_status: void_association_failure
+  numerical_failure_status: external_negative_result
+  external_failure_may_change_retained_winner: false
+  external_result_may_re_admit_h5: false
+  output_publish_policy: no_replace
+
+output_path: data/outputs/evidence/tumtraf/r2_s1_retained_ols_external_validation_v1

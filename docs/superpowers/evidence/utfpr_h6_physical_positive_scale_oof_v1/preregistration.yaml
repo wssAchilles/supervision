@@ -1,0 +1,260 @@
+schema_version: 1
+artifact_kind: utfpr_algorithm_stage_preregistration
+stage_id: utfpr_h6_physical_positive_scale_oof_v1
+preregistered_at: "2026-07-18"
+research_gate:
+  policy_path: docs/superpowers/specs/2026-07-18-algorithm-stage-research-gate.md
+  literature_review_path: docs/superpowers/evidence/utfpr_h6_physical_positive_scale_oof_v1/literature_review.md
+  literature_review_sha256: 602e5e2c07fa03c9610cd22a99020f1447c655f238e22bedf99a8762d53ed04e
+  idea_to_code_matrix_path: docs/superpowers/evidence/utfpr_h6_physical_positive_scale_oof_v1/idea_to_code_matrix.md
+  idea_to_code_matrix_sha256: 9c3008c1e3f5cb246b9d349b46e32a690427bc77cdccebeb0fd04cd97aa8289e
+  status: spec_approved
+  implementation_requires_spec_review: true
+  implementation_authorized: true
+  spec_review:
+    reviewed_at: "2026-07-18"
+    critical_findings: 0
+    important_findings: 0
+    minor_findings_deferred:
+      - reuse_existing_shrunk_per_lane_zero_shrinkage_fitter_in_h6_wrapper
+      - state_frozen_point_calibration_parameters_not_applied_in_h6_manifest
+      - distinguish_interval_numeric_diagnostics_from_completeness_gate_in_h6_manifest
+
+research_question: >-
+  Can a physically constrained, per-lane, positive through-origin scale
+  calibration replace the underidentified free affine nuisance calibration while
+  preserving the frozen interval OLS raw predictions, fixed 72-event coverage,
+  and all preregistered point-error scopes?
+
+hypotheses:
+  primary:
+    candidate_id: h6_physical_positive_scale_oof_v1
+    role: sole_primary_treatment
+    raw_estimator: frozen_interval_ols_stage_isolated
+    calibration_model: per_lane_positive_scale_through_origin
+    uncertainty_model: frozen_classic_ols_slope_standard_error_diagnostic_only
+  frozen_control:
+    candidate_id: interval_ols_stage_isolated
+    role: byte_reproduced_h5_retained_point_control
+    calibration_model: per_lane_free_affine
+    source_manifest_path: data/outputs/evidence/utfpr/set01_h5_interval_regression_v1/manifest.json
+    source_manifest_sha256: cf3daf71b27c4bfadf30b970eb22290411196450be676e88c83ef767f204831e
+    source_predictions_sha256: 1826c27e99a949328a8ee209c593f0dc4d1f70127f56a0f772d050502878bf27
+    source_candidate_metrics_sha256: e33acc5401fd450235e39695e1e7a636771ec14792b764fa6cf431a475d88d04
+    source_block_metrics_sha256: c392f26b73f48913a3f917e728d635906d95e27da50fe45273f913d3464d2647
+    source_stratified_metrics_sha256: 3daa2efe1434607c78bc3046546689a6a9e37374ea06389ab27608466e64e812
+  sensitivity_control: null
+
+scientific_separation:
+  h5_status_must_remain: not_admitted
+  h5_rejudgment_forbidden: true
+  hac_deferred_stage: H7
+  hac_in_h6_forbidden: true
+  signed_affine_absolute_residual_route: rejected_post_hoc_contract_relaxation
+  nonnegative_projection_route: forbidden_in_h6
+  point_clipping: forbidden
+
+data_access:
+  development_split: UTFPR_Set01_only
+  set03_access: forbidden
+  set02_set04_set05_access: forbidden
+  tumtraf_access: forbidden
+  infra_3drc_access: forbidden
+  external_feedback_into_utfpr: forbidden
+  forbidden_path_handling: path_strings_only_no_stat_open_hash_resolve_or_traversal
+  lane_source: MetricObservationV2_geometry_lane_id
+  truth_lane_access: forbidden
+  truth_speed_usage:
+    estimator: forbidden
+    eligibility: forbidden
+    oof_training_calibration: allowed
+    evaluation: allowed
+
+frozen_inputs:
+  eligible_truth_count: 101
+  frozen_associated_count: 78
+  common_queue_count: 72
+  structure_measurement_ids_hash: fccfcf7e8b89e84058336968d60e45e4d6e1ae13a37f208d216dd0592648b214
+  observation_cache_hash: 052a7d129531ce3d4d04c6e9a630f926021d69d8a1bfb7a13577349f03ff362a
+  association_hash: 30b86d13f900c8c8c5c40c8a499263d417523877dc6071dc8a3357c3253fc0eb
+  truth_window_hash: c451c1afb00d333bfcc8fb856fd70b0e5322608aaa5eb890d7056d126427d2a9
+  point_calibration_hash: dcdb1f8aa4248c4d8149db8d075c027505d543cfc609a82f6d08f9f6bd749576
+  h5_candidate_grid_hash: d99af01740d9cd127a2175689c9d59b8a4ba33febc06152acbe0614d697b07bf
+  h5_oof_fold_contract_hash: 4d425213cbd95f968809aa65bf9a61989a8225a2afdbfd6cedfef75d1d91b01a
+  h5_calibration_hash: 0f0841f1ac3586a0940fcc1f78fd5f7bbed137e51e748fcc476d22327cd036c8
+  h5_retained_winner_contract_hash: 6fac6d9cf7d076dbc974c458c553693a15d1dc2c0b9f8a1d979b98cab2a83710
+  h5_manifest_sha256: cf3daf71b27c4bfadf30b970eb22290411196450be676e88c83ef767f204831e
+
+structural_conditions:
+  min_samples: 8
+  min_span_s: 0.4
+  min_frame_coverage: 0.5
+  max_source_frame_gap: 20
+  fps: 30.15
+  longitudinal_axis: [0.0, 1.0]
+
+fold_protocol:
+  source: frozen_h5_nested_purged_oof_contract
+  event_time: physical_window_midpoint
+  event_time_formula: (frame_start + frame_end) / (2 * fps)
+  purge_seconds: 5.0
+  blocks:
+    - {block_id: D0, start_s: 0.0, end_s: 60.0, include_end: false}
+    - {block_id: D1, start_s: 60.0, end_s: 120.0, include_end: false}
+    - {block_id: D2, start_s: 120.0, end_s: 180.0, include_end: false}
+    - {block_id: D3, start_s: 180.0, end_s: 229.45, include_end: true}
+  outer: leave_one_frozen_block_out
+  inner: leave_one_outer_training_block_out
+  held_out_policy: evaluate_only
+  frozen_lane_universe: ["1", "2", "3"]
+  lane_universe_source: preregistered_v2_geometry_contract
+  every_outer_training_fold_must_cover_all_frozen_lanes: true
+  every_inner_training_fold_must_cover_all_frozen_lanes: true
+  missing_lane_policy: fail_closed
+  global_scale_fallback: forbidden
+
+positive_scale_contract:
+  unit: lane_within_oof_training_fold
+  input_x: raw_interval_ols_speed_kmh
+  input_y: training_truth_speed_kmh
+  formula: sum_x_times_y_divided_by_sum_x_squared
+  slope_symbol: a_l
+  intercept: 0.0
+  required_training_x: finite_and_strictly_positive
+  required_training_y: finite_and_strictly_positive
+  denominator_requirement: finite_and_strictly_positive
+  fitted_slope_requirement: finite_and_strictly_positive
+  invalid_fit_policy: fail_closed
+  slope_clipping: forbidden
+  shrinkage: 0.0
+  shrinkage_search: forbidden
+  global_or_cross_lane_pooling: forbidden
+  offset_search: forbidden
+  bounds_search: forbidden
+  final_speed_formula: a_l_times_raw_speed
+  final_sigma_formula: a_l_times_raw_classic_ols_sigma
+  affine_or_scale_application_count: exactly_once
+  working_assumption: per_lane_multiplicative_metric_scale_with_correct_physical_zero
+  validity_threat: additive_systematic_bias_or_sparse_lane_fold_support
+
+raw_prediction_invariance:
+  required: true
+  measurement_count: 72
+  fields:
+    - measurement_id
+    - raw_speed_kmh
+    - raw_sigma_kmh
+    - speed_window_frame_start
+    - speed_window_frame_end
+    - speed_window_duration_s
+  comparison: byte_identical_to_h5_interval_ols_stage_isolated_raw_rows
+  mismatch_policy: candidate_invalid_stop
+
+evaluation:
+  fixed_denominator: 72
+  point_metrics:
+    - mae_kmh
+    - rmse_kmh
+    - median_ae_kmh
+    - p95_ae_kmh
+    - signed_bias_kmh
+  required_point_scopes:
+    - pooled
+    - D0
+    - D1
+    - D2
+    - D3
+    - lane_1
+    - mature
+  point_comparator: frozen_interval_ols_stage_isolated_free_affine
+  point_non_degradation_metrics: [mae_kmh, rmse_kmh]
+  point_non_degradation_tolerance: 1.0e-9
+  strict_point_improvement_required: false
+  point_success_required: 72
+  rejection_required: 0
+  failure_required: 0
+  finite_strictly_positive_final_speed_required: 72
+  calibration_failure_required: 0
+  oof_fold_hashes_required: true
+  calibration_hashes_required: true
+
+interval_diagnostics:
+  role: descriptive_not_h6_selection
+  raw_sigma_model: frozen_classic_ols_slope_standard_error
+  same_fold_scale_application_required: true
+  quantiles: [0.50, 0.90]
+  order_statistic: ceil_n_plus_1_times_tau
+  fixed_denominator: 72
+  uncertainty_failure_required_for_complete_diagnostic: 0
+  calibration_failure_required_for_complete_diagnostic: 0
+  report:
+    - p50_fixed_denominator_coverage
+    - p90_fixed_denominator_coverage
+    - p50_mean_width_kmh
+    - p90_mean_width_kmh
+    - uncertainty_failure_count
+    - calibration_failure_count
+    - calibration_sample_count_by_fold
+    - lane_sample_count_by_fold
+  bootstrap_clusters: frozen_blocks_D0_D1_D2_D3
+  bootstrap_iterations: 10000
+  bootstrap_seed: 0
+  allowed_claim: block_purged_empirical_interval_diagnostic
+  interval_model_promotion_claim: forbidden_in_h6
+
+admission:
+  candidate_id: h6_physical_positive_scale_oof_v1
+  all_conditions_required: true
+  conditions:
+    - research_artifact_hashes_complete
+    - raw_prediction_invariance_passed
+    - all_outer_and_inner_training_folds_cover_frozen_lane_universe
+    - point_success_72_of_72
+    - all_final_speeds_finite_and_strictly_positive
+    - pooled_mae_and_rmse_not_worse_than_frozen_control
+    - every_block_mae_and_rmse_not_worse_than_frozen_control
+    - lane_1_mae_and_rmse_not_worse_than_frozen_control
+    - mature_mae_and_rmse_not_worse_than_frozen_control
+    - uncertainty_failure_zero
+    - calibration_failure_zero
+    - all_output_and_fold_hashes_complete
+  admitted_status: admitted_as_retained_point_method
+  not_admitted_status: not_admitted
+  set03_run_authorized_on_h6_admission: false
+  retained_winner_on_admission: h6_physical_positive_scale_oof_v1
+  retained_winner_on_failure: interval_ols_stage_isolated
+
+stop_rules:
+  any_missing_frozen_lane_in_training_fold: stop_and_freeze_negative_result
+  any_invalid_or_non_positive_scale: stop_and_freeze_negative_result
+  raw_prediction_hash_drift: stop_candidate_invalid
+  any_point_scope_degradation: stop_and_freeze_negative_result
+  any_uncertainty_or_calibration_failure: stop_and_freeze_negative_result
+  failure_follow_up_search: forbidden
+  forbidden_follow_ups:
+    - global_scale
+    - shrinkage_grid
+    - affine_offset_restoration
+    - scale_bounds_or_clipping
+    - signed_affine_absolute_residual
+    - nonnegative_prediction_projection
+    - hac_or_bandwidth_search
+    - fold_or_denominator_change
+    - threshold_relaxation
+  set03_on_failure: forbidden
+  set02_set04_set05_access: forbidden
+
+outputs:
+  path: data/outputs/evidence/utfpr/set01_h6_physical_positive_scale_oof_v1
+  required_files:
+    - manifest.json
+    - structure_queue.json
+    - predictions.jsonl
+    - point_metrics.json
+    - block_metrics.json
+    - stratified_metrics.json
+    - interval_diagnostics.json
+    - fold_calibrations.json
+    - lineage_audit.json
+    - ledger.json
+  deterministic_rerun_hashes_required: true

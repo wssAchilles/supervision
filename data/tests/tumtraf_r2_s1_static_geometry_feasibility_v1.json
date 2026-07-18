@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "dataset": "TUMTraf",
+  "subset": "R2_S1",
+  "audit_date": "2026-07-18",
+  "audit_scope": "official_static_geometry_only",
+  "audit_status": "blocked_no_unique_official_longitudinal_axis",
+  "phase_a_authorized": false,
+  "dynamic_reference_accessed_by_this_audit": false,
+  "official_repository": {
+    "owner": "tum-traffic-dataset",
+    "name": "tum-traffic-dataset-dev-kit",
+    "commit": "efa1963dd64277ac9de9251e449bdc1f47e765b1",
+    "license": "MIT",
+    "license_blob_sha": "be589228aaeefc03c864cb568f344b94f54e2a6c"
+  },
+  "reviewed_sources": [
+    {
+      "path": "src/utils/perspective.py",
+      "blob_sha": "134b6f8619623d8fcb67dc32bce1cd491c55e50f",
+      "finding": "project_to_ground intersects camera rays with ground_plane_height=0"
+    },
+    {
+      "path": "src/utils/transformation.py",
+      "blob_sha": "3479d2b189e0f2e1c99c8b5c5855643228acbfb7",
+      "finding": "LiDAR points transformed into s110_base are explicitly placed on z=0"
+    },
+    {
+      "path": "src/map/hd_map.py",
+      "blob_sha": "6629a994a67efe01b911aa7ea05ccca579d545e3",
+      "finding": "the official map exposes position- and road-specific heading candidates, including multiple headings at intersections"
+    },
+    {
+      "path": "calib/s110_camera_basler_south1_8mm.json",
+      "blob_sha": "08fe0ec9e8303c3510f3b232f3b91765a7a143f6",
+      "finding": "official camera intrinsics, extrinsics and projection matrices are available"
+    },
+    {
+      "path": "calib/s110_camera_basler_south2_8mm.json",
+      "blob_sha": "0eb86ee9e1d7bc5aaecad7a5f39506046f2051dc",
+      "finding": "official camera intrinsics, extrinsics and projection matrices are available"
+    }
+  ],
+  "road_plane": {
+    "status": "supported",
+    "coordinate_system": "s110_base",
+    "normal": [0.0, 0.0, 1.0],
+    "offset_m": 0.0
+  },
+  "longitudinal_axis": {
+    "status": "not_defined_as_single_global_axis",
+    "value": null,
+    "reason": "S110 is an intersection and the official HD map models local road headings rather than one global longitudinal direction"
+  },
+  "protocol_decision": {
+    "status": "feasibility_stop",
+    "reason": "the preregistered Phase A requires one official static longitudinal unit vector before camera prediction",
+    "geometry_receipt_may_be_issued": false,
+    "phase_b_may_start": false
+  },
+  "prohibited_derivations": [
+    "derive_axis_from_dynamic_lidar_tracks",
+    "derive_axis_from_reference_speed_or_error",
+    "select_axis_after_external_results"
+  ],
+  "future_stage_requirement": "A lane-heading or route-specific longitudinal model is a new hypothesis and requires literature_review.md, idea_to_code_matrix.md and preregistration.yaml before implementation."
+}

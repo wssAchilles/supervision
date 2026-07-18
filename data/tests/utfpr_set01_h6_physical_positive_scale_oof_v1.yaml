@@ -1,0 +1,196 @@
+schema_version: 1
+config_kind: utfpr_set01_h6_physical_positive_scale_oof_v1
+dataset_id: utfpr
+set_id: Set01
+split: dev
+
+research_gate:
+  literature_review_path: docs/superpowers/evidence/utfpr_h6_physical_positive_scale_oof_v1/literature_review.md
+  literature_review_sha256: 602e5e2c07fa03c9610cd22a99020f1447c655f238e22bedf99a8762d53ed04e
+  idea_to_code_matrix_path: docs/superpowers/evidence/utfpr_h6_physical_positive_scale_oof_v1/idea_to_code_matrix.md
+  idea_to_code_matrix_sha256: 9c3008c1e3f5cb246b9d349b46e32a690427bc77cdccebeb0fd04cd97aa8289e
+  preregistration_path: docs/superpowers/evidence/utfpr_h6_physical_positive_scale_oof_v1/preregistration.yaml
+  preregistration_sha256: bcfd0232b41bf3ccd84334de7b0b028536dd2b2fbd3c7bafe0740fc2e467ac9f
+  status: spec_approved_after_important_rereview
+  implementation_authorized: true
+
+sources:
+  h5_config_path: data/tests/utfpr_set01_h5_interval_regression_v1.yaml
+  h5_config_sha256: 894a66b5b2b8b8d5448aa196fa1e0e904ab5881f9b35b4dacd1108cbff7008f4
+  h5_manifest_path: data/outputs/evidence/utfpr/set01_h5_interval_regression_v1/manifest.json
+  h5_manifest_sha256: cf3daf71b27c4bfadf30b970eb22290411196450be676e88c83ef767f204831e
+  h5_predictions_path: data/outputs/evidence/utfpr/set01_h5_interval_regression_v1/predictions.jsonl
+  h5_predictions_sha256: 1826c27e99a949328a8ee209c593f0dc4d1f70127f56a0f772d050502878bf27
+  h5_candidate_metrics_path: data/outputs/evidence/utfpr/set01_h5_interval_regression_v1/candidate_metrics.json
+  h5_candidate_metrics_sha256: e33acc5401fd450235e39695e1e7a636771ec14792b764fa6cf431a475d88d04
+  h5_block_metrics_path: data/outputs/evidence/utfpr/set01_h5_interval_regression_v1/block_metrics.json
+  h5_block_metrics_sha256: c392f26b73f48913a3f917e728d635906d95e27da50fe45273f913d3464d2647
+  h5_stratified_metrics_path: data/outputs/evidence/utfpr/set01_h5_interval_regression_v1/stratified_metrics.json
+  h5_stratified_metrics_sha256: 3daa2efe1434607c78bc3046546689a6a9e37374ea06389ab27608466e64e812
+
+fixed_queue:
+  eligible_truth_count: 101
+  frozen_associated_count: 78
+  common_queue_count: 72
+  measurement_ids_hash: fccfcf7e8b89e84058336968d60e45e4d6e1ae13a37f208d216dd0592648b214
+
+structural_conditions:
+  min_samples: 8
+  min_span_s: 0.4
+  min_frame_coverage: 0.5
+  max_source_frame_gap: 20
+  fps: 30.15
+  longitudinal_axis: [0.0, 1.0]
+
+frozen_inputs:
+  association_hash: 30b86d13f900c8c8c5c40c8a499263d417523877dc6071dc8a3357c3253fc0eb
+  observation_cache_hash: 052a7d129531ce3d4d04c6e9a630f926021d69d8a1bfb7a13577349f03ff362a
+  truth_window_hash: c451c1afb00d333bfcc8fb856fd70b0e5322608aaa5eb890d7056d126427d2a9
+  point_calibration_hash: dcdb1f8aa4248c4d8149db8d075c027505d543cfc609a82f6d08f9f6bd749576
+  h5_candidate_grid_hash: d99af01740d9cd127a2175689c9d59b8a4ba33febc06152acbe0614d697b07bf
+  h5_oof_fold_contract_hash: 4d425213cbd95f968809aa65bf9a61989a8225a2afdbfd6cedfef75d1d91b01a
+  h5_calibration_hash: 0f0841f1ac3586a0940fcc1f78fd5f7bbed137e51e748fcc476d22327cd036c8
+  h5_retained_winner_contract_hash: 6fac6d9cf7d076dbc974c458c553693a15d1dc2c0b9f8a1d979b98cab2a83710
+  speed_lineage_schema_version: 1
+  stage_boundary_contract_hash: bd3255795e48487bc64bbeba23879789c94fff26a56f383afb15f192e1e96722
+  speed_source_policy: interval_regression_ols
+  h5_manifest_sha256: cf3daf71b27c4bfadf30b970eb22290411196450be676e88c83ef767f204831e
+
+fold_protocol:
+  event_time: physical_window_midpoint
+  event_time_formula: (frame_start + frame_end) / (2 * fps)
+  purge_seconds: 5.0
+  blocks:
+    - {block_id: D0, start_s: 0.0, end_s: 60.0, include_end: false}
+    - {block_id: D1, start_s: 60.0, end_s: 120.0, include_end: false}
+    - {block_id: D2, start_s: 120.0, end_s: 180.0, include_end: false}
+    - {block_id: D3, start_s: 180.0, end_s: 229.45, include_end: true}
+  outer: leave_one_frozen_block_out
+  inner: leave_one_outer_training_block_out
+  held_out_policy: evaluate_only
+  frozen_lane_universe: ["1", "2", "3"]
+  lane_universe_source: preregistered_v2_geometry_contract
+  every_outer_training_fold_must_cover_all_frozen_lanes: true
+  every_inner_training_fold_must_cover_all_frozen_lanes: true
+  missing_lane_policy: fail_closed
+  global_scale_fallback: forbidden
+
+positive_scale_contract:
+  unit: lane_within_oof_training_fold
+  input_x: raw_interval_ols_stage_isolated_speed_kmh
+  input_y: training_truth_speed_kmh
+  formula: sum_x_times_y_divided_by_sum_x_squared
+  slope_symbol: a_l
+  intercept: 0.0
+  required_training_x: finite_and_strictly_positive
+  required_training_y: finite_and_strictly_positive
+  denominator_requirement: finite_and_strictly_positive
+  fitted_slope_requirement: finite_and_strictly_positive
+  invalid_fit_policy: fail_closed
+  slope_clipping: forbidden
+  shrinkage: 0.0
+  shrinkage_search: forbidden
+  global_or_cross_lane_pooling: forbidden
+  offset_search: forbidden
+  bounds_search: forbidden
+  final_speed_formula: a_l_times_raw_speed
+  final_sigma_formula: a_l_times_raw_classic_ols_sigma
+  affine_or_scale_application_count: exactly_once
+
+raw_prediction_invariance:
+  required: true
+  measurement_count: 72
+  reference_artifact_sha256: 1826c27e99a949328a8ee209c593f0dc4d1f70127f56a0f772d050502878bf27
+  reference_candidate_id: interval_ols_stage_isolated
+  projection_hash_algorithm: canonical_json_sha256_v1
+  projection_sha256: 5cd613644be1747d8ae89dc864ba43363d5d09eb73820fff666f6b66e9cc9bff
+  normalized_excluded_fields: [candidate_id, final_speed_kmh]
+  fields:
+    - dataset_id
+    - clip
+    - camera_id
+    - measurement_id
+    - frame_start
+    - frame_end
+    - tracker_id
+    - component_id
+    - status
+    - reason
+    - lane_id
+    - raw_speed_kmh
+    - raw_sigma_kmh
+    - raw_estimator
+    - point_calibration_hash
+    - sample_count
+    - uncertainty_status
+    - uncertainty_reason
+    - covariance_wls_diagnostics
+    - speed_source_counts
+  comparison: canonical_projection_byte_identical_to_verified_h5_raw_rows
+  mismatch_policy: candidate_invalid_stop
+
+evaluation:
+  candidate_id: h6_physical_positive_scale_oof_v1
+  fixed_denominator: 72
+  point_metrics: [mae_kmh, rmse_kmh, median_ae_kmh, p95_ae_kmh, signed_bias_kmh]
+  required_point_scopes: [pooled, D0, D1, D2, D3, lane_1, mature]
+  point_comparator: frozen_interval_ols_stage_isolated_free_affine
+  point_non_degradation_metrics: [mae_kmh, rmse_kmh]
+  point_non_degradation_tolerance: 1.0e-9
+  strict_point_improvement_required: false
+  point_success_required: 72
+  rejection_required: 0
+  failure_required: 0
+  finite_strictly_positive_final_speed_required: 72
+  calibration_failure_required: 0
+  oof_fold_hashes_required: true
+  calibration_hashes_required: true
+
+interval_diagnostics:
+  role: descriptive_not_h6_selection
+  raw_sigma_model: frozen_classic_ols_slope_standard_error
+  same_fold_scale_application_required: true
+  quantiles: [0.50, 0.90]
+  order_statistic: ceil_n_plus_1_times_tau
+  fixed_denominator: 72
+  uncertainty_failure_required_for_complete_diagnostic: 0
+  calibration_failure_required_for_complete_diagnostic: 0
+  bootstrap_clusters: frozen_blocks_D0_D1_D2_D3
+  bootstrap_iterations: 10000
+  bootstrap_seed: 0
+  allowed_claim: block_purged_empirical_interval_diagnostic
+  interval_model_promotion_claim: forbidden_in_h6
+
+admission:
+  candidate_id: h6_physical_positive_scale_oof_v1
+  all_conditions_required: true
+  admitted_status: admitted_as_retained_point_method
+  not_admitted_status: not_admitted
+  set03_run_authorized_on_h6_admission: false
+  retained_winner_on_admission: h6_physical_positive_scale_oof_v1
+  retained_winner_on_failure: interval_ols_stage_isolated
+
+stop_rules:
+  any_missing_frozen_lane_in_training_fold: stop_and_freeze_negative_result
+  any_invalid_or_non_positive_scale: stop_and_freeze_negative_result
+  raw_prediction_hash_drift: stop_candidate_invalid
+  any_point_scope_degradation: stop_and_freeze_negative_result
+  any_uncertainty_or_calibration_failure: stop_and_freeze_negative_result
+  failure_follow_up_search: forbidden
+  set03_on_failure: forbidden
+  set02_set04_set05_access: forbidden
+
+outputs:
+  path: data/outputs/evidence/utfpr/set01_h6_physical_positive_scale_oof_v1
+  required_files:
+    - manifest.json
+    - structure_queue.json
+    - predictions.jsonl
+    - point_metrics.json
+    - block_metrics.json
+    - stratified_metrics.json
+    - interval_diagnostics.json
+    - fold_calibrations.json
+    - lineage_audit.json
+    - ledger.json
+  deterministic_rerun_hashes_required: true

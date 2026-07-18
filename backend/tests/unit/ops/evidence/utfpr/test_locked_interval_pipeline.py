@@ -115,7 +115,9 @@ def _fixture(
         (config_dir / name).write_bytes((source_root / "data/tests" / name).read_bytes())
     contract_source_path = config_dir / "utfpr_locked_interval_execution_v1.yaml"
     contract = LockedIntervalExecutionContract.from_yaml(contract_source_path)
-    model_path = Path(__file__).resolve().parents[8] / "yolo11n.pt"
+    model_path = source_root / "yolo11n.pt"
+    if not model_path.is_file() and source_root.parent.name == ".worktrees":
+        model_path = source_root.parents[1] / "yolo11n.pt"
 
     bindings = contract.test_sets[set_id]
     video_binding = bindings["video"]

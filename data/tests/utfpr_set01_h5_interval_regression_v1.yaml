@@ -1,0 +1,159 @@
+schema_version: 1
+config_kind: utfpr_set01_h5_interval_regression
+dataset_id: utfpr
+set_id: Set01
+split: dev
+
+inputs:
+  bundle_manifest_path: data/cache/evidence/utfpr/Set01/pilot_bundle_protocol_v3_dev_v1/bundle_manifest.json
+  bundle_manifest_sha256: b4c4246ea37aad142f6bf1edfc377757a32d602217951a98c3464e23247de20f
+  truth_events_path: data/cache/evidence/utfpr/Set01/pilot_bundle_protocol_v3_dev_v1/truth_events.csv
+  truth_events_sha256: 56923c408f78493d130bf8cc6b2bf48c766b0bdbc1a4e17821378863a78d5ade
+  associations_path: data/cache/evidence/utfpr/Set01/pilot_bundle_protocol_v3_dev_v1/associations.csv
+  associations_sha256: 7418a31e6cdde69fca448d37cd0a3aa1a49fd490f2b87a84eec30dbc3651809f
+  association_artifact_hash: 30b86d13f900c8c8c5c40c8a499263d417523877dc6071dc8a3357c3253fc0eb
+  metric_cache_path: data/cache/evidence/utfpr/Set01/metric_observation_v2_v1
+  metric_cache_manifest_sha256: 2e0ddbb8a88b0effb113db3ca283fcadba005a379b6d970a2467b3fe1072e439
+  metric_observation_rows_sha256: fcbd8005cef95359c2698fd19d890600f06dc7262e90457a6f12ef46b37c163a
+  metric_cache_hash: 052a7d129531ce3d4d04c6e9a630f926021d69d8a1bfb7a13577349f03ff362a
+  metric_observation_projection_hash: 6c01161f5e1006d5d99c1bbb8ee88e3cedb089ae65468a2d12e795263d2a9f75
+  point_calibration_path: data/outputs/evidence/utfpr/set01_point_calibration_replay/point_calibration.json
+  point_calibration_sha256: 9e40d2d16076f835ec50bb446449ea069d01c5fa3ea5e4dc24d8139fa8a15280
+  point_calibration_hash: dcdb1f8aa4248c4d8149db8d075c027505d543cfc609a82f6d08f9f6bd749576
+  local_asset_receipt_path: data/cache/evidence/local_sync/main_1a31d7c_set01_only_v1/manifest.json
+  local_asset_receipt_sha256: d99cdf92c139e8f833d24ec87e77e0ab3e2102f3f51bc8b1c654e906899a969e
+  local_asset_set_hash: 7f80b8d15126fe3e887ac6a88494832eb82e753ef78b964de8c46b13e4aeca7e
+
+fixed_queue:
+  eligible_truth_count: 101
+  frozen_associated_count: 78
+  common_cohort_count: 72
+  measurement_ids_hash: fccfcf7e8b89e84058336968d60e45e4d6e1ae13a37f208d216dd0592648b214
+
+structural_conditions:
+  min_samples: 8
+  min_span_s: 0.4
+  min_frame_coverage: 0.5
+  max_source_frame_gap: 20
+  fps: 30.15
+  longitudinal_axis: [0.0, 1.0]
+
+candidate_protocol:
+  namespace: utfpr_h5_interval_regression_v1
+  candidate_grid_hash_algorithm: canonical_json_sha256_v1
+  candidate_grid_hash: d99af01740d9cd127a2175689c9d59b8a4ba33febc06152acbe0614d697b07bf
+  candidates:
+    - candidate_id: baseline_regression
+      interval_method: null
+      raw_estimator: stage_isolated_raw_position_window_median
+      huber_delta: null
+      covariance_floor_m2: null
+      raw_sigma_policy: stage_isolated_delta_method
+      promotion_role: baseline
+      retained_eligible: true
+    - candidate_id: interval_ols_stage_isolated
+      interval_method: ols
+      raw_estimator: interval_longitudinal_regression
+      huber_delta: null
+      covariance_floor_m2: null
+      raw_sigma_policy: residual_slope_standard_error
+      promotion_role: comparator
+      retained_eligible: true
+    - candidate_id: interval_huber_delta0.2
+      interval_method: huber
+      raw_estimator: interval_longitudinal_regression
+      huber_delta: 0.2
+      covariance_floor_m2: null
+      raw_sigma_policy: unavailable
+      promotion_role: sensitivity_only
+      retained_eligible: false
+    - candidate_id: h5_covariance_wls_floor0.01
+      interval_method: covariance_wls
+      raw_estimator: interval_longitudinal_regression
+      huber_delta: null
+      covariance_floor_m2: 0.01
+      raw_sigma_policy: known_covariance_s_tt
+      promotion_role: primary
+      retained_eligible: true
+  primary_candidate_id: h5_covariance_wls_floor0.01
+  sensitivity_candidate_id: interval_huber_delta0.2
+  observation_covariance_assumption: independent_working_covariance_with_temporal_dependence_diagnostic
+  legacy_27_candidate_grid_hash: 223f40737bcdd986b9b4b17b9943c065b65baa9953da7f5b9c8f05b5530c7eec
+  legacy_19_candidate_grid_hash: 72117ad8689d9ba57de24676071eaa90fab4c78bf319f4afcd4727f4dadc2dfd
+  stage_boundary_contract_hash: bd3255795e48487bc64bbeba23879789c94fff26a56f383afb15f192e1e96722
+  raw_speed_policy: all_candidates_unscaled_then_fold_affine_once
+  frozen_point_calibration_parameters_applied: false
+  point_calibration_role: affine_contract_and_historical_comparability_only
+
+fold_protocol:
+  event_time: physical_window_midpoint
+  event_time_formula: (frame_start + frame_end) / (2 * fps)
+  purge_seconds: 5.0
+  blocks:
+    - {block_id: D0, start_s: 0.0, end_s: 60.0, include_end: false}
+    - {block_id: D1, start_s: 60.0, end_s: 120.0, include_end: false}
+    - {block_id: D2, start_s: 120.0, end_s: 180.0, include_end: false}
+    - {block_id: D3, start_s: 180.0, end_s: 229.45, include_end: true}
+  outer: leave_one_frozen_block_out
+  inner: leave_one_outer_training_block_out
+  inner_score_policy: cross_fitted_affine_scores_only
+  outer_affine_policy: fit_on_complete_purged_outer_training
+  held_out_policy: evaluate_only
+
+residual_protocol:
+  applicable_candidate_id: h5_covariance_wls_floor0.01
+  fit_unit: measurement_event
+  aggregation: sum_event_q_and_degrees_of_freedom
+  pooled_refit_forbidden: true
+  chi_square_reference: two_sided_working_model
+  alpha: 0.01
+  lower_tail_probability: 0.005
+  upper_tail_probability: 0.995
+  bounds_inclusive: true
+  non_positive_degrees_of_freedom: fail
+  effective_n_formula: square_sum_weights_over_sum_squared_weights
+  max_weight_share_formula: max_weight_over_sum_weights
+  floor_hit_rate_formula: count_raw_variance_strictly_below_floor_over_n
+
+calibration_protocol:
+  split: set01_four_frozen_blocks_nested_purged_oof
+  quantiles: [0.50, 0.90]
+  order_statistic: ceil_n_plus_1_times_tau
+  quantile_value: sorted_finite_scores_index_k_minus_1
+  interval_radius: quantile_value_times_final_sigma
+  interval_lower: final_speed_minus_interval_radius
+  interval_upper: final_speed_plus_interval_radius
+  interval_clipping: none
+  interval_width: interval_upper_minus_interval_lower
+  mean_width: arithmetic_mean_over_fixed_denominator_when_all_intervals_available_else_null
+  fixed_denominator: 72
+  bootstrap_clusters: frozen_blocks_D0_D1_D2_D3
+  bootstrap_iterations: 10000
+  bootstrap_seed: 0
+
+promotion_protocol:
+  failure_gate_candidate_id: h5_covariance_wls_floor0.01
+  baseline_candidate_id: baseline_regression
+  interval_comparator_candidate_id: interval_ols_stage_isolated
+  fixed_historical_baseline_mae_kmh: 1.055941
+  fixed_historical_baseline_rmse_kmh: 1.326043
+  historical_baseline_scope: pooled
+  historical_baseline_rule: h5_admission_and_ols_retention_must_not_exceed
+  h5_oof_baseline_rule: pooled_blocks_lane1_mature_must_not_exceed
+  required_point_scopes: [pooled, D0, D1, D2, D3, lane_1, mature]
+  point_metric_tolerance: 1.0e-9
+  point_strict_improvement_tolerance: 1.0e-9
+  point_success_required: 72
+  uncertainty_failure_required: 0
+  calibration_failure_required: 0
+  huber_interval_status: not_applicable
+  incomplete_ols_interval_pareto_status: undefined
+  p50_minimum_count: 35
+  p90_minimum_count: 64
+  interval_pareto_tolerance: 1.0e-9
+  huber_retained_winner_forbidden: true
+  output_hashes_required: true
+  set03_requires_admission: true
+  h5_set03_is_controlled_non_blind: true
+
+output_path: data/outputs/evidence/utfpr/set01_h5_interval_regression_v1

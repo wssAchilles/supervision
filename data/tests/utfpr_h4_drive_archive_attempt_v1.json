@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "artifact_kind": "utfpr_h4_drive_archive_attempt",
+  "local_archive_receipt_path": "data/tests/utfpr_h4_local_archive_receipt_v1.json",
+  "local_archive_receipt_sha256": "5a7cd01197d30490e14a51699f4e1c047bbe68535cbede5ff16699edaa51799a",
+  "archive": {
+    "content_addressed_name": "utfpr_h4_drive_archive_v1_64c2d13dfbe86b27d56760823beea1fb0570367c55e4434961d1f4bfa56c822e.zip",
+    "sha256": "64c2d13dfbe86b27d56760823beea1fb0570367c55e4434961d1f4bfa56c822e",
+    "size": 11207938
+  },
+  "folder_id": "1HPCruFrPWiiVRfatXH8Am8NIatKRBykg",
+  "user_upload_authorized": true,
+  "upload_process_started": false,
+  "drive_write_performed": false,
+  "remote_verification_status": "not_performed",
+  "status": "blocked_by_environment_policy",
+  "original_data_touched": false,
+  "attempted_at": "2026-07-18T15:22:55+08:00"
+}

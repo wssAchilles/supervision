@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "artifact_kind": "utfpr_h5_set01_drive_archive_receipt",
+  "dataset_id": "utfpr",
+  "set_id": "Set01",
+  "source_commit": "b3177e0c02b75a87ebd80bc4bc501c1035c42b1c",
+  "result_document_commit": "36bdeaa",
+  "drive_folder_id": "1gNN09XWocVQmmUoIjON7IaK23UaeAUFN",
+  "archive": {
+    "name": "utfpr_h5_set01_archive_v1_15e43b0f4b388bdaa6b529e402a831a613c747eceb70e15c41fc56e20534d3f5.zip",
+    "file_id": "1l91MHNvYi9BeQbW0D9VEIS43ZE6lAFks",
+    "size_bytes": 56690,
+    "drive_md5": "4581399bb9e388713d18a2246a28a064",
+    "sha256": "15e43b0f4b388bdaa6b529e402a831a613c747eceb70e15c41fc56e20534d3f5"
+  },
+  "sha256_sidecar": {
+    "name": "utfpr_h5_set01_archive_v1_15e43b0f4b388bdaa6b529e402a831a613c747eceb70e15c41fc56e20534d3f5.zip.sha256",
+    "file_id": "1mzowh2h39m3CKAyCJApUc4x9KUQvbDtP",
+    "size_bytes": 161,
+    "drive_md5": "32a0a5d255d5516acc77c14ddda8432e",
+    "sha256": "673be1780bf2a4962842e8c1147699ccb28ea5a6a7cbaa35f958422432156f6d"
+  },
+  "members": [
+    "data/outputs/evidence/utfpr/set01_h5_interval_regression_v1/",
+    "data/tests/utfpr_set01_h5_interval_regression_v1.yaml",
+    "data/tests/utfpr_h4_drive_archive_receipt_v1.json",
+    "docs/superpowers/evidence/2026-07-18-utfpr-h5-covariance-aware-interval-regression-preregistration.md",
+    "docs/superpowers/evidence/2026-07-18-utfpr-h5-set01-result.md"
+  ],
+  "upload_process_started": true,
+  "drive_write_performed": true,
+  "remote_verification_status": "passed",
+  "download_verification": "size_drive_md5_and_sha256_passed",
+  "original_video_or_xml_touched": false,
+  "set02_set03_set04_set05_touched": false,
+  "promotion_status": "not_admitted",
+  "retained_winner_candidate_id": "interval_ols_stage_isolated",
+  "may_trigger_set03": false
+}

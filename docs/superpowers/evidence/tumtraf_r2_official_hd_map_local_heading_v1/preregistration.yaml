@@ -1,0 +1,362 @@
+schema_version: 1
+artifact_kind: tumtraf_algorithm_stage_preregistration
+stage_id: tumtraf_r2_official_hd_map_local_heading_v1
+namespace: tumtraf_r2_official_hd_map_local_heading_v1
+preregistered_at: "2026-07-19"
+status: research_gate_pending_spec_review
+implementation_authorized: false
+dynamic_reference_access_authorized: false
+phase_a_authorized: false
+
+research_gate:
+  policy_path: docs/superpowers/specs/2026-07-18-algorithm-stage-research-gate.md
+  policy_sha256: 2f4807a5f342e7e442e548a88621d583d539ed6a96c7b9a225f7a210743bb2b0
+  literature_review_path: docs/superpowers/evidence/tumtraf_r2_official_hd_map_local_heading_v1/literature_review.md
+  literature_review_sha256: a7c3247b29d20a950d90ea545fab747db6da2b84f06cba570a64ef5f67c4f413
+  idea_to_code_matrix_path: docs/superpowers/evidence/tumtraf_r2_official_hd_map_local_heading_v1/idea_to_code_matrix.md
+  idea_to_code_matrix_sha256: 9f5fa2220039199a4b8d55ce1cc827e1824a3f268082ed5aacb47c2bfc84fc1d
+  required_before_implementation: true
+  required_before_dynamic_reference_access: true
+  review_status: pending
+  implementation_requires_spec_review: true
+
+frozen_utfpr_handoff:
+  source_contract_kind: utfpr_h5_interval_regression_v1
+  source_commit: b3177e0c02b75a87ebd80bc4bc501c1035c42b1c
+  manifest_sha256: cf3daf71b27c4bfadf30b970eb22290411196450be676e88c83ef767f204831e
+  ledger_sha256: b637d240f9aea4a4cc29aa3a0521a7791fe58d005058e0888c582cde0ef28886
+  drive_receipt_sha256: 81a1ada1438d69b28c7cbe6a74e0a1534cc0d8e80915a9edc0389fa471a885da
+  candidate_namespace: utfpr_h5_interval_regression_v1
+  candidate_grid_hash: d99af01740d9cd127a2175689c9d59b8a4ba33febc06152acbe0614d697b07bf
+  promotion_status: not_admitted
+  retained_winner_candidate_id: interval_ols_stage_isolated
+  retained_winner_contract_hash: 6fac6d9cf7d076dbc974c458c553693a15d1dc2c0b9f8a1d979b98cab2a83710
+  may_trigger_set03: false
+  h5_rejudgment_forbidden: true
+
+legacy_geometry_stop_binding:
+  feasibility_receipt_path: data/tests/tumtraf_r2_s1_static_geometry_feasibility_v1.json
+  feasibility_receipt_sha256: 9b50bb0dde0d3214fe9c87bbce3f7c914edd40c88a1567c2f12c140f0df086d3
+  required_status: blocked_no_unique_official_longitudinal_axis
+  required_phase_a_authorized: false
+  required_longitudinal_axis: null
+  forged_global_axis_receipt_policy: reject_before_any_dynamic_read
+
+legacy_external_contract_binding:
+  config_path: data/tests/tumtraf_r2_s1_external_validation_v1.yaml
+  config_sha256: a1a1c9fe1dc40401c8400c22413538ba8ca477f934f2f7bf232cfd6395f72196
+  source_asset_contract:
+    pilot_config_sha256: c66239e28d70ff18fed7e4c1707baf322907151b8d1041e486256612a2d04838
+    asset_manifest_sha256: beb22b31d0bd8f25382edb98b3fbc7b112c3a011fe416726b26d769723e26031
+    reference_inventory_manifest_sha256: 9b31820ed68878c796e59bccc3fd3e86a54cb9fc7b0f23b8f387fc6caf6d7ec2
+    camera_linkage_audit_sha256: bbcacb53c615dbb4d64986a2c673173f6ef41518d9c10989efb850ebeac69072
+  exact_digest_check_required: true
+
+research_question: >-
+  Can a road-specific geometric tangent derived only from the pinned official TUM Traffic HD map
+  replace the invalid global longitudinal axis for TUMTraf R2, while preserving a fixed,
+  GT-blind prediction seal and an auditable rejection state for map ambiguity?
+
+hypotheses:
+  primary:
+    candidate_id: tumtraf_r2_official_hd_map_local_heading_v1
+    role: sole_primary_treatment
+    estimator: frozen_retained_interval_ols_core
+    geometry: official_hd_map_local_tangent_cumulative_coordinate
+    calibration: identity_affine_no_reference_fit
+    promotion_eligible: true
+  sensitivity_control:
+    candidate_id: tumtraf_r2_official_hd_map_midpoint_tangent_diagnostic_v1
+    role: non_promoting_sensitivity_only
+    estimator: frozen_retained_interval_ols_core
+    geometry: unique_heading_at_source_window_midpoint
+    calibration: identity_affine_no_reference_fit
+    promotion_eligible: false
+    may_change_primary: false
+
+official_static_inputs:
+  repository: https://github.com/tum-traffic-dataset/tum-traffic-dataset-dev-kit
+  pinned_commit: efa1963dd64277ac9de9251e449bdc1f47e765b1
+  license: MIT
+  map_code:
+    path: src/map/hd_map.py
+    git_blob_sha1: 6629a994a67efe01b911aa7ea05ccca579d545e3
+    sha256: 41030479d4199de3487fee15b7235098e561a8e20be3500e53cbf47a4225e7cc
+  map_archive:
+    path: src/map/map.zip
+    git_blob_sha1: ac87c3c67d99b7c24e9194b2d884e6501e401cc7
+    size_bytes: 6802813
+    sha256: 08a90aee654aadcdca6b60e3876aaa55b1130d0502d92c1517ccec6b1497db91
+    zip_members: [lane_samples.json]
+    zip_crc_status: passed
+  lane_samples:
+    member: lane_samples.json
+    uncompressed_size_bytes: 47960649
+    sha256: c0bcee6c52a5e8256d89ac27fe30a03c8680c9e05752d7dd1e25a6995cce3ecd
+    static_counts:
+      roads: 368
+      lane_sections: 1807
+      lane_polylines: 12768
+      samples: 229345
+  transform:
+    function: load_map_for_local_frame
+    local_frame: s110_base
+    zero_plane: true
+  heading_implementation:
+    class: HeadingGridSet
+    lookup_resolution_m: 0.1
+    max_cam_distance_m: 200.0
+    filter_by_fov: true
+    heading_overrides_frozen: true
+    lookup_neighbor_semantics: pinned_three_diagonal_advanced_index_behavior
+    lookup_comment_9_patch_mismatch: recorded_and_tested
+    lookup_angle_wrap: no_implicit_wrap; cross_pi_cluster_is_rejection
+    histogram_ordering: do_not_use_first_item; select_unique_max_or_reject
+  provenance_limits:
+    xodr_source_in_pinned_tree: unavailable
+    claim_scope: pinned_map_bytes_and_official_code_only
+    independent_xodr_reconstruction: forbidden
+
+data_access:
+  allowed_now:
+    - source code and YAML path strings
+    - pinned official static dev-kit code, map archive and static calibration metadata
+  forbidden_now:
+    - TUMTraf videos
+    - TUMTraf images
+    - TUMTraf OpenLABEL or LiDAR trajectories
+    - TUMTraf reference speed, lane labels or experiment results
+    - UTFPR Set03/Set02/Set04/Set05 files, caches or results
+  forbidden_path_policy: path_strings_only_no_stat_open_hash_extract_parse_or_resolve
+  original_asset_policy: immutable_no_overwrite_move_rename_or_delete
+  external_feedback_into_utfpr: forbidden
+  camera_source_integrity:
+    inventory_path: data/outputs/evidence/tumtraf/r2_s1_camera_linkage_audit_v4.json
+    inventory_sha256: bbcacb53c615dbb4d64986a2c673173f6ef41518d9c10989efb850ebeac69072
+    image_path_root: tumtraf/R2/R2_S1/a9_dataset_r02_s01
+    path_size_sha256_must_match_inventory: true
+    arbitrary_repo_relative_images: forbidden
+
+geometry_freeze:
+  receipt_path: data/tests/tumtraf_r2_official_hd_map_local_heading_geometry_freeze_receipt_v1.json
+  receipt_required_before_phase_a: true
+  source: official_static_map_and_camera_calibration_only
+  reference_derived: false
+  receipt_sha256: null
+  receipt_sha256_required_before_phase_a: true
+  global_longitudinal_axis: null
+  road_plane:
+    coordinate_system: s110_base
+    normal: [0.0, 0.0, 1.0]
+    offset_m: 0.0
+  required_hashes:
+    map_code_sha256: 41030479d4199de3487fee15b7235098e561a8e20be3500e53cbf47a4225e7cc
+    map_archive_sha256: 08a90aee654aadcdca6b60e3876aaa55b1130d0502d92c1517ccec6b1497db91
+    lane_samples_sha256: c0bcee6c52a5e8256d89ac27fe30a03c8680c9e05752d7dd1e25a6995cce3ecd
+    camera_calibration:
+      - path: calib/s110_camera_basler_south1_8mm.json
+        git_blob_sha1: 08fe0ec9e8303c3510f3b232f3b91765a7a143f6
+        size_bytes: 2455
+        sha256: 39aff2b1716e9bd22bbc6fcac94aadfd45144243e5860b47eb68aebb78dc8f1a
+      - path: calib/s110_camera_basler_south2_8mm.json
+        git_blob_sha1: 0eb86ee1e9d7bc5aaecad7a5f39506046f2051dc
+        size_bytes: 2862
+        sha256: 2de9d5f7a859e71448a05693a1666275206a04bdfe81eb6cc81dc3f3ddb0bab5
+  unresolved_until_receipt:
+    - camera_static_calibration_hashes
+    - canonical_map_transform_hash
+    - heading_lookup_contract_hash
+    - projection_gate_hash
+  config_provenance:
+    strict_loader_required: true
+    direct_dataclass_construction_forbidden: true
+    frozen_config_sha256: null
+    receipt_sha256_must_match_frozen_config: true
+
+mathematical_contract:
+  source_observation: >-
+    A GT-blind camera observation with ground contact point p_i in s110_base and actual image
+    timestamp t_i in seconds. No reference field participates in this construction.
+  candidate_resolution: >-
+    Query the pinned official HeadingGridSet for every source point in the event. Preserve road
+    IDs and heading clusters. Accept only when the complete set of road IDs with any hit has
+    cardinality exactly one, every source point has complete coverage, every point has one heading
+    cluster, and the tangent orientation is finite and continuous. Any second road, tie, multiple
+    cluster, missing coverage or undefined tangent sum is a rejection state; no lower-hit road is
+    silently discarded.
+  static_failure_behavior: >-
+    Empty visible sections, degenerate map triangles, one-sample polylines, out-of-grid points,
+    non-finite headings, lookup angle-wrap ambiguity, and any official lookup hash mismatch become
+    explicit geometry rejection reasons. They must not become a default global axis, a nearest-road
+    guess, or a truth-derived fallback.
+  heading_cluster_contract:
+    official_split_rule: absolute_linear_difference_greater_than_pi_over_2
+    angle_wrap: forbidden
+    window_cluster_count: exactly_one
+    cross_observation_cluster_change: rejection
+    floating_point_serialization: canonical_json_float_v1
+    lane_or_route_identity_claim: forbidden_without_explicit_static_lane_match
+  observation_contract:
+    point_source: gt_blind_bytetrack_bottom_center_ground_plane_intersection
+    camera_calibration_source: pinned_official_static_calibration
+    ground_plane: z_equals_zero_in_s110_base
+    source_order: detector_source_frame_order
+    synthetic_gap_points: forbidden
+    truth_lane_or_reference_projection: forbidden
+    projection_equation: >-
+      r_cam = inv(K) @ [pixel_x, pixel_y, 1]; r_base = R_base_cam @ r_cam; p = o_base + lambda*r_base;
+      lambda = -(n dot o_base + plane_offset) / (n dot r_base). Reject non-finite lambda, lambda <= 0,
+      incidence abs(n dot normalize(r_base)) < 0.01, distance > 300m, or cond(K) > 1e6.
+    projection_gate_hash: null
+  orientation_rule: >-
+    Treat the map output as an unoriented geometric tangent, not a directed travel heading. Choose
+    a canonical sign for the first tangent by lexicographic rule (positive x component, or positive
+    y when x is zero), then align each later unit tangent to the previous tangent by a non-negative
+    dot product. Truth cannot choose the sign. Signed bias is defined only on positive speed
+    magnitudes and never interpreted as travel direction.
+  cumulative_coordinate: >-
+    s_0=0; for i>0, s_i=s_{i-1}+dot(normalize(u_{i-1}+u_i), p_i-p_{i-1}). If the tangent sum is
+    zero or non-finite, reject the event. This is a local curvilinear coordinate, not a global axis.
+  speed_kernel: >-
+    raw_speed_kmh = 3.6 * abs(OLS_slope(t_i, s_i)); final_speed_kmh = raw_speed_kmh. Use the
+    frozen retained interval OLS structure and actual camera timestamps; no UTFPR FPS, lane
+    affine, truth refit, reference speed, or post-hoc scale.
+  structural_conditions:
+    min_samples: 8
+    min_span_s: 0.4
+    min_frame_coverage: 0.5
+    max_source_frame_gap: 20
+  timestamp_policy: actual_camera_timestamp_per_stream
+  timestamp_order_policy: preserve_source_frame_order_and_reject_non_increasing
+  timestamp_sorting: forbidden
+  timestamp_deduplication: forbidden
+  frame_coverage_formula: unique_source_frames / (max_frame_index - min_frame_index + 1)
+  source_gap_formula: max_adjacent_frame_index_difference
+  interval_uncertainty: unavailable_until_separate_external_contract
+
+phase_separation:
+  phase_a:
+    name: camera_only_prediction_seal
+    reads: [camera_images, image_filename_nanosecond_timestamps, static_geometry, static_hd_map]
+    forbidden: [reference_trajectory, reference_speed, reference_lane, lidar_uuid, reference_association]
+    output_must_exclude_reference_fields: true
+  phase_b:
+    name: association_and_evaluation
+    allowed_only_after: phase_a_no_replace_prediction_seal_and_geometry_receipt_and_approved_gate
+    required_gate_state:
+      research_gate_review_status: approved
+      implementation_authorized: true
+      frozen_config_sha256: non_null
+      geometry_receipt_sha256: non_null
+      legacy_feasibility_stop_binding: verified
+    association_contract:
+      path: data/tests/tumtraf_r2_s1_association_contract_v1.yaml
+      sha256: null
+      must_be_frozen_before_phase_b: true
+      missing_or_unhashed_policy: stop_before_dynamic_reference
+      time_overlap_rule: closed_intervals_with_positive_duration_no_tolerance
+      spatial_rule: frozen_contract_only_no_result_tuned_threshold
+      one_to_one_rule: deterministic_sorted_min_cost_with_exact_tie_rejection
+      reference_sources_must_be_nonempty_and_inventory_bound: true
+      reference_source_path_size_sha256_must_match: true
+    association_uses: [time_overlap, spatial_compatibility]
+    reference_speed_for_association: false
+    reference_speed_for_eligibility: false
+
+evaluation:
+  subset: R2_S1_only
+  reference_description: lidar_annotation_derived_reference_speed
+  per_camera_stream: true
+  camera_streams:
+    - s110_camera_basler_south1_8mm
+    - s110_camera_basler_south2_8mm
+  source_inventory_manifest:
+    path: data/outputs/evidence/tumtraf/r2_s1_reference_inventory_v3/manifest.json
+    sha256: 9b31820ed68878c796e59bccc3fd3e86a54cb9fc7b0f23b8f387fc6caf6d7ec2
+    dynamic_read_stage: phase_b_only
+  fixed_denominator: true
+  source_event_set: >-
+    E_ref is the deterministic set of R2_S1 reference inventory events passing the already
+    versioned source quality contract, restricted to the two preregistered camera streams, before
+    any prediction result is read. N_ref = |E_ref| and is frozen in the Phase B manifest.
+  denominator_formula: >-
+    N_ref = N_unmatched + N_ambiguous + N_associated; N_associated = N_point_success + N_rejected
+    + N_failed. Every event in E_ref appears in exactly one term; no term is removed after seeing
+    the prediction or error.
+  category_rules:
+    unmatched: no one-to-one camera/reference association under frozen time-and-space rules
+    ambiguous: more than one compatible association remains after frozen rules
+    rejected: associated event fails a preregistered geometry or structural gate
+    failed: associated event reaches the runner but has a non-recoverable numerical/runtime error
+    point_success: associated event with finite frozen OLS speed and complete source support
+  fixed_denominator_coverage: point_success / N_ref
+  manual_audit_sampling: >-
+    Sort frozen association IDs by canonical UTF-8 byte order of their SHA256 and select the first
+    ten associated IDs per camera stream before reading prediction errors; never sample by result.
+  metrics:
+    - point_success
+    - rejection
+    - failure
+    - fixed_denominator_coverage
+    - mae_kmh
+    - rmse_kmh
+    - median_ae_kmh
+    - p95_ae_kmh
+    - signed_bias_kmh
+  bootstrap:
+    unit: complete_60_second_time_block
+    iterations: 10000
+    seed: 0
+  manual_audit:
+    samples_per_camera: 10
+    report: actual_x_over_n_and_wilson_95_ci
+  no_cross_dataset_mae: true
+
+admission:
+  all_conditions_required: true
+  conditions:
+    - geometry_receipt_is_reproducible_and_reference_derived_false
+    - phase_a_seal_precedes_any_dynamic_reference_read
+    - primary_geometry_rejection_states_are_explicit
+    - no_reference_field_in_prediction_cache_or_hash
+    - per_camera_point_success_at_least_30_for_external_point_claim
+    - no_repeated_association_errors_in_manual_audit
+    - reference_sources_are_inventory_bound_and_nonempty
+  h5_or_utfpr_effect: forbidden
+  set03_trigger: forbidden_by_this_stage
+
+stop_rules:
+  - static_map_or_transform_hash_mismatch
+  - official_lookup_semantics_or_golden_hash_mismatch
+  - missing_xodr_provenance_if_independent_map_claim_is_required
+  - missing_static_calibration_or_geometry_receipt
+  - missing_projection_gate_hash
+  - missing_or_unhashed_association_contract
+  - multiple_roads_or_heading_clusters
+  - missing_map_coverage_or_nonfinite_tangent
+  - dynamic_reference_access_before_phase_a_seal
+  - phase_a_reference_field_or_hash_contamination
+  - per_camera_point_success_below_30
+  - repeated_manual_association_error
+  - any_failed_gate_freezes_negative_feasibility_result
+  - no_parameter_grid_expansion_after_failure
+  - admitted_success_does_not_authorize_method_or_threshold_tuning
+  - external_results_cannot_select_or_replace_the_primary_candidate
+
+outputs:
+  directory: data/outputs/evidence/tumtraf/r2_official_hd_map_local_heading_v1
+  prediction_seal: prediction_seal.jsonl
+  geometry_receipt: data/tests/tumtraf_r2_official_hd_map_local_heading_geometry_freeze_receipt_v1.json
+  manifest: manifest.json
+  ledger: ledger.json
+
+retained_winner_boundary:
+  utfpr_retained_winner_remains: interval_ols_stage_isolated
+  external_results_may_change_utfpr: false
+  external_results_may_trigger_set03: false
+  h5_rejudgment: forbidden
+  result_feedback_policy:
+    phase_b_results_may_change_method: false
+    phase_b_results_may_change_thresholds: false
+    phase_b_results_may_change_association: false
+    new_method_requires_new_independent_theory_stage: true

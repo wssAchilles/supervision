@@ -99,6 +99,13 @@ candidate_protocol:
   raw_speed_policy: all_candidates_unscaled_then_fold_affine_once
   frozen_point_calibration_parameters_applied: false
   point_calibration_role: affine_contract_and_historical_comparability_only
+stratification_protocol:
+  source_config_path: data/tests/utfpr_set01_stage_isolated_v1.yaml
+  source_config_sha256: 65b154bf56d10f1434e1df5449596ee45ecb982597d4d87e73749e8912d4cc3b
+  distance_thresholds_m: [8.424386653777736, 8.823666832684635]
+  track_age_thresholds_source_frames: [0.0, 4.0]
+  lane_gate_id: "1"
+  mature_gate_label: mature
 fold_protocol:
   event_time: physical_window_midpoint
   event_time_formula: (frame_start + frame_end) / (2 * fps)
@@ -174,6 +181,7 @@ _SECTION_NAMES = (
     "fixed_queue",
     "structural_conditions",
     "candidate_protocol",
+    "stratification_protocol",
     "fold_protocol",
     "residual_protocol",
     "calibration_protocol",
@@ -253,6 +261,11 @@ def test_loader_accepts_frozen_tmp_yaml_without_reading_input_assets(
     assert config.candidates == h5_candidate_specs()
     assert config.fixed_queue["common_cohort_count"] == 72
     assert config.structural_conditions["longitudinal_axis"] == (0.0, 1.0)
+    assert config.stratification_protocol["lane_gate_id"] == "1"
+    assert config.stratification_protocol["track_age_thresholds_source_frames"] == (
+        0.0,
+        4.0,
+    )
     assert opened == [config_path]
     with pytest.raises(TypeError):
         config.inputs["truth_events_path"] = "drift"  # type: ignore[index]
@@ -292,6 +305,8 @@ def test_loader_rejects_unknown_fields(tmp_path: Path, section: str | None) -> N
         ("structural_conditions", "max_source_frame_gap", 5),
         ("structural_conditions", "fps", 30.0),
         ("structural_conditions", "longitudinal_axis", [1.0, 0.0]),
+        ("stratification_protocol", "lane_gate_id", "2"),
+        ("stratification_protocol", "track_age_thresholds_source_frames", [1.0, 5.0]),
         ("fold_protocol", "purge_seconds", 4.9),
         ("fold_protocol", "inner_score_policy", "in_sample"),
         ("residual_protocol", "pooled_refit_forbidden", False),

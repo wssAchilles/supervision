@@ -226,6 +226,10 @@ OLS 的区间改进，也不满足完整 interval 晋级条件。
 
 H5 admitted 必须同时满足：
 
+分层阈值不从本轮结果重算：固定复用 Set01 stage-isolated 配置
+`65b154bf56d10f1434e1df5449596ee45ecb982597d4d87e73749e8912d4cc3b` 中的距离阈值
+`[8.424386653777736, 8.823666832684635]` 与 track-age 阈值 `[0.0, 4.0]`。
+
 1. point success 为 72/72；
 2. pooled、D0-D3、lane 1、mature 的 MAE/RMSE 不劣于 H5 OOF baseline，且 H5
    pooled MAE/RMSE 不劣于历史冻结 baseline `1.055941 / 1.326043`；

@@ -14,6 +14,8 @@ from ops.evidence.core import canonical_hash
 
 H5_CANDIDATE_NAMESPACE = "utfpr_h5_interval_regression_v1"
 H5_CANDIDATE_GRID_HASH = "d99af01740d9cd127a2175689c9d59b8a4ba33febc06152acbe0614d697b07bf"
+H5_DISTANCE_THRESHOLDS_M = (8.424386653777736, 8.823666832684635)
+H5_TRACK_AGE_THRESHOLDS_SOURCE_FRAMES = (0.0, 4.0)
 
 _TOP_LEVEL_FIELDS = frozenset(
     {
@@ -26,6 +28,7 @@ _TOP_LEVEL_FIELDS = frozenset(
         "fixed_queue",
         "structural_conditions",
         "candidate_protocol",
+        "stratification_protocol",
         "fold_protocol",
         "residual_protocol",
         "calibration_protocol",
@@ -88,6 +91,14 @@ _EXPECTED_STRUCTURAL_CONDITIONS = {
     "max_source_frame_gap": 20,
     "fps": 30.15,
     "longitudinal_axis": [0.0, 1.0],
+}
+_EXPECTED_STRATIFICATION_PROTOCOL = {
+    "source_config_path": "data/tests/utfpr_set01_stage_isolated_v1.yaml",
+    "source_config_sha256": "65b154bf56d10f1434e1df5449596ee45ecb982597d4d87e73749e8912d4cc3b",
+    "distance_thresholds_m": list(H5_DISTANCE_THRESHOLDS_M),
+    "track_age_thresholds_source_frames": list(H5_TRACK_AGE_THRESHOLDS_SOURCE_FRAMES),
+    "lane_gate_id": "1",
+    "mature_gate_label": "mature",
 }
 _EXPECTED_FOLD_PROTOCOL = {
     "event_time": "physical_window_midpoint",
@@ -305,6 +316,7 @@ class H5IntervalRegressionConfig:
     structural_conditions: Mapping[str, object]
     candidate_protocol: Mapping[str, object]
     candidates: tuple[H5CandidateSpec, ...]
+    stratification_protocol: Mapping[str, object]
     fold_protocol: Mapping[str, object]
     residual_protocol: Mapping[str, object]
     calibration_protocol: Mapping[str, object]
@@ -375,6 +387,12 @@ def load_h5_interval_regression_config(
         _EXPECTED_CANDIDATE_METADATA,
         "H5 candidate protocol",
     )
+    stratification = _validated_section(
+        payload,
+        "stratification_protocol",
+        _EXPECTED_STRATIFICATION_PROTOCOL,
+    )
+    _require_set01_path(stratification["source_config_path"], "stratification source")
     fold = _validated_section(payload, "fold_protocol", _EXPECTED_FOLD_PROTOCOL)
     residual = _validated_section(
         payload,
@@ -407,6 +425,7 @@ def load_h5_interval_regression_config(
         structural_conditions=_freeze_mapping(structural),
         candidate_protocol=_freeze_mapping(candidate_protocol),
         candidates=h5_candidate_specs(),
+        stratification_protocol=_freeze_mapping(stratification),
         fold_protocol=_freeze_mapping(fold),
         residual_protocol=_freeze_mapping(residual),
         calibration_protocol=_freeze_mapping(calibration),

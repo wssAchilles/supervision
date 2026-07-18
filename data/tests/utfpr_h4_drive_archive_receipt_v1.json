@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "artifact_kind": "utfpr_h4_drive_archive_receipt",
+  "dataset_id": "utfpr",
+  "set_id": "Set01",
+  "local_archive_receipt_path": "data/tests/utfpr_h4_local_archive_receipt_v1.json",
+  "local_archive_receipt_sha256": "5a7cd01197d30490e14a51699f4e1c047bbe68535cbede5ff16699edaa51799a",
+  "prior_attempt_receipt_path": "data/tests/utfpr_h4_drive_archive_attempt_v1.json",
+  "prior_attempt_receipt_sha256": "ac7c2a4986be4b2783de129a69f5aca4e7d66d0707f58a7b9bbd8b0cfc000754",
+  "drive_folder_id": "1HPCruFrPWiiVRfatXH8Am8NIatKRBykg",
+  "archive": {
+    "name": "utfpr_h4_drive_archive_v1_64c2d13dfbe86b27d56760823beea1fb0570367c55e4434961d1f4bfa56c822e.zip",
+    "file_id": "1jgX-K4AXA8EYmxjuveXLZZ_-sWL8XvYD",
+    "size_bytes": 11207938,
+    "drive_md5": "4e5b730507c8260cd4f148c0f87eac07",
+    "sha256": "64c2d13dfbe86b27d56760823beea1fb0570367c55e4434961d1f4bfa56c822e",
+    "download_verification": "size_drive_md5_and_sha256_passed"
+  },
+  "sha256_sidecar": {
+    "name": "utfpr_h4_drive_archive_v1_64c2d13dfbe86b27d56760823beea1fb0570367c55e4434961d1f4bfa56c822e.zip.sha256",
+    "file_id": "1xqndcCFBvSXTIiS_l0iUmOluBcBxpGXH",
+    "size_bytes": 161,
+    "drive_md5": "2e8746d2ee5f7fae07840c6d2d4e6233",
+    "sha256": "e8a145d534553bf9afd2a61a150d3f44f601610a3782e90f39a7fd6cebef85e7",
+    "download_verification": "size_drive_md5_and_sha256_passed"
+  },
+  "upload_process_started": true,
+  "drive_write_performed": true,
+  "remote_verification_status": "passed",
+  "original_video_or_xml_touched": false,
+  "verified_at": "2026-07-18T18:39:03+08:00"
+}

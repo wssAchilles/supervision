@@ -95,6 +95,12 @@ P90 至少 64/72，相对 OLS 点误差不劣且 Interval Pareto 有定义并通
 其中 H5 和 retained OLS 的 pooled MAE/RMSE 还必须分别不超过历史冻结 baseline
 `1.055941 / 1.326043`；D0-D3、lane 1 和 mature 则与同合同 H5 OOF baseline 比较。
 
+分层门禁复用 Set01 stage-isolated 合同的冻结阈值：距离阈值
+`[8.424386653777736, 8.823666832684635]`、track-age 阈值 `[0.0, 4.0]`，
+源配置 `data/tests/utfpr_set01_stage_isolated_v1.yaml` 的 SHA256 固定为
+`65b154bf56d10f1434e1df5449596ee45ecb982597d4d87e73749e8912d4cc3b`。
+lane gate 固定为 lane `1`，mature gate 固定为 `track_age=mature`；禁止运行时重算阈值。
+
 Interval Pareto 比较 coverage shortfall 后再比较 width，容差仅 `1e-9`；OLS 无完整
 合法区间时 Pareto 为 undefined，H5 不能宣称相对 OLS 的区间改进。
 

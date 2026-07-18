@@ -105,6 +105,7 @@ def test_h5_wls_raw_prediction_is_gt_blind_hash_stable_and_complete() -> None:
     assert prediction.covariance_wls_diagnostics is not None
     assert prediction.covariance_wls_diagnostics.weight_sum == pytest.approx(200.0)
     assert prediction.covariance_wls_diagnostics.floor_hit_count == 0
+    assert prediction.speed_source_counts == {"interval_regression_covariance_wls": 8}
     assert canonical_hash([row.to_mapping() for row in first]) == canonical_hash(
         [row.to_mapping() for row in second]
     )

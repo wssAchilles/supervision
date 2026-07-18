@@ -448,9 +448,22 @@ def _interval_predictions(
                 uncertainty_status=uncertainty_status,
                 uncertainty_reason=uncertainty_reason,
                 covariance_wls_diagnostics=estimate.covariance_wls_diagnostics,
+                speed_source_counts={_interval_speed_source(candidate): estimate.sample_count},
             )
         )
     return tuple(predictions)
+
+
+def _interval_speed_source(candidate: H5CandidateSpec) -> str:
+    sources = {
+        "interval_ols_stage_isolated": "interval_regression_ols",
+        "interval_huber_delta0.2": "interval_regression_huber",
+        "h5_covariance_wls_floor0.01": "interval_regression_covariance_wls",
+    }
+    try:
+        return sources[candidate.candidate_id]
+    except KeyError as exc:
+        raise ValueError(f"unsupported H5 interval candidate: {candidate.candidate_id}") from exc
 
 
 def _uncertainty_fields(

@@ -212,3 +212,18 @@ def test_receipt_rejects_duplicate_keys_and_non_ground_points() -> None:
             point_m=(0.0, 0.0, 0.1),
             candidates=(HeadingCandidate(7, 0, 0.0),),
         )
+
+
+def test_receipt_rejects_unrecognized_static_or_legacy_fields() -> None:
+    contract = _contract()
+    source, payload = _receipt(contract)
+    payload["unreviewed_static_field"] = "not part of the frozen schema"
+    with pytest.raises(ValueError, match="unrecognized field"):
+        authorize_local_heading(receipt_bytes=source, receipt=payload, expected=contract)
+
+    source, payload = _receipt(contract)
+    legacy = payload["legacy_feasibility"]
+    assert isinstance(legacy, dict)
+    legacy["reference_speed"] = 12.0
+    with pytest.raises(ValueError, match="unrecognized field"):
+        authorize_local_heading(receipt_bytes=source, receipt=payload, expected=contract)

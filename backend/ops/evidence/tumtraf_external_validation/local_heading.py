@@ -20,7 +20,7 @@ _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _RECEIPT_KIND = "tumtraf_r2_official_hd_map_local_heading_geometry_freeze_receipt"
 _EXPECTED_STAGE_ID = "tumtraf_r2_official_hd_map_local_heading_v1"
 _LEGACY_STOP_STATUS = "blocked_no_unique_official_longitudinal_axis"
-_TOKEN_FACTORY = object()
+_TOKEN_PROVENANCE = object()
 _FORBIDDEN_RECEIPT_KEYS = frozenset(
     {
         "reference_speed",
@@ -32,6 +32,23 @@ _FORBIDDEN_RECEIPT_KEYS = frozenset(
         "lidar_uuid",
     }
 )
+_RECEIPT_FIELDS = frozenset(
+    {
+        "artifact_kind",
+        "stage_id",
+        "phase_a_authorized",
+        "reference_derived",
+        "legacy_feasibility",
+        "map_code_sha256",
+        "map_archive_sha256",
+        "lane_samples_sha256",
+        "calibration_sha256",
+        "heading_lookup_contract_sha256",
+        "projection_gate_sha256",
+        "geometry_receipt_sha256",
+    }
+)
+_LEGACY_FIELDS = frozenset({"sha256", "status", "phase_a_authorized", "longitudinal_axis"})
 _MIN_SAMPLES = 8
 _MIN_SPAN_S = 0.4
 _MIN_FRAME_COVERAGE = 0.5
@@ -161,23 +178,11 @@ class ApprovedLocalHeadingToken:
     _provenance: object
     __slots__ = ("contract", "receipt_sha256", "_provenance", "__weakref__")
 
-    def __init__(
-        self,
-        contract: LocalHeadingStaticContract,
-        *,
-        _factory: object | None = None,
-        receipt_sha256: str | None = None,
-    ) -> None:
-        if _factory is not _TOKEN_FACTORY:
-            raise TypeError("ApprovedLocalHeadingToken must be created by the factory")
-        if not isinstance(contract, LocalHeadingStaticContract):
-            raise TypeError("contract must be LocalHeadingStaticContract")
-        if receipt_sha256 is None:
-            raise TypeError("factory must provide receipt_sha256")
-        object.__setattr__(self, "contract", contract)
-        object.__setattr__(self, "receipt_sha256", _sha256_text(receipt_sha256, "receipt_sha256"))
-        object.__setattr__(self, "_provenance", _TOKEN_FACTORY)
-        _MINTED_TOKENS.add(self)
+    def __new__(cls, *_args: object, **_kwargs: object) -> ApprovedLocalHeadingToken:
+        return object.__new__(cls)
+
+    def __init__(self, *_args: object, **_kwargs: object) -> None:
+        raise TypeError("ApprovedLocalHeadingToken must be created by the factory")
 
     def __setattr__(self, name: str, value: object) -> None:
         if hasattr(self, name):
@@ -222,6 +227,14 @@ def _strict_object_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
     return result
 
 
+def _reject_unrecognized_fields(value: object, allowed: frozenset[str], label: str) -> None:
+    if not isinstance(value, Mapping):
+        raise ValueError(f"{label} must be an object")
+    unknown = set(value) - allowed
+    if unknown:
+        raise ValueError(f"{label} contains unrecognized field: {sorted(unknown)[0]}")
+
+
 def authorize_local_heading(
     *,
     receipt_bytes: bytes,
@@ -247,6 +260,7 @@ def authorize_local_heading(
         raise ValueError("receipt is not phase-a authorized")
     if receipt.get("reference_derived") is not False:
         raise ValueError("local-heading geometry must not be reference-derived")
+    _reject_unrecognized_fields(receipt, _RECEIPT_FIELDS, "receipt")
     forbidden = _FORBIDDEN_RECEIPT_KEYS.intersection(receipt)
     if forbidden:
         raise ValueError(f"receipt contains forbidden reference field: {sorted(forbidden)[0]}")
@@ -254,6 +268,7 @@ def authorize_local_heading(
     legacy = receipt.get("legacy_feasibility")
     if not isinstance(legacy, Mapping):
         raise ValueError("legacy feasibility section is missing")
+    _reject_unrecognized_fields(legacy, _LEGACY_FIELDS, "legacy feasibility")
     if (
         legacy.get("sha256") != expected.legacy_feasibility_sha256
         or legacy.get("status") != _LEGACY_STOP_STATUS
@@ -296,18 +311,19 @@ def authorize_local_heading(
         raise ValueError("receipt_bytes must contain valid JSON") from exc
     if not isinstance(parsed, dict) or parsed != dict(receipt):
         raise ValueError("receipt bytes do not match the receipt mapping")
-    return ApprovedLocalHeadingToken(
-        expected,
-        _factory=_TOKEN_FACTORY,
-        receipt_sha256=receipt_sha256,
-    )
+    token = object.__new__(ApprovedLocalHeadingToken)
+    object.__setattr__(token, "contract", expected)
+    object.__setattr__(token, "receipt_sha256", receipt_sha256)
+    object.__setattr__(token, "_provenance", _TOKEN_PROVENANCE)
+    _MINTED_TOKENS.add(token)
+    return token
 
 
 def _check_token(token: ApprovedLocalHeadingToken) -> None:
     if (
         not isinstance(token, ApprovedLocalHeadingToken)
         or token not in _MINTED_TOKENS
-        or getattr(token, "_provenance", None) is not _TOKEN_FACTORY
+        or getattr(token, "_provenance", None) is not _TOKEN_PROVENANCE
         or token.contract.stage_id != _EXPECTED_STAGE_ID
     ):
         raise TypeError(

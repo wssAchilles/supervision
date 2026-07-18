@@ -193,6 +193,7 @@ class MetricObservationV2:
 class IntervalSpeedMethod(StrEnum):
     OLS = "ols"
     HUBER = "huber"
+    COVARIANCE_WLS = "covariance_wls"
 
 
 class IntervalSpeedExclusionReason(StrEnum):
@@ -265,6 +266,11 @@ class IntervalSpeedMethodConfig:
                     ),
                 )
             )
+        if self.method is IntervalSpeedMethod.COVARIANCE_WLS:
+            if tuple(axis) != (0.0, 1.0):
+                raise ValueError("covariance WLS longitudinal_axis must be (0.0, 1.0)")
+            if normalized:
+                raise ValueError("covariance WLS lane_speed_scales must be empty")
         object.__setattr__(self, "longitudinal_axis", (axis[0], axis[1]))
         object.__setattr__(self, "lane_speed_scales", tuple(sorted(normalized)))
 
@@ -272,6 +278,16 @@ class IntervalSpeedMethodConfig:
         if lane_id is None:
             return 1.0
         return dict(self.lane_speed_scales).get(lane_id, 1.0)
+
+
+@dataclass(frozen=True)
+class CovarianceWLSDiagnostics:
+    residual_q: float
+    residual_degrees_of_freedom: int
+    reduced_chi2: float | None
+    effective_n: float
+    max_weight_share: float
+    floor_hit_rate: float
 
 
 @dataclass(frozen=True)
@@ -291,6 +307,7 @@ class IntervalSpeedEstimate:
     residual_rms_m: float | None
     exclusion_reason: IntervalSpeedExclusionReason | None
     active_stages: tuple[str, ...]
+    covariance_wls_diagnostics: CovarianceWLSDiagnostics | None = None
 
 
 def estimate_interval_speed(
@@ -383,15 +400,26 @@ def estimate_interval_speed(
     positions = [
         sample.world_point_m[0] * axis[0] + sample.world_point_m[1] * axis[1] for sample in samples
     ]
+    covariance_wls_sigma_kmh: float | None = None
+    covariance_wls_diagnostics: CovarianceWLSDiagnostics | None = None
     try:
         if config.method is IntervalSpeedMethod.OLS:
             slope, intercept = _linear_fit(timestamps, positions)
-        else:
+        elif config.method is IntervalSpeedMethod.HUBER:
             slope, intercept = _huber_fit(
                 timestamps,
                 positions,
                 delta=config.huber_delta_m,
             )
+        elif config.method is IntervalSpeedMethod.COVARIANCE_WLS:
+            (
+                slope,
+                intercept,
+                covariance_wls_sigma_kmh,
+                covariance_wls_diagnostics,
+            ) = _covariance_wls_fit(samples, timestamps, positions, axis)
+        else:
+            raise ValueError(f"unsupported interval speed method: {config.method}")
     except (ArithmeticError, ValueError):
         return _excluded_estimate(common, IntervalSpeedExclusionReason.NON_FINITE_FIT)
     if not math.isfinite(slope) or not math.isfinite(intercept):
@@ -415,7 +443,7 @@ def estimate_interval_speed(
     active_stages = ["longitudinal_projection", config.method.value]
     if lane_scale != 1.0:
         active_stages.append("lane_speed_scale")
-    speed_uncertainty_kmh = None
+    speed_uncertainty_kmh = covariance_wls_sigma_kmh
     if config.method is IntervalSpeedMethod.OLS and sample_count > 2:
         time_mean = sum(timestamps) / sample_count
         time_sum_of_squares = sum((timestamp - time_mean) ** 2 for timestamp in timestamps)
@@ -440,6 +468,7 @@ def estimate_interval_speed(
         residual_rms_m=residual_rms,
         exclusion_reason=None,
         active_stages=tuple(active_stages),
+        covariance_wls_diagnostics=covariance_wls_diagnostics,
     )
 
 
@@ -455,6 +484,81 @@ def _excluded_estimate(
         residual_rms_m=None,
         exclusion_reason=reason,
         active_stages=(),
+    )
+
+
+_COVARIANCE_WLS_VARIANCE_FLOOR_M2 = 0.01
+
+
+def _covariance_wls_fit(
+    samples: list[MetricObservationV2],
+    timestamps: list[float],
+    positions: list[float],
+    axis: tuple[float, float],
+) -> tuple[float, float, float, CovarianceWLSDiagnostics]:
+    raw_variances = [
+        axis[0] * axis[0] * sample.world_covariance_m2[0][0]
+        + 2.0 * axis[0] * axis[1] * sample.world_covariance_m2[0][1]
+        + axis[1] * axis[1] * sample.world_covariance_m2[1][1]
+        for sample in samples
+    ]
+    if not all(math.isfinite(value) and value >= 0.0 for value in raw_variances):
+        raise ValueError("longitudinal covariance must be finite and non-negative")
+    variances = [max(value, _COVARIANCE_WLS_VARIANCE_FLOOR_M2) for value in raw_variances]
+    weights = [1.0 / value for value in variances]
+    slope, intercept = _linear_fit(timestamps, positions, weights)
+
+    total_weight = sum(weights)
+    time_mean = (
+        sum(weight * timestamp for weight, timestamp in zip(weights, timestamps, strict=True))
+        / total_weight
+    )
+    time_sum_of_squares = sum(
+        weight * (timestamp - time_mean) ** 2
+        for weight, timestamp in zip(weights, timestamps, strict=True)
+    )
+    if not math.isfinite(time_sum_of_squares) or time_sum_of_squares <= 0.0:
+        raise ValueError("weighted timestamps must have positive finite variance")
+    speed_uncertainty_kmh = 3.6 / math.sqrt(time_sum_of_squares)
+
+    residual_q = sum(
+        (position - (intercept + slope * timestamp)) ** 2 / variance
+        for timestamp, position, variance in zip(
+            timestamps,
+            positions,
+            variances,
+            strict=True,
+        )
+    )
+    squared_weight_sum = sum(weight * weight for weight in weights)
+    effective_n = total_weight * total_weight / squared_weight_sum
+    max_weight_share = max(weights) / total_weight
+    floor_hit_rate = sum(
+        value < _COVARIANCE_WLS_VARIANCE_FLOOR_M2 for value in raw_variances
+    ) / len(raw_variances)
+    degrees_of_freedom = len(samples) - 2
+    reduced_chi2 = residual_q / degrees_of_freedom if degrees_of_freedom > 0 else None
+    finite_diagnostics = (
+        residual_q,
+        effective_n,
+        max_weight_share,
+        floor_hit_rate,
+        speed_uncertainty_kmh,
+    )
+    if not all(math.isfinite(value) for value in finite_diagnostics):
+        raise ArithmeticError("covariance WLS produced non-finite diagnostics")
+    return (
+        slope,
+        intercept,
+        speed_uncertainty_kmh,
+        CovarianceWLSDiagnostics(
+            residual_q=residual_q,
+            residual_degrees_of_freedom=degrees_of_freedom,
+            reduced_chi2=reduced_chi2,
+            effective_n=effective_n,
+            max_weight_share=max_weight_share,
+            floor_hit_rate=floor_hit_rate,
+        ),
     )
 
 

@@ -55,6 +55,21 @@ def _observations(
     ]
 
 
+def _covariance_observations(
+    samples: list[tuple[int, float, float, float]],
+) -> list[MetricObservationV2]:
+    observations: list[MetricObservationV2] = []
+    for frame, timestamp, longitudinal_position, longitudinal_variance in samples:
+        row = _row(frame, timestamp, 0.0)
+        row["world_point_m"] = [0.0, longitudinal_position]
+        row["world_covariance_m2"] = [
+            [0.04, 0.0],
+            [0.0, longitudinal_variance],
+        ]
+        observations.append(MetricObservationV2.from_mapping(row))
+    return observations
+
+
 def test_metric_observation_v2_round_trips_and_hashes_canonically() -> None:
     row = _row(3, 0.1, 2.0)
     row["detection_confidence"] = 0.0
@@ -426,3 +441,181 @@ def test_short_window_reports_insufficient_samples_without_truth_fields() -> Non
         "gt" not in field.name and "truth" not in field.name
         for field in fields(IntervalSpeedEstimate)
     )
+
+
+def test_covariance_wls_exact_line_reports_known_covariance_diagnostics() -> None:
+    estimate = estimate_interval_speed(
+        _covariance_observations(
+            [(0, 0.0, 1.0, 0.04), (1, 1.0, 3.0, 0.04), (2, 2.0, 5.0, 0.04), (3, 3.0, 7.0, 0.04)]
+        ),
+        frame_start=0,
+        frame_end=3,
+        tracker_ids=(7,),
+        component_id=70,
+        config=IntervalSpeedMethodConfig(
+            method=IntervalSpeedMethod.COVARIANCE_WLS,
+            longitudinal_axis=(0.0, 1.0),
+            min_samples=2,
+            min_span_s=0.1,
+            max_frame_gap=20,
+        ),
+    )
+
+    assert estimate.exclusion_reason is None
+    assert estimate.predicted_speed_kmh == pytest.approx(7.2)
+    assert estimate.speed_uncertainty_kmh == pytest.approx(3.6 / math.sqrt(125.0))
+    assert estimate.velocity_mps == pytest.approx((0.0, 2.0))
+    diagnostics = estimate.covariance_wls_diagnostics
+    assert diagnostics is not None
+    assert diagnostics.residual_q == pytest.approx(0.0)
+    assert diagnostics.residual_degrees_of_freedom == 2
+    assert diagnostics.reduced_chi2 == pytest.approx(0.0)
+    assert diagnostics.effective_n == pytest.approx(4.0)
+    assert diagnostics.max_weight_share == pytest.approx(0.25)
+    assert diagnostics.floor_hit_rate == pytest.approx(0.0)
+
+
+def test_covariance_wls_sigma_does_not_use_residual_scale() -> None:
+    estimate = estimate_interval_speed(
+        _covariance_observations(
+            [(0, 0.0, 1.0, 0.04), (1, 1.0, 3.0, 0.04), (2, 2.0, 5.0, 0.04), (3, 3.0, 107.0, 0.04)]
+        ),
+        frame_start=0,
+        frame_end=3,
+        tracker_ids=(7,),
+        component_id=70,
+        config=IntervalSpeedMethodConfig(
+            method=IntervalSpeedMethod.COVARIANCE_WLS,
+            longitudinal_axis=(0.0, 1.0),
+            min_samples=2,
+            min_span_s=0.1,
+            max_frame_gap=20,
+        ),
+    )
+
+    assert estimate.speed_uncertainty_kmh == pytest.approx(3.6 / math.sqrt(125.0))
+    diagnostics = estimate.covariance_wls_diagnostics
+    assert diagnostics is not None
+    assert diagnostics.residual_q == pytest.approx(75_000.0)
+    assert diagnostics.reduced_chi2 == pytest.approx(37_500.0)
+
+
+def test_covariance_wls_uses_heteroscedastic_longitudinal_weights() -> None:
+    estimate = estimate_interval_speed(
+        _covariance_observations([(0, 0.0, 0.0, 1.0), (1, 1.0, 1.0, 1.0), (2, 2.0, 10.0, 4.0)]),
+        frame_start=0,
+        frame_end=2,
+        tracker_ids=(7,),
+        component_id=70,
+        config=IntervalSpeedMethodConfig(
+            method=IntervalSpeedMethod.COVARIANCE_WLS,
+            longitudinal_axis=(0.0, 1.0),
+            min_samples=2,
+            min_span_s=0.1,
+            max_frame_gap=20,
+        ),
+    )
+
+    assert estimate.predicted_speed_kmh == pytest.approx(13.2)
+    assert estimate.speed_uncertainty_kmh == pytest.approx(3.6)
+    diagnostics = estimate.covariance_wls_diagnostics
+    assert diagnostics is not None
+    assert diagnostics.residual_q == pytest.approx(64.0 / 9.0)
+    assert diagnostics.residual_degrees_of_freedom == 1
+    assert diagnostics.effective_n == pytest.approx(27.0 / 11.0)
+    assert diagnostics.max_weight_share == pytest.approx(4.0 / 9.0)
+    assert diagnostics.floor_hit_rate == pytest.approx(0.0)
+
+
+def test_covariance_wls_floor_is_fixed_and_strictly_counted() -> None:
+    estimate = estimate_interval_speed(
+        _covariance_observations([(0, 0.0, 0.0, 0.0), (1, 1.0, 2.0, 0.01), (2, 2.0, 4.0, 0.04)]),
+        frame_start=0,
+        frame_end=2,
+        tracker_ids=(7,),
+        component_id=70,
+        config=IntervalSpeedMethodConfig(
+            method=IntervalSpeedMethod.COVARIANCE_WLS,
+            longitudinal_axis=(0.0, 1.0),
+            min_samples=2,
+            min_span_s=0.1,
+            max_frame_gap=20,
+        ),
+    )
+
+    assert estimate.predicted_speed_kmh == pytest.approx(7.2)
+    assert estimate.speed_uncertainty_kmh == pytest.approx(0.36)
+    diagnostics = estimate.covariance_wls_diagnostics
+    assert diagnostics is not None
+    assert diagnostics.floor_hit_rate == pytest.approx(1.0 / 3.0)
+
+
+def test_covariance_wls_is_time_translation_invariant_and_keeps_slope_sign() -> None:
+    common = dict(
+        frame_start=0,
+        frame_end=3,
+        tracker_ids=(7,),
+        component_id=70,
+        config=IntervalSpeedMethodConfig(
+            method=IntervalSpeedMethod.COVARIANCE_WLS,
+            longitudinal_axis=(0.0, 1.0),
+            min_samples=2,
+            min_span_s=0.1,
+            max_frame_gap=20,
+        ),
+    )
+    original = estimate_interval_speed(
+        _covariance_observations(
+            [(0, 0.0, 7.0, 0.04), (1, 1.0, 5.0, 0.04), (2, 2.0, 3.0, 0.04), (3, 3.0, 1.0, 0.04)]
+        ),
+        **common,
+    )
+    shifted = estimate_interval_speed(
+        _covariance_observations(
+            [
+                (0, 1_000_000.0, 7.0, 0.04),
+                (1, 1_000_001.0, 5.0, 0.04),
+                (2, 1_000_002.0, 3.0, 0.04),
+                (3, 1_000_003.0, 1.0, 0.04),
+            ]
+        ),
+        **common,
+    )
+
+    assert shifted.predicted_speed_kmh == pytest.approx(original.predicted_speed_kmh)
+    assert shifted.speed_uncertainty_kmh == pytest.approx(original.speed_uncertainty_kmh)
+    assert original.predicted_speed_kmh == pytest.approx(7.2)
+    assert original.velocity_mps == pytest.approx((0.0, -2.0))
+
+
+def test_covariance_wls_rejects_unfrozen_config_and_rank_failure() -> None:
+    with pytest.raises(ValueError, match="covariance WLS longitudinal_axis"):
+        IntervalSpeedMethodConfig(
+            method=IntervalSpeedMethod.COVARIANCE_WLS,
+            longitudinal_axis=(1.0, 0.0),
+        )
+    with pytest.raises(ValueError, match="covariance WLS lane_speed_scales"):
+        IntervalSpeedMethodConfig(
+            method=IntervalSpeedMethod.COVARIANCE_WLS,
+            longitudinal_axis=(0.0, 1.0),
+            lane_speed_scales=(("1", 1.0),),
+        )
+
+    tiny = math.nextafter(0.0, 1.0)
+    estimate = estimate_interval_speed(
+        _covariance_observations([(0, 0.0, 0.0, 0.04), (1, tiny, 1.0, 0.04)]),
+        frame_start=0,
+        frame_end=1,
+        tracker_ids=(7,),
+        component_id=70,
+        config=IntervalSpeedMethodConfig(
+            method=IntervalSpeedMethod.COVARIANCE_WLS,
+            longitudinal_axis=(0.0, 1.0),
+            min_samples=2,
+            min_span_s=tiny,
+            max_frame_gap=20,
+        ),
+    )
+
+    assert estimate.exclusion_reason is IntervalSpeedExclusionReason.NON_FINITE_FIT
+    assert estimate.covariance_wls_diagnostics is None

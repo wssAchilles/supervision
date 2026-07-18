@@ -39,6 +39,46 @@ from domain.speed.view_transformer import LocalPositionUncertainty, ViewTransfor
 
 MAHALANOBIS_ID_SWITCH_THRESHOLD_D2 = 9.21
 PINV_MAHALANOBIS_ID_SWITCH_THRESHOLD_D2 = 6.0
+KALMAN_MOTION_MODEL_CONSTANT_VELOCITY = "constant_velocity"
+KALMAN_MOTION_MODEL_CONSTANT_ACCELERATION = "constant_acceleration_existing_v1"
+_KALMAN_MOTION_MODELS = {
+    KALMAN_MOTION_MODEL_CONSTANT_VELOCITY,
+    KALMAN_MOTION_MODEL_CONSTANT_ACCELERATION,
+}
+
+
+def build_frozen_legacy_kalman_filter(
+    process_noise: str,
+    *,
+    experiment_profile: SpeedExperimentProfile,
+    covariance_aware: bool,
+    low_process_noise: float,
+    velocity_initialization: str,
+    parallel_process_noise_multiplier: float,
+    kalman_motion_model: str,
+) -> MetricGroundSpeedFilter | ConstantAccelerationKalmanFilter2D:
+    if kalman_motion_model not in _KALMAN_MOTION_MODELS:
+        raise ValueError("kalman_motion_model is not supported")
+    if kalman_motion_model == KALMAN_MOTION_MODEL_CONSTANT_ACCELERATION:
+        if experiment_profile != SpeedExperimentProfile.named("kalman"):
+            raise ValueError("constant acceleration requires the canonical kalman profile")
+        if (
+            low_process_noise != 0.20
+            or velocity_initialization != "zero"
+            or parallel_process_noise_multiplier != 1.0
+        ):
+            raise ValueError("constant acceleration treatment is not frozen")
+        if not covariance_aware:
+            raise ValueError("constant acceleration requires measurement covariance")
+    config = kalman_config_for_motion_profile(
+        process_noise,
+        low_process_noise=low_process_noise,
+        velocity_initialization=velocity_initialization,
+        parallel_process_noise_multiplier=parallel_process_noise_multiplier,
+    )
+    if kalman_motion_model == KALMAN_MOTION_MODEL_CONSTANT_ACCELERATION:
+        return ConstantAccelerationKalmanFilter2D(config)
+    return MetricGroundSpeedFilter(config)
 
 
 @dataclass(frozen=True)
@@ -63,6 +103,7 @@ class SpeedEstimator:
         kalman_low_process_noise: float = 0.05,
         kalman_velocity_initialization: str = "zero",
         kalman_parallel_process_noise_multiplier: float = 1.0,
+        kalman_motion_model: str = KALMAN_MOTION_MODEL_CONSTANT_VELOCITY,
     ) -> None:
         if not math.isfinite(kalman_low_process_noise) or kalman_low_process_noise <= 0.0:
             raise ValueError("kalman_low_process_noise must be a positive finite value")
@@ -75,6 +116,8 @@ class SpeedEstimator:
             raise ValueError(
                 "kalman_parallel_process_noise_multiplier must be finite and at least 1"
             )
+        if kalman_motion_model not in _KALMAN_MOTION_MODELS:
+            raise ValueError("kalman_motion_model is not supported")
         self.view_transformer = view_transformer
         self.smoothing_window = smoothing_window
         self.min_displacement_m = min_displacement_m
@@ -87,6 +130,7 @@ class SpeedEstimator:
         self.kalman_parallel_process_noise_multiplier = float(
             kalman_parallel_process_noise_multiplier
         )
+        self.kalman_motion_model = kalman_motion_model
         self._histories: dict[int, TrackHistory] = {}
         self._latest_records: dict[int, SpeedRecord] = {}
         self._kalman_filters: dict[
@@ -747,6 +791,11 @@ class SpeedEstimator:
             raise ValueError(
                 "legacy_kalman_measurement_covariance_m2 requires a legacy Kalman path"
             )
+        if (
+            self.kalman_motion_model == KALMAN_MOTION_MODEL_CONSTANT_ACCELERATION
+            and legacy_kalman_measurement_covariance_m2 is None
+        ):
+            raise ValueError("constant acceleration requires measurement covariance")
         legacy_covariance_m2: list[list[float]] | None = None
         if legacy_kalman_measurement_covariance_m2 is not None:
             legacy_covariance_m2 = floor_measurement_covariance(
@@ -761,18 +810,10 @@ class SpeedEstimator:
 
         if previous_position is None or previous_timestamp is None:
             if process_noise is not None:
-                kalman_filter = self._kalman_filters.setdefault(
+                kalman_filter = self._legacy_kalman_filter(
                     tracker_id,
-                    KalmanFilter2D(
-                        kalman_config_for_motion_profile(
-                            process_noise,
-                            low_process_noise=self.kalman_low_process_noise,
-                            velocity_initialization=self.kalman_velocity_initialization,
-                            parallel_process_noise_multiplier=(
-                                self.kalman_parallel_process_noise_multiplier
-                            ),
-                        )
-                    ),
+                    process_noise,
+                    covariance_aware=legacy_covariance_m2 is not None,
                 )
                 if legacy_covariance_m2 is None:
                     kalman_filter.update(world_position, timestamp_sec)
@@ -801,18 +842,10 @@ class SpeedEstimator:
         )
         filtered_displacement = min_displacement_filter(displacement, self.min_displacement_m)
         if process_noise is not None:
-            kalman_filter = self._kalman_filters.setdefault(
+            kalman_filter = self._legacy_kalman_filter(
                 tracker_id,
-                KalmanFilter2D(
-                    kalman_config_for_motion_profile(
-                        process_noise,
-                        low_process_noise=self.kalman_low_process_noise,
-                        velocity_initialization=self.kalman_velocity_initialization,
-                        parallel_process_noise_multiplier=(
-                            self.kalman_parallel_process_noise_multiplier
-                        ),
-                    )
-                ),
+                process_noise,
+                covariance_aware=legacy_covariance_m2 is not None,
             )
             if legacy_covariance_m2 is None:
                 kalman_state = kalman_filter.update(world_position, timestamp_sec)
@@ -876,6 +909,28 @@ class SpeedEstimator:
             ),
         )
         return smoothed_speed
+
+    def _legacy_kalman_filter(
+        self,
+        tracker_id: int,
+        process_noise: str,
+        *,
+        covariance_aware: bool,
+    ) -> KalmanFilter2D | ConstantAccelerationKalmanFilter2D:
+        tracker_filter = self._kalman_filters.get(tracker_id)
+        if tracker_filter is not None:
+            return tracker_filter
+        tracker_filter = build_frozen_legacy_kalman_filter(
+            process_noise,
+            experiment_profile=self.experiment_profile,
+            covariance_aware=covariance_aware,
+            low_process_noise=self.kalman_low_process_noise,
+            velocity_initialization=self.kalman_velocity_initialization,
+            parallel_process_noise_multiplier=self.kalman_parallel_process_noise_multiplier,
+            kalman_motion_model=self.kalman_motion_model,
+        )
+        self._kalman_filters[tracker_id] = tracker_filter
+        return tracker_filter
 
     def get_record(self, tracker_id: int) -> SpeedRecord | None:
         return self._latest_records.get(tracker_id)

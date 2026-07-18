@@ -61,6 +61,9 @@ from ops.evidence.utfpr.metric_nis import (
 )
 from ops.evidence.utfpr.metric_observation_cache import load_metric_observation_cache
 from ops.evidence.utfpr.metric_replay import (
+    KALMAN_MOTION_MODEL_CONSTANT_ACCELERATION,
+    KALMAN_MOTION_MODEL_CONSTANT_VELOCITY,
+    KALMAN_MOTION_MODEL_CONTRACT_HASH,
     MetricReplayTuning,
     replay_metric_observations_v2,
 )
@@ -120,6 +123,11 @@ class Set01MetricDevelopmentConfig:
     uncertainty_model_id: str | None = None
     uncertainty_formula_hash: str | None = None
     uncertainty_calibration_split: str | None = None
+    kalman_motion_model: str = KALMAN_MOTION_MODEL_CONSTANT_VELOCITY
+    motion_model_contract_hash: str | None = None
+    h2_control_signatures_path: Path | None = None
+    h2_control_signatures_sha256: str | None = None
+    h2_control_signatures_hash: str | None = None
 
 
 @dataclass(frozen=True)
@@ -448,6 +456,23 @@ def stage_isolated_candidates() -> tuple[DevelopmentCandidate, ...]:
                 )
             )
     return tuple(sorted(rows, key=lambda row: row.candidate_id))
+
+
+def _candidate_kalman_motion_model(
+    config: Set01MetricDevelopmentConfig,
+    candidate: DevelopmentCandidate,
+) -> str:
+    if config.kalman_motion_model not in {
+        KALMAN_MOTION_MODEL_CONSTANT_VELOCITY,
+        KALMAN_MOTION_MODEL_CONSTANT_ACCELERATION,
+    }:
+        raise ValueError("kalman motion model is not frozen")
+    if (
+        config.kalman_motion_model == KALMAN_MOTION_MODEL_CONSTANT_ACCELERATION
+        and candidate.candidate_id == config.primary_candidate_id
+    ):
+        return KALMAN_MOTION_MODEL_CONSTANT_ACCELERATION
+    return KALMAN_MOTION_MODEL_CONSTANT_VELOCITY
 
 
 def predict_interval_candidate(
@@ -849,6 +874,7 @@ def build_nis_diagnostics(
     observations: Iterable[MetricObservationV2],
     *,
     parallel_process_noise_multiplier: float = 1.0,
+    kalman_motion_model: str = KALMAN_MOTION_MODEL_CONSTANT_VELOCITY,
 ) -> dict[str, object]:
     if candidate.kind not in {
         CandidateKind.KALMAN,
@@ -871,6 +897,7 @@ def build_nis_diagnostics(
             velocity_initialization=candidate.velocity_initialization,
             covariance_scale=scale,
             parallel_process_noise_multiplier=parallel_process_noise_multiplier,
+            kalman_motion_model=kalman_motion_model,
         )
         scales[f"{scale:g}"] = {
             "sample_count": summary.sample_count,
@@ -939,6 +966,7 @@ def select_development_recommendation(
     candidate_definitions: Iterable[DevelopmentCandidate] | None = None,
     primary_candidate_id: str | None = None,
     stratified_metrics: Mapping[str, object] | None = None,
+    primary_precondition_reasons: Iterable[str] = (),
 ) -> dict[str, object]:
     rows = tuple(evaluations)
     by_id = {row.candidate_id: row for row in rows}
@@ -952,6 +980,13 @@ def select_development_recommendation(
             else tuple(candidate_definitions)
         )
     }
+    frozen_precondition_reasons = tuple(primary_precondition_reasons)
+    if any(not reason for reason in frozen_precondition_reasons) or len(
+        set(frozen_precondition_reasons)
+    ) != len(frozen_precondition_reasons):
+        raise ValueError("primary precondition reasons must be unique non-empty strings")
+    if primary_candidate_id is None and frozen_precondition_reasons:
+        raise ValueError("primary precondition reasons require a frozen primary")
     if not set(by_id) <= set(definitions):
         raise ValueError("development evaluation contains an unknown candidate")
     if primary_candidate_id is not None:
@@ -1031,6 +1066,7 @@ def select_development_recommendation(
             if coverage < baseline_coverage:
                 reasons.append("coverage_below_baseline")
             if candidate.candidate_id == primary_candidate_id:
+                reasons.extend(frozen_precondition_reasons)
                 if _metric_count(evaluation.pooled_metrics, "success_count") != 72:
                     reasons.append("primary_success_count_not_72")
                 if coverage != 1.0:
@@ -1304,7 +1340,7 @@ def _h3_scoped_repository_state(config: Set01MetricDevelopmentConfig) -> dict[st
     try:
         config_pathspec = config.config_path.relative_to(config.repo_root).as_posix()
     except ValueError as exc:
-        raise ValueError("directional config must be inside the repository") from exc
+        raise ValueError("treatment config must be inside the repository") from exc
     pathspecs = ("backend", config_pathspec, "pyproject.toml", "uv.lock")
     commit = subprocess.run(
         ["git", "rev-parse", "HEAD"],
@@ -1328,7 +1364,7 @@ def _h3_scoped_repository_state(config: Set01MetricDevelopmentConfig) -> dict[st
         text=True,
     ).stdout.strip()
     if dirty_output:
-        raise ValueError("directional scoped Git state is dirty")
+        raise ValueError("treatment scoped Git state is dirty")
     return {"git_commit": commit, "git_dirty": False}
 
 
@@ -1347,10 +1383,8 @@ def _stage_ledger_may_trigger_set03(source: bytes) -> bool:
 
 def run_set01_metric_development(config_path: Path, repo_root: Path) -> Path:
     config = _load_development_config(config_path, repo_root)
-    h3_repository_state = (
-        _h3_scoped_repository_state(config)
-        if config.parallel_process_noise_multiplier == 4.0
-        else None
+    treatment_repository_state = (
+        _h3_scoped_repository_state(config) if config.primary_candidate_id is not None else None
     )
     if config.output_path.exists() or config.output_path.is_symlink():
         raise FileExistsError(config.output_path)
@@ -1389,9 +1423,11 @@ def run_set01_metric_development(config_path: Path, repo_root: Path) -> Path:
     ]
     if config.local_asset_receipt_path is not None:
         dataset_paths.append(config.local_asset_receipt_path)
+    if config.h2_control_signatures_path is not None:
+        dataset_paths.append(config.h2_control_signatures_path)
     repository_state_kwargs: dict[str, Any] = {}
-    if h3_repository_state is not None:
-        repository_state_kwargs["repository_state"] = h3_repository_state
+    if treatment_repository_state is not None:
+        repository_state_kwargs["repository_state"] = treatment_repository_state
     provenance = repository_provenance(
         config.repo_root,
         config={"config_sha256": config.config_sha256},
@@ -1506,10 +1542,20 @@ def run_set01_metric_development(config_path: Path, repo_root: Path) -> Path:
         if config.parallel_process_noise_multiplier != 1.0:
             manifest["parallel_process_noise_multiplier"] = config.parallel_process_noise_multiplier
             manifest["primary_candidate_id"] = config.primary_candidate_id
-    if h3_repository_state is not None:
+        if config.kalman_motion_model == KALMAN_MOTION_MODEL_CONSTANT_ACCELERATION:
+            manifest["kalman_motion_model"] = config.kalman_motion_model
+            manifest["motion_model_contract_hash"] = config.motion_model_contract_hash
+            manifest["primary_candidate_id"] = config.primary_candidate_id
+            manifest["h2_control_signatures_sha256"] = config.h2_control_signatures_sha256
+            manifest["h2_control_signatures_hash"] = config.h2_control_signatures_hash
+            manifest["h2_control_parity"] = _mapping(
+                json.loads(payloads["ledger.json"]),
+                "stage ledger",
+            ).get("h2_control_parity")
+    if treatment_repository_state is not None:
         final_repository_state = _h3_scoped_repository_state(config)
-        if final_repository_state != h3_repository_state:
-            raise ValueError("directional scoped Git commit changed before publication")
+        if final_repository_state != treatment_repository_state:
+            raise ValueError("treatment scoped Git commit changed before publication")
     _publish_development_outputs(
         config.output_path,
         {**payloads, "manifest.json": _json_bytes(manifest)},
@@ -1572,8 +1618,16 @@ def _load_development_config(
                 "local_asset_set_hash",
             }
         )
-    if set(inputs) != input_fields:
+    h4_input_fields = {
+        *input_fields,
+        "h2_control_signatures_path",
+        "h2_control_signatures_sha256",
+        "h2_control_signatures_hash",
+    }
+    actual_input_fields = frozenset(inputs)
+    if actual_input_fields not in {frozenset(input_fields), frozenset(h4_input_fields)}:
         raise ValueError("metric development input fields differ from contract")
+    has_h2_control_signatures = actual_input_fields == h4_input_fields
     fixed = _mapping_field(payload, "fixed_queue")
     if set(fixed) != {
         "eligible_truth_count",
@@ -1606,17 +1660,23 @@ def _load_development_config(
     ]
     if schema_version == 2:
         path_names.append("local_asset_receipt_path")
+    if has_h2_control_signatures:
+        path_names.append("h2_control_signatures_path")
     raw_paths = {name: _required_text(inputs, name) for name in path_names}
     for name, value in raw_paths.items():
         if _contains_forbidden_set_reference(value):
             raise ValueError(f"{name} references a forbidden UTFPR test set")
     paths = {name: _repo_path(repo_root, value) for name, value in raw_paths.items()}
     for name in path_names:
+        if name == "h2_control_signatures_path":
+            continue
         if not any("set01" in part.casefold() for part in paths[name].parts):
             raise ValueError(f"{name} must be bound to Set01")
     candidate_protocol: Mapping[str, object] = {}
     parallel_process_noise_multiplier = 1.0
     primary_candidate_id: str | None = None
+    kalman_motion_model = KALMAN_MOTION_MODEL_CONSTANT_VELOCITY
+    motion_model_contract_hash: str | None = None
     if schema_version == 2:
         candidate_protocol = _mapping_field(payload, "candidate_protocol")
         candidate_protocol_fields = {
@@ -1627,15 +1687,27 @@ def _load_development_config(
             "uncertainty_formula_hash",
             "uncertainty_calibration_split",
         }
-        if frozenset(candidate_protocol) not in {
-            frozenset(candidate_protocol_fields),
-            frozenset(
-                {
-                    *candidate_protocol_fields,
-                    "parallel_process_noise_multiplier",
-                    "primary_candidate_id",
-                }
-            ),
+        base_protocol_fields = frozenset(candidate_protocol_fields)
+        h3_protocol_fields = frozenset(
+            {
+                *candidate_protocol_fields,
+                "parallel_process_noise_multiplier",
+                "primary_candidate_id",
+            }
+        )
+        h4_protocol_fields = frozenset(
+            {
+                *candidate_protocol_fields,
+                "kalman_motion_model",
+                "motion_model_contract_hash",
+                "primary_candidate_id",
+            }
+        )
+        actual_protocol_fields = frozenset(candidate_protocol)
+        if actual_protocol_fields not in {
+            base_protocol_fields,
+            h3_protocol_fields,
+            h4_protocol_fields,
         }:
             raise ValueError("stage-isolated candidate protocol fields differ from contract")
         if (
@@ -1648,7 +1720,7 @@ def _load_development_config(
             or candidate_protocol.get("uncertainty_calibration_split") != "set01_60s_block_oof"
         ):
             raise ValueError("stage-isolated candidate protocol is not frozen")
-        if "parallel_process_noise_multiplier" in candidate_protocol:
+        if actual_protocol_fields == h3_protocol_fields:
             parallel_process_noise_multiplier = _required_positive_float(
                 candidate_protocol,
                 "parallel_process_noise_multiplier",
@@ -1658,6 +1730,23 @@ def _load_development_config(
             primary_candidate_id = _required_text(candidate_protocol, "primary_candidate_id")
             if primary_candidate_id != _H3_PRIMARY_CANDIDATE_ID:
                 raise ValueError("directional primary candidate is not frozen")
+        elif actual_protocol_fields == h4_protocol_fields:
+            kalman_motion_model = _required_text(candidate_protocol, "kalman_motion_model")
+            if kalman_motion_model != KALMAN_MOTION_MODEL_CONSTANT_ACCELERATION:
+                raise ValueError("constant acceleration motion model is not frozen")
+            motion_model_contract_hash = _required_sha(
+                candidate_protocol,
+                "motion_model_contract_hash",
+            )
+            if motion_model_contract_hash != KALMAN_MOTION_MODEL_CONTRACT_HASH:
+                raise ValueError("motion model contract hash differs from frozen H4")
+            primary_candidate_id = _required_text(candidate_protocol, "primary_candidate_id")
+            if primary_candidate_id != _H3_PRIMARY_CANDIDATE_ID:
+                raise ValueError("constant acceleration primary candidate is not frozen")
+    if (kalman_motion_model == KALMAN_MOTION_MODEL_CONSTANT_ACCELERATION) != (
+        has_h2_control_signatures
+    ):
+        raise ValueError("H4 treatment requires the frozen H2 control signature artifact")
     raw_output_path = _required_text(payload, "output_path")
     if _contains_forbidden_set_reference(raw_output_path):
         raise ValueError("output_path references a forbidden UTFPR test set")
@@ -1722,7 +1811,56 @@ def _load_development_config(
             if schema_version == 2
             else None
         ),
+        kalman_motion_model=kalman_motion_model,
+        motion_model_contract_hash=motion_model_contract_hash,
+        h2_control_signatures_path=paths.get("h2_control_signatures_path"),
+        h2_control_signatures_sha256=(
+            _required_sha(inputs, "h2_control_signatures_sha256")
+            if has_h2_control_signatures
+            else None
+        ),
+        h2_control_signatures_hash=(
+            _required_sha(inputs, "h2_control_signatures_hash")
+            if has_h2_control_signatures
+            else None
+        ),
     )
+
+
+def _load_h2_control_signatures(
+    config: Set01MetricDevelopmentConfig,
+) -> Mapping[str, object]:
+    path = config.h2_control_signatures_path
+    expected_sha256 = config.h2_control_signatures_sha256
+    expected_artifact_hash = config.h2_control_signatures_hash
+    if path is None or expected_sha256 is None or expected_artifact_hash is None:
+        raise ValueError("H4 treatment has no frozen H2 control signature artifact")
+    try:
+        source = path.read_bytes()
+        payload = _mapping(json.loads(source), "H2 control signature artifact")
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError("H2 control signature artifact cannot be read") from exc
+    if hashlib.sha256(source).hexdigest() != expected_sha256:
+        raise ValueError("H2 control signature artifact SHA256 mismatch")
+    artifact_hash = _required_sha(payload, "artifact_hash")
+    unsigned = {key: value for key, value in payload.items() if key != "artifact_hash"}
+    if artifact_hash != expected_artifact_hash or canonical_hash(unsigned) != artifact_hash:
+        raise ValueError("H2 control signature artifact hash mismatch")
+    if (
+        payload.get("schema_version") != 1
+        or payload.get("artifact_kind") != "utfpr_h2_control_signatures"
+        or payload.get("dataset_id") != "utfpr"
+        or payload.get("set_id") != "Set01"
+        or payload.get("source_run") != "set01_kalman_covariance_floor_v1"
+        or payload.get("source_predictions_sha256")
+        != "6be936a0b45a2c6c07b8aac30d25c4e56fd73b08c23c13007f539071e0a8b9c8"
+        or payload.get("source_pre_gate_nis_sha256")
+        != "96ad2823013ce799773e1e7d8a94d61344f7fe4f370875366eb8920f264a8343"
+        or payload.get("observation_cache_hash") != config.metric_cache_hash
+        or payload.get("structure_measurement_ids_hash") != config.measurement_ids_hash
+    ):
+        raise ValueError("H2 control signature artifact identity differs from frozen H2")
+    return payload
 
 
 def _build_development_outputs(
@@ -1740,6 +1878,11 @@ def _build_development_outputs(
             {"verified_local_asset_receipt_sha256": verified_local_asset_receipt_sha256},
             "verified_local_asset_receipt_sha256",
         )
+    h2_control_signatures = (
+        _load_h2_control_signatures(config)
+        if config.kalman_motion_model == KALMAN_MOTION_MODEL_CONSTANT_ACCELERATION
+        else None
+    )
     if sha256_file(config.bundle_manifest_path) != config.bundle_manifest_sha256:
         raise ValueError("Set01 bundle manifest SHA256 mismatch")
     if sha256_file(config.truth_events_path) != config.truth_events_sha256:
@@ -1793,6 +1936,7 @@ def _build_development_outputs(
     replay_reports_by_candidate: dict[str, Iterable[Mapping[str, Any]]] = {}
     candidate_by_id = {candidate.candidate_id: candidate for candidate in candidates}
     for candidate in candidates:
+        candidate_motion_model = _candidate_kalman_motion_model(config, candidate)
         if candidate.is_interval:
             predictions = predict_interval_candidate(
                 queue,
@@ -1816,6 +1960,7 @@ def _build_development_outputs(
                         if candidate.kind is CandidateKind.KALMAN
                         else 1.0
                     ),
+                    kalman_motion_model=candidate_motion_model,
                 ),
                 covariance_aware_legacy_kalman=(
                     config.schema_version == 2 and candidate.kind is CandidateKind.KALMAN
@@ -1866,6 +2011,7 @@ def _build_development_outputs(
                 if candidate.kind is CandidateKind.KALMAN
                 else 1.0
             ),
+            kalman_motion_model=candidate_motion_model,
         )
         post_nis_by_candidate.setdefault(
             candidate.candidate_id,
@@ -1883,19 +2029,6 @@ def _build_development_outputs(
         if config.schema_version == 2
         else None
     )
-    stratified_metrics = _stratified_payload(
-        config,
-        queue,
-        cache.observations,
-        evaluations,
-    )
-    ledger = select_development_recommendation(
-        evaluations,
-        pre_nis_by_candidate,
-        candidate_definitions=candidates,
-        primary_candidate_id=config.primary_candidate_id,
-        stratified_metrics=stratified_metrics,
-    )
     prediction_signatures = {
         candidate.candidate_id: _prediction_signature(
             row for row in all_predictions if row.candidate_id == candidate.candidate_id
@@ -1908,6 +2041,37 @@ def _build_development_outputs(
         )
         for candidate in candidates
     }
+    h2_control_parity = (
+        _evaluate_h2_control_parity(
+            h2_control_signatures,
+            candidates=candidates,
+            prediction_signatures=prediction_signatures,
+            uncertainty_signatures=uncertainty_signatures,
+            pre_nis_by_candidate=pre_nis_by_candidate,
+        )
+        if h2_control_signatures is not None
+        else None
+    )
+    h2_control_parity_reasons: tuple[str, ...] = ()
+    if h2_control_parity is not None:
+        raw_reasons = h2_control_parity.get("admission_reasons")
+        if not isinstance(raw_reasons, list):
+            raise ValueError("H2 control parity admission reasons are invalid")
+        h2_control_parity_reasons = tuple(str(reason) for reason in raw_reasons)
+    stratified_metrics = _stratified_payload(
+        config,
+        queue,
+        cache.observations,
+        evaluations,
+    )
+    ledger = select_development_recommendation(
+        evaluations,
+        pre_nis_by_candidate,
+        candidate_definitions=candidates,
+        primary_candidate_id=config.primary_candidate_id,
+        stratified_metrics=stratified_metrics,
+        primary_precondition_reasons=h2_control_parity_reasons,
+    )
     identifiability = (
         _candidate_identifiability(candidates, prediction_signatures)
         if config.schema_version == 2
@@ -1959,6 +2123,8 @@ def _build_development_outputs(
                 "candidate_uncertainty_signature_hashes": uncertainty_signatures,
             }
         )
+        if h2_control_parity is not None:
+            ledger["h2_control_parity"] = h2_control_parity
     evaluation_by_id = {row.candidate_id: row for row in evaluations}
     source_counts = {
         candidate.candidate_id: _candidate_source_counts(
@@ -2188,6 +2354,103 @@ def _uncertainty_signature(
     )
 
 
+def _pre_nis_scale_one_signature(payload: Mapping[str, object]) -> str:
+    applicable = payload.get("applicable")
+    if applicable is False:
+        return canonical_hash(
+            {
+                "applicable": False,
+                "reason": _required_text(payload, "reason"),
+            }
+        )
+    if applicable is not True:
+        raise ValueError("pre-gate NIS applicability is invalid")
+    scale_one = _mapping(_mapping_field(payload, "scales").get("1"), "pre-gate NIS scale 1")
+    return canonical_hash(
+        {
+            "applicable": True,
+            "scale": "1",
+            "summary": dict(scale_one),
+        }
+    )
+
+
+def _evaluate_h2_control_parity(
+    expected: Mapping[str, object],
+    *,
+    candidates: Iterable[DevelopmentCandidate],
+    prediction_signatures: Mapping[str, str],
+    uncertainty_signatures: Mapping[str, str],
+    pre_nis_by_candidate: Mapping[str, Mapping[str, object]],
+) -> dict[str, object]:
+    primary_candidate_id = _required_text(expected, "primary_candidate_id")
+    if primary_candidate_id != _H3_PRIMARY_CANDIDATE_ID:
+        raise ValueError("H2 parity primary candidate is not frozen")
+    rows = tuple(candidates)
+    expected_control_ids = {
+        candidate.candidate_id
+        for candidate in rows
+        if candidate.candidate_id != primary_candidate_id
+    }
+    controls = _mapping_field(expected, "controls")
+    if set(controls) != expected_control_ids or len(controls) != 18:
+        raise ValueError("H2 parity controls differ from the frozen 18 candidates")
+
+    control_mismatches: dict[str, list[str]] = {}
+    for candidate_id in sorted(expected_control_ids):
+        signatures = _mapping(controls[candidate_id], f"H2 control {candidate_id}")
+        expected_fields = {
+            "prediction_signature_hash",
+            "uncertainty_signature_hash",
+            "pre_gate_nis_scale1_signature_hash",
+        }
+        if set(signatures) != expected_fields:
+            raise ValueError("H2 control signature fields differ from contract")
+        actual = {
+            "prediction_signature_hash": prediction_signatures.get(candidate_id),
+            "uncertainty_signature_hash": uncertainty_signatures.get(candidate_id),
+            "pre_gate_nis_scale1_signature_hash": _pre_nis_scale_one_signature(
+                _mapping(pre_nis_by_candidate.get(candidate_id), f"pre-gate NIS {candidate_id}")
+            ),
+        }
+        mismatched = [
+            field
+            for field in sorted(expected_fields)
+            if actual[field] != _required_sha(signatures, field)
+        ]
+        if mismatched:
+            control_mismatches[candidate_id] = mismatched
+
+    reasons: list[str] = []
+    mismatched_fields = {
+        signature_field for fields in control_mismatches.values() for signature_field in fields
+    }
+    for signature_field, reason in (
+        ("prediction_signature_hash", "h2_control_prediction_signature_mismatch"),
+        ("uncertainty_signature_hash", "h2_control_uncertainty_signature_mismatch"),
+        ("pre_gate_nis_scale1_signature_hash", "h2_control_pre_nis_signature_mismatch"),
+    ):
+        if signature_field in mismatched_fields:
+            reasons.append(reason)
+    h2_primary_signature = _required_sha(
+        expected,
+        "h2_primary_prediction_signature_hash",
+    )
+    h4_primary_signature = prediction_signatures.get(primary_candidate_id)
+    if h4_primary_signature == h2_primary_signature:
+        reasons.append("h2_primary_prediction_unchanged")
+    elif h4_primary_signature is None:
+        reasons.append("h4_primary_prediction_signature_missing")
+    return {
+        "passed": not reasons,
+        "admission_reasons": reasons,
+        "control_count": len(expected_control_ids),
+        "control_mismatches": control_mismatches,
+        "h2_primary_prediction_signature_hash": h2_primary_signature,
+        "h4_primary_prediction_signature_hash": h4_primary_signature,
+    }
+
+
 def _candidate_identifiability(
     candidates: Iterable[DevelopmentCandidate],
     signatures: Mapping[str, str],
@@ -2369,7 +2632,7 @@ def _verify_local_asset_receipt(config: Set01MetricDevelopmentConfig) -> str:
     parsed_entries: list[tuple[Path, int, str]] = []
     relative_paths: set[str] = set()
     total_bytes = 0
-    require_set01_only = config.parallel_process_noise_multiplier == 4.0
+    require_set01_only = config.primary_candidate_id is not None
     for raw_entry in entries:
         entry = _mapping(raw_entry, "local asset receipt entry")
         relative = _required_text(entry, "relative_path")
@@ -2390,7 +2653,7 @@ def _verify_local_asset_receipt(config: Set01MetricDevelopmentConfig) -> str:
             not any("set01" in part for part in path_parts)
             or any("set03" in part for part in path_parts)
         ):
-            raise ValueError("directional treatment requires a Set01-only local asset receipt")
+            raise ValueError("algorithm treatment requires a Set01-only local asset receipt")
         expected_size = entry.get("size_bytes")
         if (
             isinstance(expected_size, bool)

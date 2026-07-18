@@ -20,6 +20,7 @@ from domain.speed.uncertainty_propagation import (
     propagate_position_pair_speed_sigma_kmh,
 )
 from ops.evidence.utfpr.metric_replay import (
+    KALMAN_MOTION_MODEL_CONSTANT_ACCELERATION,
     STAGE_BOUNDARY_CONTRACT_HASH,
     MetricReplayResult,
     MetricReplayTuning,
@@ -381,6 +382,75 @@ def test_directional_process_noise_requires_covariance_aware_canonical_kalman() 
             profile=SpeedExperimentProfile.named("full"),
             covariance_aware_legacy_kalman=True,
         )
+
+
+def test_constant_acceleration_replay_is_frozen_and_keeps_six_state_lineage() -> None:
+    with pytest.raises(ValueError, match="constant acceleration"):
+        MetricReplayTuning(
+            q_low=0.10,
+            velocity_initialization="zero",
+            kalman_motion_model=KALMAN_MOTION_MODEL_CONSTANT_ACCELERATION,
+        )
+    with pytest.raises(ValueError, match="constant acceleration"):
+        MetricReplayTuning(
+            q_low=0.20,
+            velocity_initialization="two_point",
+            kalman_motion_model=KALMAN_MOTION_MODEL_CONSTANT_ACCELERATION,
+        )
+    with pytest.raises(ValueError, match="constant acceleration"):
+        MetricReplayTuning(
+            q_low=0.20,
+            velocity_initialization="zero",
+            parallel_process_noise_multiplier=4.0,
+            kalman_motion_model=KALMAN_MOTION_MODEL_CONSTANT_ACCELERATION,
+        )
+
+    tuning = MetricReplayTuning(
+        q_low=0.20,
+        velocity_initialization="zero",
+        full_gap_fill_source_frames=0,
+        kalman_motion_model=KALMAN_MOTION_MODEL_CONSTANT_ACCELERATION,
+    )
+    common = {
+        "observations": tuple(
+            _observation(
+                frame_index=frame_index,
+                timestamp_s=frame_index * 0.1,
+                world_point_m=(0.05 * frame_index**2, 0.0),
+            )
+            for frame_index in range(1, 6)
+        ),
+        "lane_affines": {"1": (1.0, 0.0)},
+        "point_calibration_hash": "c" * 64,
+        "clip": "synthetic",
+        "camera_id": "synthetic",
+        "tuning": tuning,
+    }
+    with pytest.raises(ValueError, match="covariance-aware canonical kalman"):
+        replay_metric_observations_v2(
+            **common,
+            profile=SpeedExperimentProfile.named("kalman"),
+        )
+    with pytest.raises(ValueError, match="canonical kalman profile"):
+        replay_metric_observations_v2(
+            **common,
+            profile=SpeedExperimentProfile.named("full"),
+            covariance_aware_legacy_kalman=True,
+        )
+
+    result = replay_metric_observations_v2(
+        **common,
+        profile=SpeedExperimentProfile.named("kalman"),
+        speed_source_policy="filtered_velocity",
+        covariance_aware_legacy_kalman=True,
+    )
+    track = _track_at(result, frame_index=5)
+    state_covariance = track["filtered_kalman_state_covariance"]
+    assert len(state_covariance) == 6
+    assert all(len(row) == 6 for row in state_covariance)
+    assert track["filtered_velocity_covariance_m2ps2"] == [
+        row[2:4] for row in state_covariance[2:4]
+    ]
 
 
 def test_full_replay_tuning_can_disable_three_source_frame_gap_fill() -> None:

@@ -10,7 +10,11 @@ from typing import Any
 
 import numpy as np
 from domain.motion.router import MotionRouter
-from domain.speed.estimator import SpeedEstimator
+from domain.speed.estimator import (
+    KALMAN_MOTION_MODEL_CONSTANT_ACCELERATION,
+    KALMAN_MOTION_MODEL_CONSTANT_VELOCITY,
+    SpeedEstimator,
+)
 from domain.speed.evidence import PredictedCrossingEvent, SpeedExperimentProfile
 from domain.speed.interval_estimation import MetricObservationV2
 from domain.speed.trajectory_reconstruction import TrajectoryReconstructor
@@ -51,6 +55,24 @@ STAGE_BOUNDARY_CONTRACT_HASH = hashlib.sha256(
         separators=(",", ":"),
     ).encode("ascii")
 ).hexdigest()
+KALMAN_MOTION_MODEL_CONTRACT = {
+    "schema_version": 1,
+    "default": KALMAN_MOTION_MODEL_CONSTANT_VELOCITY,
+    "treatment": KALMAN_MOTION_MODEL_CONSTANT_ACCELERATION,
+    "filter": "domain.speed.kalman.ConstantAccelerationKalmanFilter2D",
+    "state_order": ["x", "y", "vx", "vy", "ax", "ay"],
+    "velocity_covariance_slice": [2, 4],
+    "q_low": 0.20,
+    "velocity_initialization": "zero",
+    "parallel_process_noise_multiplier": 1.0,
+}
+KALMAN_MOTION_MODEL_CONTRACT_HASH = hashlib.sha256(
+    json.dumps(
+        KALMAN_MOTION_MODEL_CONTRACT,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("ascii")
+).hexdigest()
 
 _POLICY_BY_PROFILE = {
     "baseline_regression": "raw_position",
@@ -74,6 +96,7 @@ class MetricReplayTuning:
     velocity_initialization: str = "zero"
     full_gap_fill_source_frames: int = 3
     parallel_process_noise_multiplier: float = 1.0
+    kalman_motion_model: str = KALMAN_MOTION_MODEL_CONSTANT_VELOCITY
 
     def __post_init__(self) -> None:
         if self.q_low not in {0.05, 0.10, 0.20}:
@@ -89,6 +112,17 @@ class MetricReplayTuning:
             raise ValueError("parallel_process_noise_multiplier must be finite and at least 1")
         if self.parallel_process_noise_multiplier not in {1.0, 4.0}:
             raise ValueError("parallel_process_noise_multiplier must be 1 or 4")
+        if self.kalman_motion_model not in {
+            KALMAN_MOTION_MODEL_CONSTANT_VELOCITY,
+            KALMAN_MOTION_MODEL_CONSTANT_ACCELERATION,
+        }:
+            raise ValueError("kalman_motion_model is not supported")
+        if self.kalman_motion_model == KALMAN_MOTION_MODEL_CONSTANT_ACCELERATION and (
+            self.q_low != 0.20
+            or self.velocity_initialization != "zero"
+            or self.parallel_process_noise_multiplier != 1.0
+        ):
+            raise ValueError("constant acceleration treatment is not frozen")
 
 
 def apply_frozen_lane_affines(
@@ -184,6 +218,10 @@ def replay_metric_observations_v2(
         not covariance_aware_legacy_kalman or profile != SpeedExperimentProfile.named("kalman")
     ):
         raise ValueError("directional process noise requires covariance-aware canonical kalman")
+    if tuning.kalman_motion_model == KALMAN_MOTION_MODEL_CONSTANT_ACCELERATION and (
+        not covariance_aware_legacy_kalman or profile != SpeedExperimentProfile.named("kalman")
+    ):
+        raise ValueError("constant acceleration requires covariance-aware canonical kalman")
     if len(point_calibration_hash) != 64:
         raise ValueError("point_calibration_hash must be a SHA256")
     if not clip or not camera_id:
@@ -225,6 +263,7 @@ def replay_metric_observations_v2(
         kalman_low_process_noise=tuning.q_low,
         kalman_velocity_initialization=tuning.velocity_initialization,
         kalman_parallel_process_noise_multiplier=(tuning.parallel_process_noise_multiplier),
+        kalman_motion_model=tuning.kalman_motion_model,
     )
     router = MotionRouter()
     grouped: dict[tuple[int, float], list[MetricObservationV2]] = defaultdict(list)
@@ -306,6 +345,11 @@ def replay_metric_observations_v2(
                 if kalman_state is None
                 else kalman_state.covariance[2:4, 2:4].astype(np.float64).tolist()
             )
+            state_covariance = (
+                None
+                if kalman_state is None
+                else kalman_state.covariance.astype(np.float64).tolist()
+            )
             filtered_uncertainty = (
                 None
                 if velocity is None or velocity_covariance is None
@@ -348,6 +392,8 @@ def replay_metric_observations_v2(
                     "filtered_velocity_speed_uncertainty_kmh": filtered_uncertainty,
                     "filtered_velocity_mps": velocity,
                     "filtered_velocity_covariance_m2ps2": velocity_covariance,
+                    "filtered_kalman_state_covariance": state_covariance,
+                    "filtered_kalman_motion_model": tuning.kalman_motion_model,
                     "reconstructed_position_speed_kmh": None,
                     "reconstructed_position_speed_uncertainty_kmh": None,
                     "final_speed_kmh": None,

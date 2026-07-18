@@ -5,17 +5,24 @@ from inspect import signature
 from types import SimpleNamespace
 
 import pytest
+from domain.speed import estimator as estimator_module
 from domain.speed import kalman as kalman_module
 from domain.speed.estimator import SpeedEstimator
+from domain.speed.evidence import SpeedExperimentProfile
 from domain.speed.interval_estimation import MetricObservationV2
 from domain.speed.kalman import (
+    LEGACY_KALMAN_DEFAULT_POSITION_RMSE_M,
+    ConstantAccelerationKalmanFilter2D,
     KalmanMeasurementPrediction,
     KalmanState,
     MeasurementNoise,
     MetricGroundSpeedFilter,
+    floor_measurement_covariance,
+    kalman_config_for_motion_profile,
 )
 from ops.evidence.utfpr import metric_nis
 from ops.evidence.utfpr.metric_nis import summarize_post_gate_nis, summarize_pre_gate_nis
+from ops.evidence.utfpr.metric_replay import MetricReplayTuning, replay_metric_observations_v2
 
 
 def test_legacy_kalman_default_position_rmse_is_shared() -> None:
@@ -100,6 +107,107 @@ def test_pre_gate_nis_uses_directional_process_noise_multiplier() -> None:
             **common,
             parallel_process_noise_multiplier=2.0,
         )
+
+
+def test_pre_gate_nis_constant_acceleration_matches_existing_filter_semantics() -> None:
+    observations = tuple(
+        _observation(frame_index=frame_index, world_y=0.04 * frame_index**2)
+        for frame_index in range(8)
+    )
+    summary = summarize_pre_gate_nis(
+        observations,
+        frame_windows_by_tracker={7: (0, 7)},
+        q_low=0.20,
+        velocity_initialization="zero",
+        covariance_scale=1.0,
+        kalman_motion_model="constant_acceleration_existing_v1",
+    )
+
+    tracker_filter = ConstantAccelerationKalmanFilter2D(
+        kalman_config_for_motion_profile(
+            "low",
+            low_process_noise=0.20,
+            velocity_initialization="zero",
+            parallel_process_noise_multiplier=1.0,
+        )
+    )
+    values: list[float] = []
+    for row in observations:
+        covariance = floor_measurement_covariance(
+            row.world_covariance_m2,
+            LEGACY_KALMAN_DEFAULT_POSITION_RMSE_M**2,
+        ).tolist()
+        if tracker_filter.state is not None:
+            values.append(
+                tracker_filter.predict_measurement(
+                    row.world_point_m,
+                    row.timestamp_s,
+                    measurement_noise=covariance,
+                ).mahalanobis_d2
+            )
+        tracker_filter.update(
+            row.world_point_m,
+            row.timestamp_s,
+            measurement_noise=covariance,
+        )
+
+    assert summary.sample_count == len(values)
+    assert summary.mean == pytest.approx(sum(values) / len(values))
+    assert summary.p95 == pytest.approx(metric_nis._percentile(values, 0.95))
+
+
+def test_replay_and_pre_gate_nis_share_constant_acceleration_numeric_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    observations = tuple(
+        _observation(frame_index=frame_index, world_y=0.04 * frame_index**2)
+        for frame_index in range(8)
+    )
+    created: list[ConstantAccelerationKalmanFilter2D] = []
+    original_factory = estimator_module.build_frozen_legacy_kalman_filter
+
+    def recording_factory(*args: object, **kwargs: object):  # type: ignore[no-untyped-def]
+        tracker_filter = original_factory(*args, **kwargs)
+        if isinstance(tracker_filter, ConstantAccelerationKalmanFilter2D):
+            created.append(tracker_filter)
+        return tracker_filter
+
+    monkeypatch.setattr(estimator_module, "build_frozen_legacy_kalman_filter", recording_factory)
+    monkeypatch.setattr(metric_nis, "build_frozen_legacy_kalman_filter", recording_factory)
+
+    replay_metric_observations_v2(
+        observations,
+        profile=SpeedExperimentProfile.named("kalman"),
+        lane_affines={"1": (1.0, 0.0)},
+        point_calibration_hash="c" * 64,
+        clip="synthetic",
+        camera_id="synthetic",
+        tuning=MetricReplayTuning(
+            q_low=0.20,
+            velocity_initialization="zero",
+            full_gap_fill_source_frames=0,
+            kalman_motion_model="constant_acceleration_existing_v1",
+        ),
+        covariance_aware_legacy_kalman=True,
+        speed_source_policy="filtered_velocity",
+    )
+    summarize_pre_gate_nis(
+        observations,
+        frame_windows_by_tracker={7: (0, 7)},
+        q_low=0.20,
+        velocity_initialization="zero",
+        covariance_scale=1.0,
+        kalman_motion_model="constant_acceleration_existing_v1",
+    )
+
+    assert len(created) == 2
+    replay_state = created[0].state
+    nis_state = created[1].state
+    assert replay_state is not None and nis_state is not None
+    assert replay_state.position == pytest.approx(nis_state.position)
+    assert replay_state.velocity_mps == pytest.approx(nis_state.velocity_mps)
+    assert replay_state.acceleration_mps2 == pytest.approx(nis_state.acceleration_mps2)
+    assert replay_state.covariance == pytest.approx(nis_state.covariance)
 
 
 def test_pre_gate_nis_floors_covariance_before_scaling(

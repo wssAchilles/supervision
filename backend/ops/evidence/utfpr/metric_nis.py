@@ -6,12 +6,18 @@ from dataclasses import dataclass
 from statistics import mean
 
 from domain.motion.router import MotionRouter
+from domain.speed.estimator import (
+    KALMAN_MOTION_MODEL_CONSTANT_ACCELERATION,
+    KALMAN_MOTION_MODEL_CONSTANT_VELOCITY,
+    build_frozen_legacy_kalman_filter,
+)
+from domain.speed.evidence import SpeedExperimentProfile
 from domain.speed.interval_estimation import MetricObservationV2
 from domain.speed.kalman import (
     LEGACY_KALMAN_DEFAULT_POSITION_RMSE_M,
+    ConstantAccelerationKalmanFilter2D,
     MetricGroundSpeedFilter,
     floor_measurement_covariance,
-    kalman_config_for_motion_profile,
 )
 
 
@@ -46,6 +52,7 @@ def summarize_pre_gate_nis(
     velocity_initialization: str,
     covariance_scale: float,
     parallel_process_noise_multiplier: float = 1.0,
+    kalman_motion_model: str = KALMAN_MOTION_MODEL_CONSTANT_VELOCITY,
 ) -> PreGateNISSummary:
     """Replay metric covariance without gating and summarize position NIS."""
     if q_low not in {0.05, 0.10, 0.20}:
@@ -61,6 +68,17 @@ def summarize_pre_gate_nis(
         raise ValueError("parallel_process_noise_multiplier must be finite and at least 1")
     if parallel_process_noise_multiplier not in {1.0, 4.0}:
         raise ValueError("parallel_process_noise_multiplier must be 1 or 4")
+    if kalman_motion_model not in {
+        KALMAN_MOTION_MODEL_CONSTANT_VELOCITY,
+        KALMAN_MOTION_MODEL_CONSTANT_ACCELERATION,
+    }:
+        raise ValueError("kalman_motion_model is not supported")
+    if kalman_motion_model == KALMAN_MOTION_MODEL_CONSTANT_ACCELERATION and (
+        q_low != 0.20
+        or velocity_initialization != "zero"
+        or parallel_process_noise_multiplier != 1.0
+    ):
+        raise ValueError("constant acceleration treatment is not frozen")
     windows: dict[int, tuple[int, int]] = {}
     for tracker_id, frame_window in frame_windows_by_tracker.items():
         if isinstance(tracker_id, bool) or not isinstance(tracker_id, int):
@@ -80,7 +98,7 @@ def summarize_pre_gate_nis(
         windows[tracker_id] = (frame_start, frame_end)
     selected = frozenset(windows)
     router = MotionRouter()
-    filters: dict[int, MetricGroundSpeedFilter] = {}
+    filters: dict[int, MetricGroundSpeedFilter | ConstantAccelerationKalmanFilter2D] = {}
     values: list[float] = []
     invalid_count = 0
     rows = sorted(
@@ -100,13 +118,14 @@ def summarize_pre_gate_nis(
         tracker_filter = filters.get(row.tracker_id)
         if tracker_filter is None:
             profile = router.route_class(row.class_id)
-            tracker_filter = MetricGroundSpeedFilter(
-                kalman_config_for_motion_profile(
-                    profile.process_noise,
-                    low_process_noise=q_low,
-                    velocity_initialization=velocity_initialization,
-                    parallel_process_noise_multiplier=parallel_process_noise_multiplier,
-                )
+            tracker_filter = build_frozen_legacy_kalman_filter(
+                profile.process_noise,
+                experiment_profile=SpeedExperimentProfile.named("kalman"),
+                covariance_aware=True,
+                low_process_noise=q_low,
+                velocity_initialization=velocity_initialization,
+                parallel_process_noise_multiplier=parallel_process_noise_multiplier,
+                kalman_motion_model=kalman_motion_model,
             )
             filters[row.tracker_id] = tracker_filter
             tracker_filter.update(

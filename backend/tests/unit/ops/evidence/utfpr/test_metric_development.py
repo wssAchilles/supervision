@@ -86,6 +86,107 @@ def test_stage_isolated_candidate_grid_has_exact_19_offline_policies() -> None:
     assert sum(row.gap_fill_source_frames == 3 for row in by_kind[CandidateKind.FULL]) == 6
 
 
+def test_h4_constant_acceleration_engages_only_frozen_primary() -> None:
+    primary = "kalman_filtered_velocity_q0.20_zero"
+    config = SimpleNamespace(
+        kalman_motion_model="constant_acceleration_existing_v1",
+        primary_candidate_id=primary,
+    )
+    models = {
+        candidate.candidate_id: metric_runner._candidate_kalman_motion_model(config, candidate)
+        for candidate in stage_isolated_candidates()
+    }
+
+    assert len(models) == 19
+    assert models[primary] == "constant_acceleration_existing_v1"
+    assert {
+        candidate_id
+        for candidate_id, motion_model in models.items()
+        if motion_model == "constant_acceleration_existing_v1"
+    } == {primary}
+    assert all(
+        motion_model == "constant_velocity"
+        for candidate_id, motion_model in models.items()
+        if candidate_id != primary
+    )
+
+
+def test_h2_control_parity_blocks_drift_and_unchanged_h4_primary() -> None:
+    primary = "kalman_filtered_velocity_q0.20_zero"
+    controls = {
+        candidate.candidate_id: {
+            "prediction_signature_hash": "1" * 64,
+            "uncertainty_signature_hash": "2" * 64,
+            "pre_gate_nis_scale1_signature_hash": "3" * 64,
+        }
+        for candidate in stage_isolated_candidates()
+        if candidate.candidate_id != primary
+    }
+    expected = {
+        "primary_candidate_id": primary,
+        "h2_primary_prediction_signature_hash": "4" * 64,
+        "controls": controls,
+    }
+    prediction = {candidate_id: "1" * 64 for candidate_id in controls}
+    prediction[primary] = "4" * 64
+    uncertainty = {candidate_id: "2" * 64 for candidate_id in controls}
+    pre_nis = {
+        candidate_id: {"applicable": False, "reason": "not_applicable"} for candidate_id in controls
+    }
+    expected_with_nis = {
+        **expected,
+        "controls": {
+            candidate_id: {
+                **signatures,
+                "pre_gate_nis_scale1_signature_hash": metric_runner._pre_nis_scale_one_signature(
+                    pre_nis[candidate_id]
+                ),
+            }
+            for candidate_id, signatures in controls.items()
+        },
+    }
+
+    unchanged = metric_runner._evaluate_h2_control_parity(
+        expected_with_nis,
+        candidates=stage_isolated_candidates(),
+        prediction_signatures=prediction,
+        uncertainty_signatures=uncertainty,
+        pre_nis_by_candidate=pre_nis,
+    )
+    assert unchanged["passed"] is False
+    assert unchanged["admission_reasons"] == ["h2_primary_prediction_unchanged"]
+
+    prediction[primary] = "5" * 64
+    prediction["baseline_regression"] = "9" * 64
+    drifted = metric_runner._evaluate_h2_control_parity(
+        expected_with_nis,
+        candidates=stage_isolated_candidates(),
+        prediction_signatures=prediction,
+        uncertainty_signatures=uncertainty,
+        pre_nis_by_candidate=pre_nis,
+    )
+    assert drifted["passed"] is False
+    assert drifted["admission_reasons"] == ["h2_control_prediction_signature_mismatch"]
+    assert drifted["control_mismatches"] == {"baseline_regression": ["prediction_signature_hash"]}
+    ledger = select_development_recommendation(
+        (
+            _evaluation("baseline_regression", mae=3.0, rmse=4.0),
+            _evaluation(primary, mae=2.0, rmse=3.0),
+        ),
+        {primary: _passing_h3_nis()},
+        candidate_definitions=stage_isolated_candidates(),
+        primary_candidate_id=primary,
+        stratified_metrics=_h3_stratified_metrics(primary),
+        primary_precondition_reasons=tuple(drifted["admission_reasons"]),
+    )
+    primary_admission = next(
+        row for row in ledger["candidate_admission"] if row["candidate_id"] == primary
+    )
+    assert primary_admission["admitted"] is False
+    assert "h2_control_prediction_signature_mismatch" in primary_admission["reasons"]
+    assert ledger["may_trigger_set03"] is False
+
+
 def test_interval_prediction_keeps_fixed_denominator_and_rejects_nonunique_lanes() -> None:
     queue = _queue(3)
     rows = (
@@ -1343,6 +1444,44 @@ def test_stage_runner_publishes_frozen_lineage_and_separate_nis_contracts(
     assert manifest["uncertainty_formula_hash"] == metric_runner._UNCERTAINTY_FORMULA_HASH
     assert manifest["uncertainty_calibration_split"] == "set01_60s_block_oof"
 
+    h4_config_path = tmp_path / "h4.yaml"
+    h4_config_path.write_text(
+        _stage_development_config_yaml("f" * 64)
+        .replace(
+            f"  local_asset_set_hash: {'f' * 64}\n",
+            f"  local_asset_set_hash: {'f' * 64}\n"
+            "  h2_control_signatures_path: data/tests/utfpr_h2_control_signatures_v1.json\n"
+            f'  h2_control_signatures_sha256: "{"8" * 64}"\n'
+            f'  h2_control_signatures_hash: "{"7" * 64}"\n',
+        )
+        .replace(
+            "  uncertainty_calibration_split: set01_60s_block_oof\n",
+            "  uncertainty_calibration_split: set01_60s_block_oof\n"
+            "  kalman_motion_model: constant_acceleration_existing_v1\n"
+            f"  motion_model_contract_hash: {metric_runner.KALMAN_MOTION_MODEL_CONTRACT_HASH}\n"
+            "  primary_candidate_id: kalman_filtered_velocity_q0.20_zero\n",
+        )
+        .replace("outputs/set01_stage_isolated_v1", "outputs/set01_h4"),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        metric_runner,
+        "_load_h2_control_signatures",
+        lambda _config: {
+            "primary_candidate_id": "kalman_filtered_velocity_q0.20_zero",
+            "h2_primary_prediction_signature_hash": "1" * 64,
+            "controls": {},
+        },
+    )
+    h4_output = run_set01_metric_development(h4_config_path, tmp_path)
+    h4_manifest = json.loads((h4_output / "manifest.json").read_text(encoding="utf-8"))
+    assert h4_manifest["kalman_motion_model"] == "constant_acceleration_existing_v1"
+    assert (
+        h4_manifest["motion_model_contract_hash"] == metric_runner.KALMAN_MOTION_MODEL_CONTRACT_HASH
+    )
+    assert h4_manifest["primary_candidate_id"] == "kalman_filtered_velocity_q0.20_zero"
+    assert h4_manifest["git_dirty"] is False
+
 
 @pytest.mark.parametrize(
     "ledger_bytes",
@@ -2021,6 +2160,37 @@ def test_versioned_directional_v2_changes_only_output_path() -> None:
     assert {key: value for key, value in v2.items() if key != "output_path"} == {
         key: value for key, value in v1.items() if key != "output_path"
     }
+
+
+def test_versioned_h4_config_freezes_existing_ca_on_set01_only_primary() -> None:
+    repo_root = Path(__file__).resolve().parents[6]
+    config = metric_runner._load_development_config(
+        repo_root / "data/tests/utfpr_set01_kalman_constant_acceleration_v1.yaml",
+        repo_root,
+    )
+
+    assert config.kalman_motion_model == "constant_acceleration_existing_v1"
+    assert config.motion_model_contract_hash == metric_runner.KALMAN_MOTION_MODEL_CONTRACT_HASH
+    assert config.parallel_process_noise_multiplier == 1.0
+    assert config.primary_candidate_id == "kalman_filtered_velocity_q0.20_zero"
+    assert config.h2_control_signatures_path == (
+        repo_root / "data/tests/utfpr_h2_control_signatures_v1.json"
+    )
+    assert config.h2_control_signatures_sha256 == (
+        "d7318d5293949e697987a1a98c218ad5cd31e3d96c06041a63512941afce23c8"
+    )
+    assert config.h2_control_signatures_hash == (
+        "c8b6bf37a4c4cb5822afe93ee435778fd204615e0a08f0b2929f9656d2a38fb3"
+    )
+    artifact = metric_runner._load_h2_control_signatures(config)
+    assert artifact["source_run"] == "set01_kalman_covariance_floor_v1"
+    assert artifact["h2_primary_prediction_signature_hash"] == (
+        "58ec9f4efc0475739a391daba03a278843202197865dc7e9aa4ae48585f489c9"
+    )
+    assert len(artifact["controls"]) == 18
+    assert config.local_asset_receipt_path == (
+        repo_root / "data/cache/evidence/local_sync/main_1a31d7c_set01_only_v1/manifest.json"
+    )
 
 
 def test_stage_config_rejects_forbidden_config_name_before_read(

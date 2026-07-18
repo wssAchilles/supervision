@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "artifact_kind": "tumtraf_r2_s1_static_geometry_drive_archive_attempt",
+  "source_commit": "deb6972e266be541962633f77af59e9415ba6fc3",
+  "drive_folder_id": "1tUGV7SerUYJ-KKW5r0InVOC7vMNfGh-P",
+  "archive": {
+    "name": "tumtraf_r2_s1_static_geometry_feasibility_v1_826854cad5b6b77426d8dded2ca354dfd974c63b735246ba818f09dec72238cc.zip",
+    "local_path": "data/cache/evidence/archives/tumtraf/tumtraf_r2_s1_static_geometry_feasibility_v1_826854cad5b6b77426d8dded2ca354dfd974c63b735246ba818f09dec72238cc.zip",
+    "size_bytes": 14161,
+    "md5": "7c44ed4a9c3d325e411eebe120b4ecfa",
+    "sha256": "826854cad5b6b77426d8dded2ca354dfd974c63b735246ba818f09dec72238cc"
+  },
+  "user_upload_authorized": true,
+  "upload_process_started": false,
+  "drive_write_performed": false,
+  "remote_file_id": null,
+  "sha256_sidecar_uploaded": false,
+  "blocked_by": "execution_environment_tenant_policy",
+  "block_reason": "Private workspace artifact export to an external Google Drive destination was denied before process creation.",
+  "manual_upload_command": "PYTHONPATH=backend uv run --locked python -m ops.evidence.upload_to_drive --file data/cache/evidence/archives/tumtraf/tumtraf_r2_s1_static_geometry_feasibility_v1_826854cad5b6b77426d8dded2ca354dfd974c63b735246ba818f09dec72238cc.zip --folder-id 1tUGV7SerUYJ-KKW5r0InVOC7vMNfGh-P --write-sha256-sidecar"
+}

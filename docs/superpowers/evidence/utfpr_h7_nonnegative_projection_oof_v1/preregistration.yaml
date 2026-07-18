@@ -40,6 +40,19 @@ data_boundary:
     forbidden: [estimator, eligibility, association, lane_assignment, projection_threshold]
 
 frozen_inputs:
+  bundle_manifest_path: data/cache/evidence/utfpr/Set01/pilot_bundle_protocol_v3_dev_v1/bundle_manifest.json
+  truth_events_path: data/cache/evidence/utfpr/Set01/pilot_bundle_protocol_v3_dev_v1/truth_events.csv
+  associations_path: data/cache/evidence/utfpr/Set01/pilot_bundle_protocol_v3_dev_v1/associations.csv
+  metric_cache_path: data/cache/evidence/utfpr/Set01/metric_observation_v2_v1
+  point_calibration_path: data/outputs/evidence/utfpr/set01_point_calibration_replay/point_calibration.json
+  local_asset_receipt_path: data/cache/evidence/local_sync/main_1a31d7c_set01_only_v1/manifest.json
+  source_file_hashes:
+    bundle_manifest_sha256: b4c4246ea37aad142f6bf1edfc377757a32d602217951a98c3464e23247de20f
+    truth_events_sha256: 56923c408f78493d130bf8cc6b2bf48c766b0bdbc1a4e17821378863a78d5ade
+    associations_sha256: 7418a31e6cdde69fca448d37cd0a3aa1a49fd490f2b87a84eec30dbc3651809f
+    metric_cache_manifest_sha256: 2e0ddbb8a88b0effb113db3ca283fcadba005a379b6d970a2467b3fe1072e439
+    point_calibration_sha256: 9e40d2d16076f835ec50bb446449ea069d01c5fa3ea5e4dc24d8139fa8a15280
+    local_asset_receipt_sha256: d99cdf92c139e8f833d24ec87e77e0ab3e2102f3f51bc8b1c654e906899a969e
   queue:
     eligible_truth_count: 101
     frozen_associated_count: 78

@@ -2,7 +2,7 @@
   "schema_version": 1,
   "artifact_kind": "utfpr_algorithm_stage_research_gate_receipt",
   "stage_id": "utfpr_h7_nonnegative_projection_oof_v1",
-  "source_commit": "377b8de0c13890e0a660ae44ae8441b6246f2000",
+  "source_commit": "b9a4873011fbb93e963787f8605d7da4cec542d5",
   "review_status": "passed",
   "implementation_authorized": true,
   "research_artifacts": [
@@ -16,7 +16,7 @@
     },
     {
       "path": "docs/superpowers/evidence/utfpr_h7_nonnegative_projection_oof_v1/preregistration.yaml",
-      "sha256": "515b52474c5bb90a26eee3225a89274ee8193432271557e29710deec16517928"
+      "sha256": "e0a6c4944dfa370e025c3dfabc32245c317ffbf56d0c30fb53305c29c37554b0"
     }
   ],
   "structure_audit": {

@@ -8,7 +8,7 @@ research_gate:
   literature_review_sha256: 602e5e2c07fa03c9610cd22a99020f1447c655f238e22bedf99a8762d53ed04e
   idea_to_code_matrix_path: docs/superpowers/evidence/utfpr_h6_physical_positive_scale_oof_v1/idea_to_code_matrix.md
   idea_to_code_matrix_sha256: 9c3008c1e3f5cb246b9d349b46e32a690427bc77cdccebeb0fd04cd97aa8289e
-  status: spec_approved
+  status: spec_approved_after_important_rereview
   implementation_requires_spec_review: true
   implementation_authorized: true
   spec_review:
@@ -19,6 +19,10 @@ research_gate:
       - reuse_existing_shrunk_per_lane_zero_shrinkage_fitter_in_h6_wrapper
       - state_frozen_point_calibration_parameters_not_applied_in_h6_manifest
       - distinguish_interval_numeric_diagnostics_from_completeness_gate_in_h6_manifest
+    post_review_important_amendment:
+      finding: preregistered_raw_invariance_fields_did_not_match_h5_raw_prediction_schema
+      correction: canonical_projection_of_existing_h5_to_mapping_fields
+      rereview_status: resolved
 
 research_question: >-
   Can a physically constrained, per-lane, positive through-origin scale
@@ -140,14 +144,34 @@ positive_scale_contract:
 raw_prediction_invariance:
   required: true
   measurement_count: 72
+  reference_artifact_sha256: 1826c27e99a949328a8ee209c593f0dc4d1f70127f56a0f772d050502878bf27
+  reference_candidate_id: interval_ols_stage_isolated
+  projection_hash_algorithm: canonical_json_sha256_v1
+  normalized_excluded_fields:
+    - candidate_id
+    - final_speed_kmh
   fields:
+    - dataset_id
+    - clip
+    - camera_id
     - measurement_id
+    - frame_start
+    - frame_end
+    - tracker_id
+    - component_id
+    - status
+    - reason
+    - lane_id
     - raw_speed_kmh
     - raw_sigma_kmh
-    - speed_window_frame_start
-    - speed_window_frame_end
-    - speed_window_duration_s
-  comparison: byte_identical_to_h5_interval_ols_stage_isolated_raw_rows
+    - raw_estimator
+    - point_calibration_hash
+    - sample_count
+    - uncertainty_status
+    - uncertainty_reason
+    - covariance_wls_diagnostics
+    - speed_source_counts
+  comparison: canonical_projection_byte_identical_to_verified_h5_raw_rows
   mismatch_policy: candidate_invalid_stop
 
 evaluation:

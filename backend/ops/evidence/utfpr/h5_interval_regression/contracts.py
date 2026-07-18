@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import stat
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -316,6 +317,7 @@ def load_h5_interval_regression_config(
     repo_root: Path,
 ) -> H5IntervalRegressionConfig:
     _reject_forbidden_namespace(str(config_path), "config_path")
+    _reject_symbolic_link_components(config_path)
     source = config_path.read_bytes()
     try:
         payload = _mapping(
@@ -474,6 +476,19 @@ def _reject_forbidden_namespace(value: str, label: str) -> None:
     folded = value.casefold().replace("\\", "/")
     if any(marker in folded for marker in _FORBIDDEN_PATH_MARKERS):
         raise ValueError(f"{label} references a forbidden UTFPR namespace")
+
+
+def _reject_symbolic_link_components(path: Path) -> None:
+    if ".." in path.parts:
+        raise ValueError("config_path must not contain parent traversal")
+    absolute_path = path if path.is_absolute() else Path.cwd() / path
+    for component in (*reversed(absolute_path.parents), absolute_path):
+        try:
+            mode = component.lstat().st_mode
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(mode):
+            raise ValueError("config_path must not contain a symbolic link")
 
 
 def _freeze_mapping(value: Mapping[str, object]) -> Mapping[str, object]:

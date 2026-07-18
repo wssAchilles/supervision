@@ -438,3 +438,23 @@ def test_forbidden_config_path_is_rejected_before_open(
     with pytest.raises(ValueError, match="forbidden UTFPR namespace"):
         load_h5_interval_regression_config(forbidden_path, tmp_path)
     assert opened == []
+
+
+@pytest.mark.parametrize("symlink_kind", ("file", "parent"))
+def test_loader_rejects_symlinked_config_path(
+    tmp_path: Path,
+    symlink_kind: str,
+) -> None:
+    actual_dir = tmp_path / "actual"
+    actual_dir.mkdir()
+    actual_path = _write_config(actual_dir)
+    if symlink_kind == "file":
+        config_path = tmp_path / "alias.yaml"
+        config_path.symlink_to(actual_path)
+    else:
+        alias_dir = tmp_path / "alias"
+        alias_dir.symlink_to(actual_dir, target_is_directory=True)
+        config_path = alias_dir / actual_path.name
+
+    with pytest.raises(ValueError, match="symbolic link"):
+        load_h5_interval_regression_config(config_path, tmp_path)

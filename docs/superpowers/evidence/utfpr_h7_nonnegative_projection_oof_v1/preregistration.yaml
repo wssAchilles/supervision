@@ -1,0 +1,338 @@
+schema_version: 1
+stage_id: utfpr_h7_nonnegative_projection_oof_v1
+candidate_namespace: utfpr_h7_nonnegative_projection_oof_v1
+primary_hypothesis: h7_nonnegative_projection_oof_v1
+status: preregistered_before_h7_set01_run
+
+research_gate:
+  review_status: passed_pending_hash_receipt
+  implementation_authorized_after: research_gate_receipt_v1
+  literature_review_path: docs/superpowers/evidence/utfpr_h7_nonnegative_projection_oof_v1/literature_review.md
+  idea_to_code_matrix_path: docs/superpowers/evidence/utfpr_h7_nonnegative_projection_oof_v1/idea_to_code_matrix.md
+  preregistration_path: docs/superpowers/evidence/utfpr_h7_nonnegative_projection_oof_v1/preregistration.yaml
+  hash_binding_receipt_path: data/tests/utfpr_h7_research_gate_receipt_v1.json
+  required_artifact_hashes: [literature_review_sha256, idea_to_code_matrix_sha256, preregistration_sha256]
+
+scientific_question: >-
+  在冻结 UTFPR Set01 物理测量窗口内，将 OOF signed lane affine prediction
+  投影到非负速度支持集，能否在固定 72-event 分母下同时满足预注册点误差门禁并
+  生成完整且可审计的 block-purged empirical intervals？
+
+data_boundary:
+  allowed_dataset: utfpr
+  allowed_set: Set01
+  split: dev
+  forbidden_paths:
+    - Set02
+    - Set03
+    - Set04
+    - Set05
+    - TUMTraf
+    - INFRA-3DRC
+  set03_access: forbidden
+  set03_trigger: false
+  path_policy:
+    forbidden_reference_paths_are_strings_only: true
+    forbidden_operations: [stat, open, hash, extract, parse, directory_traverse, symlink_resolve]
+    dynamic_reference_and_lidar_fields_forbidden: true
+  truth_usage:
+    allowed: [oof_training_calibration, interval_score, evaluation]
+    forbidden: [estimator, eligibility, association, lane_assignment, projection_threshold]
+
+frozen_inputs:
+  queue:
+    eligible_truth_count: 101
+    frozen_associated_count: 78
+    common_cohort_count: 72
+    measurement_ids_hash: fccfcf7e8b89e84058336968d60e45e4d6e1ae13a37f208d216dd0592648b214
+  observation_cache_hash: 052a7d129531ce3d4d04c6e9a630f926021d69d8a1bfb7a13577349f03ff362a
+  association_hash: 30b86d13f900c8c8c5c40c8a499263d417523877dc6071dc8a3357c3253fc0eb
+  truth_window_hash: c451c1afb00d333bfcc8fb856fd70b0e5322608aaa5eb890d7056d126427d2a9
+  point_calibration_hash: dcdb1f8aa4248c4d8149db8d075c027505d543cfc609a82f6d08f9f6bd749576
+  h5_raw_projection_hash: 5cd613644be1747d8ae89dc864ba43363d5d09eb73820fff666f6b66e9cc9bff
+  h5_raw_projection_path: data/outputs/evidence/utfpr/set01_h5_interval_regression_v1/predictions.jsonl
+  h5_raw_projection_schema: h6_raw_prediction_projection_v1
+  h5_reference_predictions_sha256: 1826c27e99a949328a8ee209c593f0dc4d1f70127f56a0f772d050502878bf27
+  structure_audit_path: data/tests/utfpr_h7_set01_structure_audit_v1.json
+  structure_audit_sha256: e36bbc179ee9f5639d66d5eb625dfe264b72f521a5624d419098931bc7d5feb5
+  h5_manifest_hash: cf3daf71b27c4bfadf30b970eb22290411196450be676e88c83ef767f204831e
+  h5_retained_winner_contract_hash: 6fac6d9cf7d076dbc974c458c553693a15d1dc2c0b9f8a1d979b98cab2a83710
+  h5_candidate_grid_hash: d99af01740d9cd127a2175689c9d59b8a4ba33febc06152acbe0614d697b07bf
+  h6_config_hash: 3462d5b0156a495b3588b6b45388eac21ceeaf985073971abf5f809750d8922b
+  h6_manifest_hash: 7539b826fb0e895d378140059f5e1be267852ab827842a0d9c4ee3f7395fd93d
+  h6_ledger_hash: 8ea24fd32f8725209cad018c98ef28ed5d52940ed8ef1f0396999f42c12a3f0e
+  h6_preregistration_hash: bcfd0232b41bf3ccd84334de7b0b028536dd2b2fbd3c7bafe0740fc2e467ac9f
+  h6_result_document_hash: 057a45cfee548e06a92e262c0f1e989fc49d184845b42f7df7d3eb5ec325a4cd
+  h6_deterministic_receipt_hash: 550ae85928af2e6ae5f96bae9fefb78b38428e93b7f7d5994b296b0159090eb0
+  h5_status: not_admitted
+  h6_status: not_admitted
+  retained_winner: interval_ols_stage_isolated
+  h5_rejudgment_forbidden: true
+  h6_rejudgment_forbidden: true
+  raw_projection_hash_algorithm: canonical_json_sha256_v1
+  raw_projection_fields:
+    - dataset_id
+    - clip
+    - camera_id
+    - measurement_id
+    - frame_start
+    - frame_end
+    - tracker_id
+    - component_id
+    - status
+    - reason
+    - raw_speed_kmh
+    - raw_sigma_kmh
+    - lane_id
+    - raw_estimator
+    - point_calibration_hash
+    - sample_count
+    - uncertainty_status
+    - uncertainty_reason
+    - covariance_wls_diagnostics
+    - speed_source_counts
+  raw_projection_excluded_fields:
+    - candidate_id
+    - final_speed_kmh
+
+structural_conditions:
+  min_samples: 8
+  min_span_s: 0.4
+  min_frame_coverage: 0.5
+  max_source_frame_gap: 20
+  fps: 30.15
+  longitudinal_axis: [0.0, 1.0]
+
+candidate:
+  candidate_id: h7_nonnegative_projection_oof_v1
+  raw_estimator: frozen_interval_ols_stage_isolated
+  calibration: per_lane_signed_affine_oof
+  lane_universe: ["1", "2", "3"]
+  lane_coverage_policy:
+    every_training_fold_requires_all_lanes: true
+    missing_lane: calibration_failure
+    fallback: forbidden
+  signed_affine_contract:
+    fit: ordinary_least_squares_with_intercept
+    formula: y = a_lane * x_raw + b_lane
+    x_raw: finite_strictly_positive_raw_speed_kmh
+    y_truth: finite_nonnegative_gt_speed_kmh
+    min_samples_per_lane: 2
+    distinct_x_required_per_lane: 2
+    parameters_must_be_finite: true
+    zero_or_negative_slope_allowed: true
+    fallback_or_epsilon: forbidden
+    failed_fit: calibration_failure
+  projection: max_zero_of_signed_final_speed
+  projection_domain: nonnegative_real_line
+  projection_exactly_once: true
+  point_projection_count_per_success: 1
+  interval_lower_support_clipping: separate_from_point_projection
+  sigma_policy: abs_oof_affine_slope_times_raw_sigma
+  sigma_at_boundary: unchanged_affine_sigma
+  sensitivity_control: null
+  forbidden:
+    - positive_scale_only
+    - hac
+    - huber
+    - covariance_wls
+    - kalman
+    - projection_threshold_search
+    - fallback
+    - epsilon
+    - negative_sample_deletion
+
+fold_protocol:
+  event_time: physical_window_midpoint
+  event_time_formula: (frame_start + frame_end) / (2 * fps)
+  purge_seconds: 5.0
+  blocks:
+    - {block_id: D0, start_s: 0.0, end_s: 60.0, include_end: false}
+    - {block_id: D1, start_s: 60.0, end_s: 120.0, include_end: false}
+    - {block_id: D2, start_s: 120.0, end_s: 180.0, include_end: false}
+    - {block_id: D3, start_s: 180.0, end_s: 229.45, include_end: true}
+  outer: leave_one_frozen_block_out
+  inner: leave_one_outer_training_block_out
+  training_validation_overlap: forbidden
+  held_out_policy: evaluate_only
+
+interval_protocol:
+  score: abs(projected_speed_minus_truth_speed) / final_sigma
+  fold_sequence:
+    outer_training: all_common_events_outside_outer_validation_and_purge
+    inner_training: outer_training_events_outside_inner_validation_and_purge
+    inner_validation: inner_validation_block_intersected_with_outer_training
+    outer_validation: outer_validation_block_after_outer_purge
+  fit_order:
+    - fit_signed_affine_on_training_only
+    - apply_signed_affine_to_validation
+    - project_signed_speed_once
+    - propagate_affine_sigma_once
+    - compute_projected_score
+  calibration_score_set: all_finite_inner_validation_scores_for_one_outer_fold
+  multiplier:
+    n_train: size_of_inner_validation_score_set_S_inner
+    k: ceil((n_train + 1) * tau)
+    validity: 1 <= k <= n_train
+    p50: strict_order_statistic(S_inner, 0.50)
+    p90: strict_order_statistic(S_inner, 0.90)
+    out_of_range: calibration_failure
+  multiplier_failure:
+    - n_train_is_zero
+    - k_greater_than_n_train
+    - any_point_failure
+    - any_uncertainty_failure
+    - any_nonfinite_score
+  point_status_independent_from_interval_status: true
+  interval_failure_does_not_delete_point_row: true
+  interval_failure_categories:
+    - point_failure
+    - uncertainty_failure
+    - calibration_failure
+    - nonfinite_interval
+  projection_states: [negative_before, zero_before, positive_before, zero_after, positive_after]
+  boundary_sigma_policy: descriptive_working_sigma_unchanged_at_f_zero
+  sigma_failure: null_or_nonfinite_or_nonpositive_is_uncertainty_failure
+  failure_categories_mutually_exclusive: true
+  one_interval_category_per_event: true
+  interval_failure_precedence:
+    - point_failure
+    - uncertainty_failure
+    - calibration_failure
+    - nonfinite_interval
+  interval_lower_support_clipping_count_required: true
+  interval_category_count_contract:
+    interval_success_plus_interval_failure: 72
+    point_success_plus_point_rejection_plus_point_failure: 72
+  quantiles: [0.5, 0.9]
+  order_statistic: ceil(n_train_plus_1_times_tau)
+  no_score_deletion: true
+  interval_lower: max(0, projected_speed - multiplier_times_final_sigma)
+  interval_upper: projected_speed + multiplier_times_final_sigma
+  fixed_denominator: 72
+  bootstrap_clusters: [D0, D1, D2, D3]
+  bootstrap_iterations: 10000
+  bootstrap_seed: 0
+  interpretation: block_purged_empirical_calibration
+  strict_conformal_claim: false
+
+promotion_protocol:
+  point_success_required: 72
+  raw_point_prediction_hash_identity_to_h5_required: true
+  projected_point_is_new_candidate: true
+  point_prediction_identity_to_retained_ols: false
+  projected_point_mae_rmse_not_worse_than_retained_ols: true
+  required_point_scopes: [pooled, D0, D1, D2, D3, lane_1, mature]
+  point_metric_tolerance: 1.0e-9
+  uncertainty_failure_required: 0
+  calibration_failure_required: 0
+  p50_minimum_count: 35
+  p90_minimum_count: 64
+  fixed_denominator_coverage: true
+  signed_negative_rows_must_be_retained: true
+  interval_pareto_vs_retained_ols: undefined_if_comparator_incomplete
+  no_claim_of_interval_improvement_when_comparator_incomplete: true
+  interval_diagnostics:
+    role: admission_completeness_and_descriptive_quality
+    p50_p90_counts: completeness_gate
+    mean_width: descriptive_only
+    bootstrap_ci: descriptive_only
+    pareto: descriptive_only_when_comparator_complete
+  projection_count_must_be_reported: true
+  interval_denominator: 72
+  interval_success_plus_failure_equals_denominator: true
+  interval_failure_reason_enum: [point_failure, uncertainty_failure, calibration_failure, nonfinite_interval]
+  manifest_counts_required:
+    - point_success
+    - point_rejection
+    - point_failure
+    - interval_success
+    - interval_failure
+    - uncertainty_failure
+    - calibration_failure
+    - projection_count
+    - negative_before_projection_count
+    - zero_after_projection_count
+    - interval_lower_support_clipping_count
+    - interval_lower_support_clipping_hash
+  output_hashes_required: true
+
+stop_rules:
+  - raw_point_hash_drift
+  - queue_or_input_hash_drift
+  - fold_overlap
+  - nonfinite_or_negative_truth
+  - nonfinite_or_nonpositive_sigma
+  - projection_applied_more_than_once
+  - any_failure_hidden_or_deleted
+  - point_prediction_or_denominator_change
+  - projected_point_scope_or_metric_gate_drift
+  - interval_failure_category_or_denominator_drift
+  - projection_or_sigma_formula_drift
+  - h5_h6_status_or_contract_hash_drift
+  - empty_fold_score_set
+  - duplicate_measurement_id_or_timestamp
+  - any_set03_or_locked_set_access
+  - set01_gate_failure
+  - post_result_candidate_or_threshold_expansion
+
+outputs:
+  root: data/outputs/evidence/utfpr/set01_h7_nonnegative_projection_oof_v1
+  files:
+    - manifest.json
+    - predictions.jsonl
+    - fold_calibrations.json
+    - interval_diagnostics.json
+    - point_metrics.json
+    - block_metrics.json
+    - stratified_metrics.json
+    - lineage_audit.json
+    - ledger.json
+    - structure_audit.json
+  no_replace_publish: true
+
+manifest_contract:
+  required_fields:
+    - schema_version
+    - stage_id
+    - candidate_namespace
+    - primary_candidate_id
+    - research_gate_receipt_sha256
+    - source_commit
+    - config_sha256
+    - queue_hash
+    - observation_cache_hash
+    - association_hash
+    - truth_window_hash
+    - h5_status
+    - h6_status
+    - h5_rejudgment_forbidden
+    - h6_rejudgment_forbidden
+    - raw_projection_hash_algorithm
+    - raw_projection_fields
+    - raw_point_projection_hash
+    - fold_contract_hash
+    - fold_calibration_hash
+    - projection_formula_hash
+    - sigma_formula_hash
+    - projection_states
+    - projection_counts
+    - point_counts
+    - interval_counts
+    - interval_lower_support_clipping_count
+    - interval_lower_support_clipping_hash
+    - interval_failure_reason_enum
+    - fixed_denominator
+    - output_hashes
+    - stop_reason
+    - promotion_status
+    - retained_winner_candidate_id
+    - may_trigger_set03
+    - deterministic_rerun_receipt_sha256
+    - deterministic_output_hashes
+  canonical_hash_algorithm: canonical_json_sha256_v1
+  deterministic_rerun_required: true
+
+promotion_status_if_failed: not_admitted
+retained_winner_after_failure: interval_ols_stage_isolated
+may_trigger_set03: false

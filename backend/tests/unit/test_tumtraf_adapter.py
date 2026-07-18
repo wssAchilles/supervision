@@ -1,15 +1,25 @@
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
+from infrastructure.benchmarks import tumtraf as tumtraf_module
 from infrastructure.benchmarks.tumtraf import (
+    CameraIntrinsics,
+    CoordinateSystemPose,
+    EmbeddedCalibration,
+    FrameTransform,
     R2ObjectSample,
+    RoadPlane,
     derive_lidar_annotation_speeds,
+    estimate_reference_longitudinal_speed,
     load_r2_frame,
+    project_camera_pixel_to_road_plane,
 )
 
 
@@ -587,6 +597,374 @@ def test_reference_speed_reports_each_quality_gate() -> None:
         "short": "duration_below_1s",
         "still": "path_length_below_2m",
     }
+
+
+def test_static_camera_projection_propagates_pixel_covariance_without_objects() -> None:
+    calibration = _downward_camera_calibration()
+    plane = RoadPlane(
+        coordinate_system="map",
+        normal=(0.0, 0.0, 1.0),
+        offset_m=0.0,
+    )
+
+    first = project_camera_pixel_to_road_plane(
+        calibration,
+        camera_stream="camera",
+        bottom_center_px=(0.0, 0.0),
+        pixel_covariance_px=((4.0, 0.0), (0.0, 9.0)),
+        road_plane=plane,
+        road_longitudinal_axis=(1.0, 0.0, 0.0),
+    )
+    second = project_camera_pixel_to_road_plane(
+        calibration,
+        camera_stream="camera",
+        bottom_center_px=(0.0, 0.0),
+        pixel_covariance_px=((4.0, 0.0), (0.0, 9.0)),
+        road_plane=plane,
+        road_longitudinal_axis=(1.0, 0.0, 0.0),
+    )
+
+    assert first == second
+    assert first.world_point_m == pytest.approx((0.0, 0.0, 0.0))
+    assert first.longitudinal_position_m == pytest.approx(0.0)
+    assert first.world_covariance_m2[0] == pytest.approx((0.0004, 0.0, 0.0))
+    assert first.world_covariance_m2[1] == pytest.approx((0.0, 0.0009, 0.0))
+    assert first.world_covariance_m2[2] == pytest.approx((0.0, 0.0, 0.0))
+    assert first.longitudinal_variance_m2 == pytest.approx(0.0004)
+
+
+def test_static_camera_projection_rejects_nonplanar_axis_and_missing_stream() -> None:
+    calibration = _downward_camera_calibration()
+    plane = RoadPlane("map", (0.0, 0.0, 1.0), 0.0)
+    arguments = {
+        "bottom_center_px": (0.0, 0.0),
+        "pixel_covariance_px": ((1.0, 0.0), (0.0, 1.0)),
+        "road_plane": plane,
+    }
+
+    with pytest.raises(ValueError, match="road plane"):
+        project_camera_pixel_to_road_plane(
+            calibration,
+            camera_stream="camera",
+            road_longitudinal_axis=(2**-0.5, 0.0, 2**-0.5),
+            **arguments,
+        )
+    with pytest.raises(ValueError, match="camera stream"):
+        project_camera_pixel_to_road_plane(
+            calibration,
+            camera_stream="missing",
+            road_longitudinal_axis=(1.0, 0.0, 0.0),
+            **arguments,
+        )
+
+
+def test_reference_longitudinal_ols_reports_reference_clock_support() -> None:
+    calibration = _downward_camera_calibration()
+    plane = RoadPlane("map", (0.0, 0.0, 1.0), 0.0)
+    identity = ("R2_S1", "map", "sealed-reference")
+    samples = [
+        _sample(
+            identity,
+            timestamp_ns=index * 100_000_000,
+            x=float(index),
+            coordinate_system="map",
+        )
+        for index in range(11)
+    ]
+
+    estimate = estimate_reference_longitudinal_speed(
+        samples,
+        calibration=calibration,
+        reference_window_start_timestamp_ns=0,
+        reference_window_end_timestamp_ns=1_000_000_000,
+        road_plane=plane,
+        road_longitudinal_axis=(1.0, 0.0, 0.0),
+    )
+
+    assert estimate.sample_count == 11
+    assert estimate.actual_start_timestamp_ns == 0
+    assert estimate.actual_end_timestamp_ns == 1_000_000_000
+    assert estimate.sample_span_s == pytest.approx(1.0)
+    assert estimate.window_coverage == pytest.approx(1.0)
+    assert estimate.slope_mps == pytest.approx(10.0)
+    assert estimate.speed_kmh == pytest.approx(36.0)
+
+
+def test_static_projection_rejects_ill_conditioned_intrinsics_and_near_horizon() -> None:
+    plane = RoadPlane("map", (0.0, 0.0, 1.0), 0.0)
+    calibration = _downward_camera_calibration()
+    intrinsic = calibration.camera_intrinsics["camera"]
+    ill_conditioned = replace(
+        calibration,
+        camera_intrinsics={
+            "camera": replace(
+                intrinsic,
+                camera_matrix_3x4=(
+                    1e-5,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    100.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    1.0,
+                    0.0,
+                ),
+            )
+        },
+    )
+    with pytest.raises(ValueError, match="ill-conditioned"):
+        project_camera_pixel_to_road_plane(
+            ill_conditioned,
+            camera_stream="camera",
+            bottom_center_px=(0.0, 0.0),
+            pixel_covariance_px=((1.0, 0.0), (0.0, 1.0)),
+            road_plane=plane,
+            road_longitudinal_axis=(1.0, 0.0, 0.0),
+        )
+
+    angle = math.pi / 2.0 + 0.005
+    near_horizon = replace(
+        calibration,
+        coordinate_systems={
+            "map": CoordinateSystemPose(None, _identity4()),
+            "camera": CoordinateSystemPose(
+                "map",
+                (
+                    math.cos(angle),
+                    0.0,
+                    math.sin(angle),
+                    0.0,
+                    0.0,
+                    1.0,
+                    0.0,
+                    0.0,
+                    -math.sin(angle),
+                    0.0,
+                    math.cos(angle),
+                    10.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    1.0,
+                ),
+            ),
+        },
+    )
+    with pytest.raises(ValueError, match="horizon"):
+        project_camera_pixel_to_road_plane(
+            near_horizon,
+            camera_stream="camera",
+            bottom_center_px=(0.0, 0.0),
+            pixel_covariance_px=((1.0, 0.0), (0.0, 1.0)),
+            road_plane=plane,
+            road_longitudinal_axis=(1.0, 0.0, 0.0),
+        )
+
+
+def test_static_projection_enforces_frozen_intersection_distance_gate() -> None:
+    plane = RoadPlane("map", (0.0, 0.0, 1.0), 0.0)
+    calibration = _downward_camera_calibration()
+
+    def calibration_with_incidence(incidence_cosine: float) -> EmbeddedCalibration:
+        angle = math.pi / 2.0 + math.asin(incidence_cosine)
+        return replace(
+            calibration,
+            coordinate_systems={
+                "map": CoordinateSystemPose(None, _identity4()),
+                "camera": CoordinateSystemPose(
+                    "map",
+                    (
+                        math.cos(angle),
+                        0.0,
+                        math.sin(angle),
+                        0.0,
+                        0.0,
+                        1.0,
+                        0.0,
+                        0.0,
+                        -math.sin(angle),
+                        0.0,
+                        math.cos(angle),
+                        10.0,
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0,
+                    ),
+                ),
+            },
+        )
+
+    arguments = {
+        "camera_stream": "camera",
+        "bottom_center_px": (0.0, 0.0),
+        "pixel_covariance_px": ((1.0, 0.0), (0.0, 1.0)),
+        "road_plane": plane,
+        "road_longitudinal_axis": (1.0, 0.0, 0.0),
+    }
+    with pytest.raises(ValueError, match="distance gate"):
+        project_camera_pixel_to_road_plane(
+            calibration_with_incidence(0.02),
+            **arguments,
+        )
+
+    projection = project_camera_pixel_to_road_plane(
+        calibration_with_incidence(0.04),
+        **arguments,
+    )
+    assert np.linalg.norm(np.asarray(projection.world_point_m) - np.asarray((0.0, 0.0, 10.0))) == (
+        pytest.approx(250.0)
+    )
+
+
+def test_noncommuting_pose_and_frame_transform_have_frozen_direction() -> None:
+    calibration = _noncommuting_camera_calibration()
+    camera_to_map = tumtraf_module._transform_between(calibration, "camera", "map")
+    map_to_camera = tumtraf_module._transform_between(calibration, "map", "camera")
+    assert camera_to_map == pytest.approx(
+        np.asarray(
+            (
+                (0.0, 1.0, 0.0, 3.0),
+                (1.0, 0.0, 0.0, -2.0),
+                (0.0, 0.0, -1.0, 10.0),
+                (0.0, 0.0, 0.0, 1.0),
+            )
+        )
+    )
+    assert map_to_camera @ camera_to_map == pytest.approx(np.eye(4))
+
+    projection = project_camera_pixel_to_road_plane(
+        calibration,
+        camera_stream="camera",
+        bottom_center_px=(10.0, 20.0),
+        pixel_covariance_px=((1.0, 0.0), (0.0, 1.0)),
+        road_plane=RoadPlane("map", (0.0, 0.0, 1.0), 0.0),
+        road_longitudinal_axis=(1.0, 0.0, 0.0),
+    )
+    assert projection.world_point_m == pytest.approx((5.0, -1.0, 0.0))
+
+
+def _downward_camera_calibration() -> EmbeddedCalibration:
+    camera_to_map = (
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        -1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        -1.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+    )
+    return EmbeddedCalibration(
+        coordinate_systems={
+            "map": CoordinateSystemPose(None, _identity4()),
+            "camera": CoordinateSystemPose("map", camera_to_map),
+        },
+        frame_transforms={},
+        camera_intrinsics={
+            "camera": CameraIntrinsics(
+                camera_matrix_3x4=(
+                    100.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    100.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    1.0,
+                    0.0,
+                ),
+                width_px=200,
+                height_px=200,
+                coordinate_system="camera",
+            )
+        },
+        stream_coordinate_systems={"camera": "camera"},
+    )
+
+
+def _noncommuting_camera_calibration() -> EmbeddedCalibration:
+    camera_to_rig = (
+        1.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        -1.0,
+        0.0,
+        2.0,
+        0.0,
+        0.0,
+        -1.0,
+        10.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+    )
+    rig_to_map = (
+        0.0,
+        -1.0,
+        0.0,
+        5.0,
+        1.0,
+        0.0,
+        0.0,
+        -3.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+    )
+    return EmbeddedCalibration(
+        coordinate_systems={
+            "camera": CoordinateSystemPose("rig", camera_to_rig),
+            "rig": CoordinateSystemPose(None, None),
+            "map": CoordinateSystemPose(None, None),
+        },
+        frame_transforms={"rig_to_map": FrameTransform("rig", "map", rig_to_map)},
+        camera_intrinsics={
+            "camera": CameraIntrinsics(
+                camera_matrix_3x4=(
+                    100.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    100.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    1.0,
+                    0.0,
+                ),
+                width_px=200,
+                height_px=200,
+                coordinate_system="camera",
+            )
+        },
+        stream_coordinate_systems={"camera": "camera"},
+    )
 
 
 def _linear_track(

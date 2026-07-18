@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -128,6 +128,39 @@ class OpenCVVideoFrameSource:
                 )
         finally:
             capture.release()
+
+
+class OpenCVImageSequenceFrameSource:
+    def __init__(self, records: Sequence[tuple[Path, int]]) -> None:
+        frozen_records = tuple(records)
+        previous_timestamp_ns: int | None = None
+        for image_path, timestamp_ns in frozen_records:
+            if isinstance(timestamp_ns, bool) or not isinstance(timestamp_ns, int):
+                raise ValueError("image timestamp_ns must be an integer")
+            if previous_timestamp_ns is not None and timestamp_ns <= previous_timestamp_ns:
+                raise ValueError("image timestamps must be strictly increasing")
+            if image_path.is_symlink() or not image_path.is_file():
+                raise ValueError(f"image path must be a regular file: {image_path}")
+            previous_timestamp_ns = timestamp_ns
+        self.records = frozen_records
+
+    def frames(self) -> Iterable[VideoFrame]:
+        try:
+            import cv2  # type: ignore[import-not-found]
+        except ImportError as exc:
+            raise RuntimeError("opencv-python is required to read local images") from exc
+
+        for frame_index, (image_path, timestamp_ns) in enumerate(self.records, start=1):
+            if image_path.is_symlink() or not image_path.is_file():
+                raise ValueError(f"image path must be a regular file: {image_path}")
+            frame = cv2.imread(str(image_path))
+            if frame is None:
+                raise ValueError(f"could not decode image: {image_path}")
+            yield VideoFrame(
+                frame,
+                frame_index=frame_index,
+                timestamp_sec=timestamp_ns / 1_000_000_000.0,
+            )
 
 
 class SupervisionVideoProcessor:

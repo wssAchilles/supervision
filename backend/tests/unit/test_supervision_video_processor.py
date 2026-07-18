@@ -14,6 +14,7 @@ from domain.speed.models import SpeedRecord
 from domain.tracking.models import Track
 from domain.zones.models import ZoneConfig, ZoneStats
 from infrastructure.cv.video_processor import (
+    OpenCVImageSequenceFrameSource,
     OpenCVVideoFrameSource,
     SupervisionVideoProcessor,
     VideoFrame,
@@ -150,6 +151,80 @@ def test_opencv_frame_source_uses_explicit_fps_override(
 def test_opencv_frame_source_rejects_invalid_fps_override(fps_override: float) -> None:
     with pytest.raises(ValueError, match="fps_override must be finite and positive"):
         OpenCVVideoFrameSource("raw.h264", fps_override=fps_override)
+
+
+def test_opencv_image_sequence_uses_frozen_order_and_timestamps(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import cv2
+
+    first = tmp_path / "first.jpg"
+    second = tmp_path / "second.jpg"
+    first.write_bytes(b"first")
+    second.write_bytes(b"second")
+    decoded = {
+        str(first): np.zeros((2, 2, 3), dtype=np.uint8),
+        str(second): np.ones((2, 2, 3), dtype=np.uint8),
+    }
+    calls: list[str] = []
+
+    def imread(path: str) -> np.ndarray | None:
+        calls.append(path)
+        return decoded.get(path)
+
+    monkeypatch.setattr(cv2, "imread", imread)
+
+    frames = list(
+        OpenCVImageSequenceFrameSource(((first, 1_000_000_000), (second, 1_125_000_000))).frames()
+    )
+
+    assert calls == [str(first), str(second)]
+    assert [frame.frame_index for frame in frames] == [1, 2]
+    assert [frame.timestamp_sec for frame in frames] == pytest.approx([1.0, 1.125])
+    assert np.array_equal(frames[0].image, decoded[str(first)])
+    assert np.array_equal(frames[1].image, decoded[str(second)])
+
+
+@pytest.mark.parametrize(
+    "timestamps_ns",
+    [(1_000_000_000, 1_000_000_000), (1_000_000_001, 1_000_000_000)],
+)
+def test_opencv_image_sequence_rejects_nonincreasing_timestamps(
+    tmp_path: Path,
+    timestamps_ns: tuple[int, int],
+) -> None:
+    first = tmp_path / "first.jpg"
+    second = tmp_path / "second.jpg"
+    first.write_bytes(b"first")
+    second.write_bytes(b"second")
+
+    with pytest.raises(ValueError, match="timestamps must be strictly increasing"):
+        OpenCVImageSequenceFrameSource(((first, timestamps_ns[0]), (second, timestamps_ns[1])))
+
+
+def test_opencv_image_sequence_rejects_non_regular_files(tmp_path: Path) -> None:
+    directory = tmp_path / "images"
+    directory.mkdir()
+
+    with pytest.raises(ValueError, match="image path must be a regular file"):
+        OpenCVImageSequenceFrameSource(((directory, 1_000_000_000),))
+
+
+def test_opencv_image_sequence_fails_closed_on_decode_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import cv2
+
+    image_path = tmp_path / "broken.jpg"
+    image_path.write_bytes(b"not an image")
+    monkeypatch.setattr(cv2, "imread", lambda _path: None)
+
+    source = OpenCVImageSequenceFrameSource(((image_path, 1_000_000_000),))
+
+    with pytest.raises(ValueError, match="could not decode image"):
+        list(source.frames())
 
 
 def test_process_frames_can_preserve_evidence_state_across_batches() -> None:

@@ -21,6 +21,9 @@ _MIN_POINTS = 10
 _MIN_PATH_LENGTH_M = 2.0
 _SPEED_METHOD = "time_resampled_savgol_w5_p2_median_step_speed_v2"
 _HOMOGENEOUS_MATRIX_ATOL = 1e-9
+_MAX_INTRINSIC_CONDITION_NUMBER = 1_000_000.0
+_MIN_RAY_PLANE_INCIDENCE_COSINE = 0.01
+_MAX_ROAD_INTERSECTION_DISTANCE_M = 300.0
 
 
 @dataclass(frozen=True)
@@ -50,6 +53,58 @@ class EmbeddedCalibration:
     frame_transforms: dict[str, FrameTransform]
     camera_intrinsics: dict[str, CameraIntrinsics]
     stream_coordinate_systems: dict[str, str]
+
+
+@dataclass(frozen=True)
+class RoadPlane:
+    """Frozen road plane in one declared OpenLABEL coordinate system."""
+
+    coordinate_system: str
+    normal: Point3
+    offset_m: float
+
+    def __post_init__(self) -> None:
+        coordinate_system = _nonempty_text(self.coordinate_system, "road plane coordinate system")
+        normal = np.asarray(_point3(self.normal, "road plane normal"), dtype=float)
+        length = float(np.linalg.norm(normal))
+        if not math.isfinite(length) or length <= 0.0:
+            raise ValueError("road plane normal must be non-zero")
+        offset = _finite_float(self.offset_m, "road plane offset_m") / length
+        normalized = normal / length
+        object.__setattr__(self, "coordinate_system", coordinate_system)
+        object.__setattr__(
+            self,
+            "normal",
+            (float(normalized[0]), float(normalized[1]), float(normalized[2])),
+        )
+        object.__setattr__(self, "offset_m", offset)
+
+
+@dataclass(frozen=True)
+class CameraRoadProjection:
+    camera_stream: str
+    road_coordinate_system: str
+    road_longitudinal_axis: Point3
+    world_point_m: Point3
+    world_covariance_m2: tuple[Point3, Point3, Point3]
+    longitudinal_position_m: float
+    longitudinal_variance_m2: float
+
+
+@dataclass(frozen=True)
+class ReferenceLongitudinalSpeed:
+    identity: TrackIdentity
+    reference_window_start_timestamp_ns: int
+    reference_window_end_timestamp_ns: int
+    actual_start_timestamp_ns: int
+    actual_end_timestamp_ns: int
+    sample_span_s: float
+    window_coverage: float
+    sample_count: int
+    road_coordinate_system: str
+    road_longitudinal_axis: Point3
+    slope_mps: float
+    speed_kmh: float
 
 
 @dataclass(frozen=True)
@@ -109,6 +164,197 @@ class TrackExclusion:
     identity: TrackIdentity
     segment_index: int | None
     reason: str
+
+
+def project_camera_pixel_to_road_plane(
+    calibration: EmbeddedCalibration,
+    *,
+    camera_stream: str,
+    bottom_center_px: tuple[float, float],
+    pixel_covariance_px: tuple[tuple[float, float], tuple[float, float]],
+    road_plane: RoadPlane,
+    road_longitudinal_axis: Point3,
+) -> CameraRoadProjection:
+    """Intersect a camera pixel ray with frozen static road geometry.
+
+    OpenLABEL transforms are interpreted as column-vector source-to-destination
+    matrices, matching ``transform_src_to_dst`` and ``pose_wrt_parent``.
+    """
+    if not isinstance(calibration, EmbeddedCalibration):
+        raise TypeError("calibration must be EmbeddedCalibration")
+    if not isinstance(road_plane, RoadPlane):
+        raise TypeError("road_plane must be RoadPlane")
+    stream = _nonempty_text(camera_stream, "camera stream")
+    intrinsics = calibration.camera_intrinsics.get(stream)
+    stream_coordinate_system = calibration.stream_coordinate_systems.get(stream)
+    if intrinsics is None or stream_coordinate_system is None:
+        raise ValueError(f"camera stream is not declared with intrinsics: {stream}")
+    if intrinsics.coordinate_system != stream_coordinate_system:
+        raise ValueError("camera stream coordinate system differs from intrinsics")
+    if road_plane.coordinate_system not in calibration.coordinate_systems:
+        raise ValueError("road plane coordinate system is not declared")
+
+    pixel = np.asarray(_finite_pair(bottom_center_px, "bottom_center_px"), dtype=float)
+    if not (0.0 <= pixel[0] < intrinsics.width_px and 0.0 <= pixel[1] < intrinsics.height_px):
+        raise ValueError("bottom_center_px is outside camera image bounds")
+    pixel_covariance = _pixel_covariance(pixel_covariance_px)
+    axis = _road_axis(road_longitudinal_axis, road_plane)
+
+    camera_matrix = np.asarray(intrinsics.camera_matrix_3x4, dtype=float).reshape(3, 4)
+    if not np.allclose(camera_matrix[:, 3], 0.0, atol=1e-12, rtol=0.0):
+        raise ValueError("camera intrinsic matrix must have a zero fourth column")
+    intrinsic = camera_matrix[:, :3]
+    intrinsic_condition = float(np.linalg.cond(intrinsic))
+    if (
+        not math.isfinite(intrinsic_condition)
+        or intrinsic_condition > _MAX_INTRINSIC_CONDITION_NUMBER
+    ):
+        raise ValueError("camera intrinsic matrix is ill-conditioned")
+    try:
+        inverse_intrinsic = np.linalg.inv(intrinsic)
+    except np.linalg.LinAlgError as exc:
+        raise ValueError("camera intrinsic matrix must be invertible") from exc
+
+    camera_to_road = _transform_between(
+        calibration,
+        stream_coordinate_system,
+        road_plane.coordinate_system,
+    )
+    _require_rigid_transform(camera_to_road, "camera-to-road transform")
+    rotation = camera_to_road[:3, :3]
+    origin = camera_to_road[:3, 3]
+    homogeneous_pixel = np.asarray([pixel[0], pixel[1], 1.0], dtype=float)
+    camera_ray = inverse_intrinsic @ homogeneous_pixel
+    direction = rotation @ camera_ray
+    normal = np.asarray(road_plane.normal, dtype=float)
+    denominator = float(normal @ direction)
+    direction_norm = float(np.linalg.norm(direction))
+    incidence_cosine = abs(denominator) / direction_norm
+    if not math.isfinite(incidence_cosine) or incidence_cosine < _MIN_RAY_PLANE_INCIDENCE_COSINE:
+        raise ValueError("camera ray incidence is too close to the road-plane horizon")
+    distance = -(float(normal @ origin) + road_plane.offset_m) / denominator
+    if not math.isfinite(distance) or distance <= 0.0:
+        raise ValueError("road plane intersection is not in front of the camera")
+    point = origin + distance * direction
+    intersection_distance = float(np.linalg.norm(point - origin))
+    if (
+        not math.isfinite(intersection_distance)
+        or intersection_distance > _MAX_ROAD_INTERSECTION_DISTANCE_M
+    ):
+        raise ValueError("road plane intersection exceeds the frozen distance gate")
+
+    direction_derivative = rotation @ inverse_intrinsic[:, :2]
+    jacobian = np.column_stack(
+        [
+            distance * (derivative - direction * (float(normal @ derivative) / denominator))
+            for derivative in direction_derivative.T
+        ]
+    )
+    covariance = jacobian @ pixel_covariance @ jacobian.T
+    covariance = (covariance + covariance.T) * 0.5
+    if not np.all(np.isfinite(covariance)):
+        raise ValueError("road projection covariance is non-finite")
+    longitudinal_position = float(axis @ point)
+    longitudinal_variance = float(axis @ covariance @ axis)
+    if longitudinal_variance < -1e-12 or not math.isfinite(longitudinal_variance):
+        raise ValueError("road projection longitudinal variance is invalid")
+    longitudinal_variance = max(longitudinal_variance, 0.0)
+    return CameraRoadProjection(
+        camera_stream=stream,
+        road_coordinate_system=road_plane.coordinate_system,
+        road_longitudinal_axis=_point3_tuple(axis),
+        world_point_m=_point3_tuple(point),
+        world_covariance_m2=tuple(_point3_tuple(row) for row in covariance),  # type: ignore[arg-type]
+        longitudinal_position_m=longitudinal_position,
+        longitudinal_variance_m2=longitudinal_variance,
+    )
+
+
+def estimate_reference_longitudinal_speed(
+    samples: Iterable[R2ObjectSample],
+    *,
+    calibration: EmbeddedCalibration,
+    reference_window_start_timestamp_ns: int,
+    reference_window_end_timestamp_ns: int,
+    road_plane: RoadPlane,
+    road_longitudinal_axis: Point3,
+) -> ReferenceLongitudinalSpeed:
+    """Fit longitudinal OLS in an explicitly reference-clock window.
+
+    Prediction-seal and synchronization contracts are runner responsibilities;
+    this pure helper makes no claim that either has already been verified.
+    """
+    start = _nonnegative_int(
+        reference_window_start_timestamp_ns,
+        "reference_window_start_timestamp_ns",
+    )
+    end = _nonnegative_int(
+        reference_window_end_timestamp_ns,
+        "reference_window_end_timestamp_ns",
+    )
+    if end <= start:
+        raise ValueError("reference window must have positive duration")
+    if not isinstance(calibration, EmbeddedCalibration):
+        raise TypeError("calibration must be EmbeddedCalibration")
+    if not isinstance(road_plane, RoadPlane):
+        raise TypeError("road_plane must be RoadPlane")
+    axis = _road_axis(road_longitudinal_axis, road_plane)
+    rows = tuple(samples)
+    if any(not isinstance(sample, R2ObjectSample) for sample in rows):
+        raise TypeError("reference samples must contain R2ObjectSample values")
+    selected = tuple(
+        sorted(
+            (sample for sample in rows if start <= sample.timestamp_ns <= end),
+            key=lambda sample: sample.timestamp_ns,
+        )
+    )
+    if len(selected) < 2:
+        raise ValueError("reference longitudinal OLS requires at least two in-window samples")
+    identity = selected[0].identity
+    if any(sample.identity != identity for sample in selected):
+        raise ValueError("reference longitudinal OLS cannot mix track identities")
+    if any(
+        current.timestamp_ns <= previous.timestamp_ns
+        for previous, current in zip(selected, selected[1:], strict=False)
+    ):
+        raise ValueError("reference longitudinal OLS timestamps must be strictly increasing")
+
+    longitudinal_positions: list[float] = []
+    for sample in selected:
+        if sample.coordinate_system is None:
+            raise ValueError("reference sample coordinate system is missing")
+        transform = _transform_between(
+            calibration,
+            sample.coordinate_system,
+            road_plane.coordinate_system,
+        )
+        _require_rigid_transform(transform, "reference-to-road transform")
+        source = np.asarray((*sample.center_m, 1.0), dtype=float)
+        point = (transform @ source)[:3]
+        longitudinal_positions.append(float(axis @ point))
+    times_s = [(sample.timestamp_ns - selected[0].timestamp_ns) / 1e9 for sample in selected]
+    slope = _ols_slope(times_s, longitudinal_positions)
+    speed_kmh = abs(slope) * 3.6
+    if not math.isfinite(speed_kmh):
+        raise ValueError("reference longitudinal OLS produced non-finite speed")
+    actual_start = selected[0].timestamp_ns
+    actual_end = selected[-1].timestamp_ns
+    sample_span_s = (actual_end - actual_start) / 1e9
+    window_coverage = sample_span_s / ((end - start) / 1e9)
+    return ReferenceLongitudinalSpeed(
+        identity=identity,
+        reference_window_start_timestamp_ns=start,
+        reference_window_end_timestamp_ns=end,
+        actual_start_timestamp_ns=actual_start,
+        actual_end_timestamp_ns=actual_end,
+        sample_span_s=sample_span_s,
+        window_coverage=window_coverage,
+        sample_count=len(selected),
+        road_coordinate_system=road_plane.coordinate_system,
+        road_longitudinal_axis=_point3_tuple(axis),
+        slope_mps=slope,
+        speed_kmh=speed_kmh,
+    )
 
 
 def load_r2_frame(path: Path, *, subset: str) -> R2Frame:
@@ -622,6 +868,157 @@ def _transform_matrix4x4(value: Any, field: str) -> tuple[float, ...]:
     except np.linalg.LinAlgError as exc:
         raise ValueError(f"{field} must be invertible") from exc
     return matrix
+
+
+def _transform_between(
+    calibration: EmbeddedCalibration,
+    source: str,
+    destination: str,
+) -> np.ndarray:
+    if source not in calibration.coordinate_systems:
+        raise ValueError(f"source coordinate system is not declared: {source}")
+    if destination not in calibration.coordinate_systems:
+        raise ValueError(f"destination coordinate system is not declared: {destination}")
+    if source == destination:
+        return np.eye(4, dtype=float)
+    neighbors: dict[str, dict[str, np.ndarray]] = {
+        name: {} for name in calibration.coordinate_systems
+    }
+    for name, coordinate in calibration.coordinate_systems.items():
+        if coordinate.parent is None or coordinate.matrix4x4 is None:
+            continue
+        _add_transform_edge(
+            neighbors,
+            name,
+            coordinate.parent,
+            np.asarray(coordinate.matrix4x4, dtype=float).reshape(4, 4),
+        )
+    for transform in calibration.frame_transforms.values():
+        _add_transform_edge(
+            neighbors,
+            transform.source,
+            transform.destination,
+            np.asarray(transform.matrix4x4, dtype=float).reshape(4, 4),
+        )
+
+    transforms = {source: np.eye(4, dtype=float)}
+    pending = [source]
+    while pending:
+        current = pending.pop(0)
+        for neighbor, edge in sorted(neighbors[current].items()):
+            candidate = edge @ transforms[current]
+            existing = transforms.get(neighbor)
+            if existing is None:
+                transforms[neighbor] = candidate
+                pending.append(neighbor)
+            elif not np.allclose(existing, candidate, atol=1e-9, rtol=0.0):
+                raise ValueError("calibration contains inconsistent transform paths")
+    try:
+        return transforms[destination]
+    except KeyError as exc:
+        raise ValueError(f"no transform path from {source} to {destination}") from exc
+
+
+def _add_transform_edge(
+    neighbors: dict[str, dict[str, np.ndarray]],
+    source: str,
+    destination: str,
+    matrix: np.ndarray,
+) -> None:
+    if source not in neighbors or destination not in neighbors:
+        raise ValueError("transform edge references undeclared coordinate system")
+    try:
+        inverse = np.linalg.inv(matrix)
+    except np.linalg.LinAlgError as exc:
+        raise ValueError("transform edge must be invertible") from exc
+    for left, right, value in (
+        (source, destination, matrix),
+        (destination, source, inverse),
+    ):
+        existing = neighbors[left].get(right)
+        if existing is not None and not np.allclose(existing, value, atol=1e-9, rtol=0.0):
+            raise ValueError("calibration contains conflicting direct transforms")
+        neighbors[left][right] = value
+
+
+def _require_rigid_transform(matrix: np.ndarray, field: str) -> None:
+    if matrix.shape != (4, 4) or not np.all(np.isfinite(matrix)):
+        raise ValueError(f"{field} must be a finite 4x4 matrix")
+    if not np.allclose(matrix[3], (0.0, 0.0, 0.0, 1.0), atol=1e-9, rtol=0.0):
+        raise ValueError(f"{field} must be homogeneous")
+    rotation = matrix[:3, :3]
+    if not np.allclose(rotation.T @ rotation, np.eye(3), atol=1e-9, rtol=0.0) or not math.isclose(
+        float(np.linalg.det(rotation)),
+        1.0,
+        abs_tol=1e-9,
+        rel_tol=0.0,
+    ):
+        raise ValueError(f"{field} must be rigid with a proper rotation")
+
+
+def _road_axis(value: Any, plane: RoadPlane) -> np.ndarray:
+    axis = np.asarray(_point3(value, "road longitudinal axis"), dtype=float)
+    length = float(np.linalg.norm(axis))
+    if not math.isclose(length, 1.0, abs_tol=1e-9, rel_tol=0.0):
+        raise ValueError("road longitudinal axis must be a frozen unit vector")
+    if not math.isclose(
+        float(axis @ np.asarray(plane.normal, dtype=float)),
+        0.0,
+        abs_tol=1e-9,
+        rel_tol=0.0,
+    ):
+        raise ValueError("road longitudinal axis must lie in the road plane")
+    return axis
+
+
+def _pixel_covariance(value: Any) -> np.ndarray:
+    if not isinstance(value, Sequence) or isinstance(value, (str, bytes)) or len(value) != 2:
+        raise ValueError("pixel_covariance_px must be a 2x2 matrix")
+    rows = [_finite_pair(row, "pixel_covariance_px") for row in value]
+    covariance = np.asarray(rows, dtype=float)
+    if not np.allclose(covariance, covariance.T, atol=1e-12, rtol=0.0):
+        raise ValueError("pixel_covariance_px must be symmetric")
+    if float(np.min(np.linalg.eigvalsh(covariance))) < -1e-12:
+        raise ValueError("pixel_covariance_px must be positive semidefinite")
+    return (covariance + covariance.T) * 0.5
+
+
+def _finite_pair(value: Any, field: str) -> tuple[float, float]:
+    values = _numbers(value, field, expected=2)
+    return values[0], values[1]
+
+
+def _point3(value: Any, field: str) -> Point3:
+    values = _numbers(value, field, expected=3)
+    return values[0], values[1], values[2]
+
+
+def _point3_tuple(value: Sequence[float] | np.ndarray) -> Point3:
+    return float(value[0]), float(value[1]), float(value[2])
+
+
+def _nonnegative_int(value: Any, field: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"{field} must be a non-negative integer")
+    return value
+
+
+def _ols_slope(times_s: Sequence[float], positions_m: Sequence[float]) -> float:
+    if len(times_s) != len(positions_m) or len(times_s) < 2:
+        raise ValueError("longitudinal OLS requires aligned samples")
+    time_mean = math.fsum(times_s) / len(times_s)
+    position_mean = math.fsum(positions_m) / len(positions_m)
+    denominator = math.fsum((time - time_mean) ** 2 for time in times_s)
+    if not math.isfinite(denominator) or denominator <= 0.0:
+        raise ValueError("longitudinal OLS timestamps must have positive variance")
+    numerator = math.fsum(
+        (time - time_mean) * (position - position_mean)
+        for time, position in zip(times_s, positions_m, strict=True)
+    )
+    slope = numerator / denominator
+    if not math.isfinite(slope):
+        raise ValueError("longitudinal OLS slope must be finite")
+    return slope
 
 
 def _reject_duplicate_json_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:

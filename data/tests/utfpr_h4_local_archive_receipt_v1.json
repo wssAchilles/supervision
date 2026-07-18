@@ -1,0 +1,124 @@
+{
+  "schema_version": 1,
+  "artifact_kind": "utfpr_h4_local_archive_receipt",
+  "dataset_id": "utfpr",
+  "set_id": "Set01",
+  "archive": {
+    "location_base": "main_worktree",
+    "relative_location": "data/cache/evidence/local_archives/utfpr/h4/utfpr_h4_drive_archive_v1_64c2d13dfbe86b27d56760823beea1fb0570367c55e4434961d1f4bfa56c822e.zip",
+    "absolute_location": "/Users/achilles/Documents/\u8bb8\u5b50\u797a/supervision/data/cache/evidence/local_archives/utfpr/h4/utfpr_h4_drive_archive_v1_64c2d13dfbe86b27d56760823beea1fb0570367c55e4434961d1f4bfa56c822e.zip",
+    "source_worktree": "/Users/achilles/Documents/\u8bb8\u5b50\u797a/supervision/.worktrees/utfpr-stage-isolated",
+    "content_addressed_name": "utfpr_h4_drive_archive_v1_64c2d13dfbe86b27d56760823beea1fb0570367c55e4434961d1f4bfa56c822e.zip",
+    "sha256": "64c2d13dfbe86b27d56760823beea1fb0570367c55e4434961d1f4bfa56c822e",
+    "size": 11207938,
+    "member_count": 18,
+    "members": [
+      {
+        "path": "data/outputs/evidence/utfpr/set01_h4_lineage_audit_gate0_v1/lineage_records.jsonl",
+        "sha256": "a4541df1682ee2ad252af8f84a657f505e9634ca15f2f151a8cf5415d62f6eb6",
+        "size": 122841370
+      },
+      {
+        "path": "data/outputs/evidence/utfpr/set01_h4_lineage_audit_gate0_v1/manifest.json",
+        "sha256": "26215f17bedbb2f69a86026a20376a2bb4ed7b09bc96f4a8d8a08e58e5ad6945",
+        "size": 4217
+      },
+      {
+        "path": "data/outputs/evidence/utfpr/set01_kalman_constant_acceleration_v1/block_metrics.json",
+        "sha256": "ceeeb5f05bbdc10821a901ff732b31f8c11675a303354460e4547d9024b9ecd3",
+        "size": 28302
+      },
+      {
+        "path": "data/outputs/evidence/utfpr/set01_kalman_constant_acceleration_v1/candidate_metrics.json",
+        "sha256": "7e18c0f7ea9e2cffc8cad0f67c76a230044cbc0cad20ef2cb7a7150480ba354e",
+        "size": 28196
+      },
+      {
+        "path": "data/outputs/evidence/utfpr/set01_kalman_constant_acceleration_v1/ledger.json",
+        "sha256": "0e234717821c794918e229c7265693fcaff443d3a445e47c6a8e336e0f7d6be3",
+        "size": 20770
+      },
+      {
+        "path": "data/outputs/evidence/utfpr/set01_kalman_constant_acceleration_v1/lineage_audit.json",
+        "sha256": "2ac21882c520381832a894566c9d7d77e3083b24e961a39d44ff2b7e0d90afe5",
+        "size": 13454
+      },
+      {
+        "path": "data/outputs/evidence/utfpr/set01_kalman_constant_acceleration_v1/manifest.json",
+        "sha256": "436097721de05f62424e4983583906e2ca8a1781f49b62700e10c036e1578a02",
+        "size": 17222
+      },
+      {
+        "path": "data/outputs/evidence/utfpr/set01_kalman_constant_acceleration_v1/nis_post_gate.json",
+        "sha256": "62f6944094d0af29ea48776a92b379570f21905c9f70cb7ab3c772da41f226fe",
+        "size": 3858
+      },
+      {
+        "path": "data/outputs/evidence/utfpr/set01_kalman_constant_acceleration_v1/nis_pre_gate.json",
+        "sha256": "44ae8f14e61220c407b5ea25976b34f896b52d1f352f8ca8d06523608dfbb866",
+        "size": 8781
+      },
+      {
+        "path": "data/outputs/evidence/utfpr/set01_kalman_constant_acceleration_v1/predictions.jsonl",
+        "sha256": "d09910bd2d0c4e087a814f36e69aee2152386fe55f87745a3556ea2d716eec80",
+        "size": 848054
+      },
+      {
+        "path": "data/outputs/evidence/utfpr/set01_kalman_constant_acceleration_v1/stratified_metrics.json",
+        "sha256": "de4bd219abf58de7d96c48d645daacf5cdcbbb24fbbe0c3608322cf8aa7d1354",
+        "size": 54823
+      },
+      {
+        "path": "data/outputs/evidence/utfpr/set01_kalman_constant_acceleration_v1/structure_queue.json",
+        "sha256": "fe3bde2f3a1d3cbb8a425ee422901be8c20189b93151e655a825c17870be7dc8",
+        "size": 3065
+      },
+      {
+        "path": "data/outputs/evidence/utfpr/set01_kalman_constant_acceleration_v1/uncertainty_calibration.json",
+        "sha256": "7bc852ef6419ed7192b46b49f3183ba4095fa835aace681a7fcc197297cd1369",
+        "size": 77022
+      },
+      {
+        "path": "data/tests/utfpr_h2_control_signatures_v1.json",
+        "sha256": "d7318d5293949e697987a1a98c218ad5cd31e3d96c06041a63512941afce23c8",
+        "size": 7801
+      },
+      {
+        "path": "data/tests/utfpr_set01_kalman_constant_acceleration_v1.yaml",
+        "sha256": "5c560b15c55ec272450a0dad9576ba922c18e0438405a0a54d331d763a0ef97a",
+        "size": 2690
+      },
+      {
+        "path": "docs/superpowers/evidence/2026-07-18-utfpr-kalman-constant-acceleration-preregistration.md",
+        "sha256": "4ead3475184081b3c37f9c19a4920c3ee48726d8d739f9d8ae04c0a7ed01c03e",
+        "size": 8947
+      },
+      {
+        "path": "docs/superpowers/evidence/2026-07-18-utfpr-kalman-constant-acceleration-result.md",
+        "sha256": "e78b3fd568198b3bd71806be11d6418b872675fa20965c3e13551ede3d43d78f",
+        "size": 4678
+      },
+      {
+        "path": "docs/superpowers/evidence/artifacts/utfpr_h4_root_cause_audit_v1.json",
+        "sha256": "ddd17c445b3ba5265a1796c8d25c52dd8389cd4d58a1683a5004088d81a0e3c6",
+        "size": 4839
+      }
+    ]
+  },
+  "lineage": {
+    "manifest_sha256": "26215f17bedbb2f69a86026a20376a2bb4ed7b09bc96f4a8d8a08e58e5ad6945",
+    "source_manifest_sha256": "436097721de05f62424e4983583906e2ca8a1781f49b62700e10c036e1578a02",
+    "source_output_hashes_canonical_hash": "95231c8f1da3ebf7ad1255d1483660c28c15e1c2a9b63adf0f909720b186754a",
+    "lineage_records_sha256": "a4541df1682ee2ad252af8f84a657f505e9634ca15f2f151a8cf5415d62f6eb6",
+    "source_outputs_reproduced": true
+  },
+  "provenance": {
+    "run_commit": "b8923d4e2ff776eac2da8e40bfd8db2733bab021",
+    "branch_head": "4f8e41eaf43b095bcfd22a036f01e2fa5c0dc0c7",
+    "branch": "codex/utfpr-stage-isolated"
+  },
+  "drive_upload_status": "deferred_by_user",
+  "drive_write_performed": false,
+  "remote_verification_status": "not_performed",
+  "created_at": "2026-07-18T15:13:56+08:00"
+}

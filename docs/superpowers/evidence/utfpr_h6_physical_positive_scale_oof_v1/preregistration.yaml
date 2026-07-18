@@ -147,6 +147,7 @@ raw_prediction_invariance:
   reference_artifact_sha256: 1826c27e99a949328a8ee209c593f0dc4d1f70127f56a0f772d050502878bf27
   reference_candidate_id: interval_ols_stage_isolated
   projection_hash_algorithm: canonical_json_sha256_v1
+  reference_projection_hash: 5cd613644be1747d8ae89dc864ba43363d5d09eb73820fff666f6b66e9cc9bff
   normalized_excluded_fields:
     - candidate_id
     - final_speed_kmh

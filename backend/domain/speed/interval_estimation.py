@@ -288,6 +288,10 @@ class CovarianceWLSDiagnostics:
     effective_n: float
     max_weight_share: float
     floor_hit_rate: float
+    weight_sum: float
+    squared_weight_sum: float
+    max_weight: float
+    floor_hit_count: int
 
 
 @dataclass(frozen=True)
@@ -532,10 +536,10 @@ def _covariance_wls_fit(
     )
     squared_weight_sum = sum(weight * weight for weight in weights)
     effective_n = total_weight * total_weight / squared_weight_sum
-    max_weight_share = max(weights) / total_weight
-    floor_hit_rate = sum(
-        value < _COVARIANCE_WLS_VARIANCE_FLOOR_M2 for value in raw_variances
-    ) / len(raw_variances)
+    max_weight = max(weights)
+    max_weight_share = max_weight / total_weight
+    floor_hit_count = sum(value < _COVARIANCE_WLS_VARIANCE_FLOOR_M2 for value in raw_variances)
+    floor_hit_rate = floor_hit_count / len(raw_variances)
     degrees_of_freedom = len(samples) - 2
     reduced_chi2 = residual_q / degrees_of_freedom if degrees_of_freedom > 0 else None
     finite_diagnostics = (
@@ -544,6 +548,9 @@ def _covariance_wls_fit(
         max_weight_share,
         floor_hit_rate,
         speed_uncertainty_kmh,
+        total_weight,
+        squared_weight_sum,
+        max_weight,
     )
     if not all(math.isfinite(value) for value in finite_diagnostics):
         raise ArithmeticError("covariance WLS produced non-finite diagnostics")
@@ -558,6 +565,10 @@ def _covariance_wls_fit(
             effective_n=effective_n,
             max_weight_share=max_weight_share,
             floor_hit_rate=floor_hit_rate,
+            weight_sum=total_weight,
+            squared_weight_sum=squared_weight_sum,
+            max_weight=max_weight,
+            floor_hit_count=floor_hit_count,
         ),
     )
 

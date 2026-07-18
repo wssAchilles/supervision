@@ -473,6 +473,10 @@ def test_covariance_wls_exact_line_reports_known_covariance_diagnostics() -> Non
     assert diagnostics.effective_n == pytest.approx(4.0)
     assert diagnostics.max_weight_share == pytest.approx(0.25)
     assert diagnostics.floor_hit_rate == pytest.approx(0.0)
+    assert diagnostics.weight_sum == pytest.approx(100.0)
+    assert diagnostics.squared_weight_sum == pytest.approx(2_500.0)
+    assert diagnostics.max_weight == pytest.approx(25.0)
+    assert diagnostics.floor_hit_count == 0
 
 
 def test_covariance_wls_sigma_does_not_use_residual_scale() -> None:
@@ -525,6 +529,10 @@ def test_covariance_wls_uses_heteroscedastic_longitudinal_weights() -> None:
     assert diagnostics.effective_n == pytest.approx(27.0 / 11.0)
     assert diagnostics.max_weight_share == pytest.approx(4.0 / 9.0)
     assert diagnostics.floor_hit_rate == pytest.approx(0.0)
+    assert diagnostics.weight_sum == pytest.approx(9.0 / 4.0)
+    assert diagnostics.squared_weight_sum == pytest.approx(33.0 / 16.0)
+    assert diagnostics.max_weight == pytest.approx(1.0)
+    assert diagnostics.floor_hit_count == 0
 
 
 def test_covariance_wls_floor_is_fixed_and_strictly_counted() -> None:
@@ -548,6 +556,10 @@ def test_covariance_wls_floor_is_fixed_and_strictly_counted() -> None:
     diagnostics = estimate.covariance_wls_diagnostics
     assert diagnostics is not None
     assert diagnostics.floor_hit_rate == pytest.approx(1.0 / 3.0)
+    assert diagnostics.weight_sum == pytest.approx(225.0)
+    assert diagnostics.squared_weight_sum == pytest.approx(20_625.0)
+    assert diagnostics.max_weight == pytest.approx(100.0)
+    assert diagnostics.floor_hit_count == 1
 
 
 def test_covariance_wls_is_time_translation_invariant_and_keeps_slope_sign() -> None:

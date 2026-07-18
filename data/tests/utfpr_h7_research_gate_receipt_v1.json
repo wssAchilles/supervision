@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "artifact_kind": "utfpr_algorithm_stage_research_gate_receipt",
+  "stage_id": "utfpr_h7_nonnegative_projection_oof_v1",
+  "source_commit": "377b8de0c13890e0a660ae44ae8441b6246f2000",
+  "review_status": "passed",
+  "implementation_authorized": true,
+  "research_artifacts": [
+    {
+      "path": "docs/superpowers/evidence/utfpr_h7_nonnegative_projection_oof_v1/literature_review.md",
+      "sha256": "153c7a396aa75fe4927000c5d13ed496d7b109a2cb3074cf69101a36400ca1aa"
+    },
+    {
+      "path": "docs/superpowers/evidence/utfpr_h7_nonnegative_projection_oof_v1/idea_to_code_matrix.md",
+      "sha256": "182977cedeb0ef374aaf39479cb955c6e9a03c9935dacbf2b463b7c2beeaf0ad"
+    },
+    {
+      "path": "docs/superpowers/evidence/utfpr_h7_nonnegative_projection_oof_v1/preregistration.yaml",
+      "sha256": "515b52474c5bb90a26eee3225a89274ee8193432271557e29710deec16517928"
+    }
+  ],
+  "structure_audit": {
+    "path": "data/tests/utfpr_h7_set01_structure_audit_v1.json",
+    "sha256": "e36bbc179ee9f5639d66d5eb625dfe264b72f521a5624d419098931bc7d5feb5"
+  },
+  "data_boundary": {
+    "allowed": ["UTFPR/Set01/dev"],
+    "forbidden": ["UTFPR/Set02", "UTFPR/Set03", "UTFPR/Set04", "UTFPR/Set05", "TUMTraf", "INFRA-3DRC"],
+    "forbidden_operations": ["stat", "open", "hash", "extract", "parse", "directory_traverse", "symlink_resolve"],
+    "truth_speed_read_during_structure_audit": false
+  },
+  "implementation_scope": [
+    "new H7 namespace only",
+    "no H5/H6 source or output modification",
+    "no production profile change",
+    "no Set03 trigger"
+  ]
+}

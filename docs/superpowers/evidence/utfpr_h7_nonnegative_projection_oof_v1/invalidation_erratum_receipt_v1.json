@@ -1,0 +1,76 @@
+{
+  "schema_version": 1,
+  "artifact_kind": "utfpr_h7_boundary_invalidation_erratum_v1",
+  "receipt_id": "utfpr_h7_nonnegative_projection_oof_v1_boundary_invalidation_v1",
+  "stage_id": "utfpr_h7_nonnegative_projection_oof_v1",
+  "candidate_id": "h7_nonnegative_projection_oof_v1",
+  "source_commit": "4d3bc58f786e484ad5f4d3e3321874013cdc27f3",
+  "preregistration": {
+    "path": "docs/superpowers/evidence/utfpr_h7_nonnegative_projection_oof_v1/preregistration.yaml",
+    "sha256": "e0a6c4944dfa370e025c3dfabc32245c317ffbf56d0c30fb53305c29c37554b0",
+    "path_policy_lines": [
+      35,
+      36
+    ],
+    "stop_condition_line": 288,
+    "forbidden_operation": "open",
+    "triggered_stop_condition": "any_set03_or_locked_set_access"
+  },
+  "violation": {
+    "executor": "repository_wide_pytest",
+    "command": "UV_PROJECT_ENVIRONMENT=/Users/achilles/Documents/许子祺/supervision/.worktrees/utfpr-h5-interval-wls/.venv PYTHONPATH=backend uv run --python 3.11 --locked pytest -q",
+    "workdir": "/Users/achilles/Documents/许子祺/supervision/.worktrees/utfpr-h7-hac",
+    "tool_call_id": "call_vINEE7sOgqHcZwwH7W0CqPDS",
+    "tool_call_timestamp_utc": "2026-07-19T12:57:51.378Z",
+    "output_poll_call_id": "call_kxrD2j6F9UgvaanlwM1f2qNy",
+    "output_timestamp_utc": "2026-07-19T12:58:24.461Z",
+    "worktree_state": "uncommitted_H7_implementation_after_frozen_preregistration",
+    "attempted_path": "data/cache/evidence/raw/utfpr/Set03/lanes.xml",
+    "operation": "open",
+    "outcome": "ENOENT",
+    "set03_content_read": false,
+    "prohibited_operation_attempted": true,
+    "occurred_before_formal_run": true,
+    "test_helper_path": "backend/tests/unit/ops/evidence/utfpr/test_locked_interval_pipeline.py",
+    "test_helper_lines": [
+      98,
+      189
+    ],
+    "test_helper_operation_line": 134,
+    "event_evidence_path": "docs/superpowers/evidence/utfpr_h7_nonnegative_projection_oof_v1/forbidden_access_event_v1.txt",
+    "event_evidence_sha256": "a8a777c504cc7f9f47fe4892412d441bd64681c4a2aa2d514703a26415528849",
+    "pytest_lastfailed_snapshot_path": ".pytest_cache/v/cache/lastfailed",
+    "pytest_lastfailed_snapshot_sha256": "9dc94e00dd5284c00c19e1a41a63c2cb24bd3f73820110f8c171ac4443a3b26d",
+    "pytest_lastfailed_snapshot_supporting_only": true
+  },
+  "original_artifacts": {
+    "output_path": "data/outputs/evidence/utfpr/set01_h7_nonnegative_projection_oof_v1",
+    "manifest_sha256": "a2b1d3221d3ab10b89c9fe61910d32cd9b577bdd2842329e94ac9ad9e5857778",
+    "ledger_sha256": "c07b165d44fb753c3282356d2dad6e807107d1e23d4d06134278228b294a3c67",
+    "research_gate_receipt_path": "data/tests/utfpr_h7_research_gate_receipt_v1.json",
+    "research_gate_receipt_sha256": "9f8cc55262ed63245028965a579dacfdda1b998deb7d007f10292c9713f20760",
+    "deterministic_receipt_path": "data/tests/utfpr_h7_deterministic_rerun_receipt_v1.json",
+    "deterministic_receipt_sha256": "28df9a9bb2f448f85e8ace6b91096445030b17e29d0c245d03dab31c4544540f"
+  },
+  "narrative_artifacts": {
+    "result_document_path": "docs/superpowers/evidence/2026-07-19-utfpr-h7-nonnegative-projection-result.md",
+    "result_document_sha256": "e6750ea9c24bc4cdc74118d9270496eeffbdfede998664d5db77add241abcb43",
+    "erratum_document_path": "docs/superpowers/evidence/2026-07-19-utfpr-h7-nonnegative-projection-erratum.md",
+    "erratum_document_sha256": "2f466ba68819af8aba42364be78aa16426e5ee9f5d66d66ff1459fc785f53ac9"
+  },
+  "disposition": {
+    "stage_lifecycle_status": "invalidated",
+    "scientific_result_status": "void_due_to_preregistration_boundary_violation",
+    "original_promotion_status": "admitted",
+    "corrected_promotion_status": "not_admitted",
+    "set03_authorization": false,
+    "rerun_authorized": false,
+    "published_artifacts_replaced": false,
+    "set03_assets_accessed_for_erratum": false
+  },
+  "retained_winner": {
+    "candidate_id": "interval_ols_stage_isolated",
+    "action": "unchanged",
+    "basis": "preexisting_H5_H6_retained_winner_not_H7_rejudgment"
+  }
+}

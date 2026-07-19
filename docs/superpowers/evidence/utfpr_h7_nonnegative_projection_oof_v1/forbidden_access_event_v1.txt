@@ -1,0 +1,34 @@
+artifact_kind: utfpr_h7_forbidden_access_event_v1
+stage_id: utfpr_h7_nonnegative_projection_oof_v1
+preregistration_commit: 377b8de0c13890e0a660ae44ae8441b6246f2000
+preregistration_sha256: e0a6c4944dfa370e025c3dfabc32245c317ffbf56d0c30fb53305c29c37554b0
+event_source: local Codex task session event
+tool_call_id: call_vINEE7sOgqHcZwwH7W0CqPDS
+tool_call_timestamp_utc: 2026-07-19T12:57:51.378Z
+process_session_id: 22815
+output_poll_call_id: call_kxrD2j6F9UgvaanlwM1f2qNy
+output_timestamp_utc: 2026-07-19T12:58:24.461Z
+worktree_state: uncommitted H7 implementation after frozen preregistration
+workdir: /Users/achilles/Documents/许子祺/supervision/.worktrees/utfpr-h7-hac
+command: UV_PROJECT_ENVIRONMENT=/Users/achilles/Documents/许子祺/supervision/.worktrees/utfpr-h5-interval-wls/.venv PYTHONPATH=backend uv run --python 3.11 --locked pytest -q
+
+Sanitized failure excerpt (contains no Set03 file content):
+
+FAILED backend/tests/unit/ops/evidence/utfpr/test_locked_interval_pipeline.py::test_prepare_locked_set_artifacts_round_trips_frozen_chain[Set02]
+backend/tests/unit/ops/evidence/utfpr/test_locked_interval_pipeline.py:234:
+    contract, model_path, fetcher, calls = _fixture(tmp_path, set_id)
+backend/tests/unit/ops/evidence/utfpr/test_locked_interval_pipeline.py:134 in _fixture:
+    geometry_payloads[f"{partition}_lanes.xml"] = (geometry_root / "lanes.xml").read_bytes()
+pathlib.py:1050 in read_bytes:
+    with self.open(mode="rb") as f:
+pathlib.py:1044 in open:
+    return io.open(self, mode, buffering, encoding, errors, newline)
+FileNotFoundError: [Errno 2] No such file or directory:
+    /Users/achilles/Documents/许子祺/supervision/.worktrees/utfpr-h7-hac/data/cache/evidence/raw/utfpr/Set03/lanes.xml
+
+Interpretation:
+- The operation reached pathlib.Path.open() for a real Set03 path.
+- ENOENT prevented any Set03 content from being read.
+- The frozen preregistration forbids the open operation itself and lists
+  any_set03_or_locked_set_access as a stop condition.
+- This excerpt was recovered from the original task event; the failing command was not rerun.

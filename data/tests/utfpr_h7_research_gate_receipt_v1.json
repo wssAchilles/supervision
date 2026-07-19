@@ -2,7 +2,7 @@
   "schema_version": 1,
   "artifact_kind": "utfpr_algorithm_stage_research_gate_receipt",
   "stage_id": "utfpr_h7_nonnegative_projection_oof_v1",
-  "source_commit": "b9a4873011fbb93e963787f8605d7da4cec542d5",
+  "source_commit": "a43b68cf851a1814d6bdc82162bf8d1f82eb92e2",
   "review_status": "passed",
   "implementation_authorized": true,
   "research_artifacts": [

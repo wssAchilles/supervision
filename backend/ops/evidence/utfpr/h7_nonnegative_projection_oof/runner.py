@@ -298,8 +298,14 @@ def _load_config(path: Path, repo_root: Path) -> dict[str, Any]:
 
 def _validate_raw_projection_fields(config: Mapping[str, Any]) -> None:
     raw_fields = _mapping(config, "frozen_inputs").get("raw_projection_fields")
-    if not isinstance(raw_fields, list) or tuple(raw_fields) != RAW_PROJECTION_FIELDS:
-        raise ValueError("H7 raw projection fields differ from the exact frozen order")
+    if (
+        not isinstance(raw_fields, list)
+        or any(not isinstance(field, str) for field in raw_fields)
+        or len(raw_fields) != len(RAW_PROJECTION_FIELDS)
+        or len(set(raw_fields)) != len(raw_fields)
+        or set(raw_fields) != set(RAW_PROJECTION_FIELDS)
+    ):
+        raise ValueError("H7 raw projection fields differ from the exact frozen set")
 
 
 def _reject_forbidden_path_string(

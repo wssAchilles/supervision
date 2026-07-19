@@ -233,6 +233,34 @@ def test_official_config_path_hash_and_raw_projection_fields_are_bound(tmp_path:
         )
 
 
+def test_official_config_loads_when_raw_projection_field_set_is_frozen() -> None:
+    repo_root = Path(__file__).resolve().parents[6]
+
+    config = runner._load_config(repo_root / runner._OFFICIAL_CONFIG_PATH, repo_root)
+
+    assert set(config["frozen_inputs"]["raw_projection_fields"]) == set(
+        runner.RAW_PROJECTION_FIELDS
+    )
+
+
+@pytest.mark.parametrize(
+    "raw_fields",
+    (
+        [*runner.RAW_PROJECTION_FIELDS[:-1], runner.RAW_PROJECTION_FIELDS[0]],
+        [*runner.RAW_PROJECTION_FIELDS, "unexpected"],
+        [*runner.RAW_PROJECTION_FIELDS[:-1]],
+        [*runner.RAW_PROJECTION_FIELDS[:-1], 1],
+    ),
+)
+def test_raw_projection_field_set_rejects_duplicate_extra_missing_or_non_string(
+    raw_fields: list[object],
+) -> None:
+    with pytest.raises(ValueError, match="raw projection fields"):
+        runner._validate_raw_projection_fields(
+            {"frozen_inputs": {"raw_projection_fields": raw_fields}}
+        )
+
+
 def _input_path_config() -> dict[str, object]:
     return {
         "frozen_inputs": {

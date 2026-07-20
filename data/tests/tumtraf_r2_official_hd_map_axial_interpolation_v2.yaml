@@ -1,0 +1,92 @@
+schema_version: 1
+stage_id: tumtraf_r2_official_hd_map_axial_interpolation_v2
+candidate_namespace: tumtraf_r2_official_hd_map_axial_interpolation_v2
+candidate_id: tumtraf_r2_official_hd_map_axial_interpolation_v2
+
+superseded_stage:
+  stage_id: tumtraf_r2_official_hd_map_local_heading_v1
+  invalidation_receipt_path: data/tests/tumtraf_r2_official_hd_map_local_heading_research_gate_invalidation_v1.json
+  invalidation_receipt_sha256: 9c847aa8e151626bf9c90ab2c2f16c57d51a4956f9a4db010f00c65db353c00d
+
+official_static_inputs:
+  repository: https://github.com/tum-traffic-dataset/tum-traffic-dataset-dev-kit
+  pinned_commit: efa1963dd64277ac9de9251e449bdc1f47e765b1
+  map_code_sha256: 41030479d4199de3487fee15b7235098e561a8e20be3500e53cbf47a4225e7cc
+  map_archive_sha256: 08a90aee654aadcdca6b60e3876aaa55b1130d0502d92c1517ccec6b1497db91
+  lane_samples_sha256: c0bcee6c52a5e8256d89ac27fe30a03c8680c9e05752d7dd1e25a6995cce3ecd
+  camera_calibration_sha256:
+    south1: 39aff2b1716e9bd22bbc6fcac94aadfd45144243e5860b47eb68aebb78dc8f1a
+    south2: 2de9d5f7a859e71448a05693a1666275206a04bdfe81eb6cc81dc3f3ddb0bab5
+
+geometry_contract:
+  cameras: [south1, south2]
+  local_frame: s110_base
+  zero_plane: true
+  grid_resolution_m: 0.1
+  max_camera_distance_m: 200.0
+  filter_by_fov: true
+  visible_triangle_count:
+    south1: 5030
+    south2: 8594
+  grid_extent_rule: pinned_official_snap_to_grid_bounding_extent
+  inside_triangle_rule: finite_non_degenerate_barycentric_w1_w2_w3_each_greater_equal_zero
+  raw_inventory_includes_outside_triangle: true
+  triangle_identity_fields:
+    - camera_id
+    - road_id
+    - lane_section_s
+    - strip_index
+    - triangle_index
+  raw_row_identity_fields:
+    - camera_id
+    - road_id
+    - lane_section_s
+    - strip_index
+    - triangle_index
+    - grid_x
+    - grid_y
+  structural_cluster_fields:
+    - road_id
+    - lane_section_s
+    - strip_index
+  lookup_stencil: pinned_three_paired_diagonal_cells
+  clamped_coordinate_deduplication: true
+
+axial_contract:
+  dtype: IEEE754_binary64
+  source_vector_normalization: u=[dx/hypot(dx,dy),dy/hypot(dx,dy)]
+  doubled_axis: q=[u_x*u_x-u_y*u_y,2*u_x*u_y]
+  normalized_weights: w_i/fsum(w)
+  positive_resultant_threshold: null
+  computed_zero_rejection: C_equals_0_and_S_equals_0
+  resultant_diagnostic: min(1.0,hypot(C,S))
+  output_doubled_axis: [C/hypot(C,S), S/hypot(C,S)]
+  signed_zero_serialization: positive_zero
+  representation_invariance: canonical_binary64_bytes_equal_after_each_vertex_axis_sign_flip
+  scalar_angle_fallback: forbidden
+
+provenance_contract:
+  research_gate_receipt_path: data/tests/tumtraf_r2_official_hd_map_axial_interpolation_research_gate_receipt_v2.json
+  geometry_inventory_receipt_path: data/tests/tumtraf_r2_official_hd_map_axial_geometry_inventory_v2.json
+  token_required_bindings:
+    - stage_id
+    - candidate_id
+    - config_sha256
+    - preregistration_sha256
+    - research_gate_receipt_sha256
+    - v1_invalidation_receipt_sha256
+    - source_commit
+    - triangle_inventory_sha256
+    - raw_inventory_sha256
+    - occupied_cell_inventory_sha256
+    - lookup_inventory_sha256
+  caller_supplied_road_angle_weight_or_contribution: forbidden
+  dynamic_path_fields: forbidden
+
+authorization:
+  implementation_requires_approved_research_gate_receipt: true
+  renderer_requires_frozen_geometry_inventory_receipt: true
+  static_candidate_run_authorized: false
+  phase_a_authorized: false
+  phase_b_authorized: false
+  dynamic_reference_access_authorized: false

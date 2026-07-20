@@ -1,0 +1,93 @@
+{
+  "schema_version": 1,
+  "artifact_kind": "tumtraf_algorithm_stage_research_gate_receipt",
+  "receipt_id": "tumtraf_r2_official_hd_map_axial_interpolation_research_gate_receipt_v2",
+  "stage_id": "tumtraf_r2_official_hd_map_axial_interpolation_v2",
+  "adjudicated_at": "2026-07-20",
+  "reviewed_artifact_commit": "e5782b947767e02d06b8d3b6c5f3480934b10d3c",
+  "review_status": "approved_after_targeted_rereview",
+  "reviewed_artifacts": [
+    {
+      "path": "docs/superpowers/evidence/tumtraf_r2_official_hd_map_axial_interpolation_v2/literature_review.md",
+      "sha256": "736d9247f3f8c12c9d9223083ed1982dc5c2144a6e20edf78d08b8b7f4943622"
+    },
+    {
+      "path": "docs/superpowers/evidence/tumtraf_r2_official_hd_map_axial_interpolation_v2/idea_to_code_matrix.md",
+      "sha256": "1b1e332da3e1a8d9c3de91914542bb1ff45d8c034339936a0a1ba68c1cfb1d06"
+    },
+    {
+      "path": "docs/superpowers/evidence/tumtraf_r2_official_hd_map_axial_interpolation_v2/preregistration.yaml",
+      "sha256": "57380387f04d1fa0b6195e04342c2299be9c842ae2d042699f95df1a82277f46"
+    },
+    {
+      "path": "data/tests/tumtraf_r2_official_hd_map_axial_interpolation_v2.yaml",
+      "sha256": "f7df8bd7f46b606152e6c4f765a41e84bc3cd3c286089923799277a2fa47fb1f"
+    }
+  ],
+  "approved_status_update": {
+    "path": "docs/superpowers/evidence/tumtraf_r2_official_hd_map_axial_interpolation_v2/preregistration.yaml",
+    "sha256": "b032f8bf36732fdd3ce74600617badda6edb43d7ead2bff7aef8a22091028485",
+    "allowed_changes": [
+      "status",
+      "implementation_authorized",
+      "research_gate.review_status",
+      "research_gate.approved_artifact_commit",
+      "research_gate.approved_at",
+      "research_gate.reviews",
+      "research_gate.authorization_scope"
+    ]
+  },
+  "independent_reviews": [
+    {
+      "review_kind": "specification_and_contract",
+      "result": "passed_after_targeted_rereview",
+      "critical_findings": 0,
+      "important_findings": 0
+    },
+    {
+      "review_kind": "statistical_and_mathematical",
+      "result": "passed_after_targeted_rereview",
+      "critical_findings": 0,
+      "important_findings": 0
+    },
+    {
+      "review_kind": "source_and_license",
+      "result": "passed_after_targeted_rereview",
+      "critical_findings": 0,
+      "important_findings": 0
+    }
+  ],
+  "authorization": {
+    "implementation_authorized": true,
+    "geometry_only_inventory_preflight_authorized": true,
+    "static_candidate_run_authorized": false,
+    "phase_a_authorized": false,
+    "phase_b_authorized": false,
+    "dynamic_reference_access_authorized": false
+  },
+  "next_gate": {
+    "required_receipt_path": "data/tests/tumtraf_r2_official_hd_map_axial_geometry_inventory_v2.json",
+    "required_before_renderer_token": true,
+    "required_before_static_candidate_run": true,
+    "must_bind_per_camera_triangle_raw_occupied_and_lookup_inventory_hashes": true
+  },
+  "data_boundary": {
+    "research_gate_reads": [
+      "repository_code_tests_yaml_and_path_strings",
+      "official_source_and_license_metadata",
+      "v1_invalidation_receipt_frozen_static_hashes_and_counts"
+    ],
+    "not_read": [
+      "pinned_map_archive_during_v2_research_gate",
+      "TUMTraf_image_video_OpenLABEL_LiDAR_reference_or_results",
+      "UTFPR_Set03_Set02_Set04_Set05",
+      "INFRA_3DRC"
+    ],
+    "original_assets_modified": false
+  },
+  "retained_winner": {
+    "candidate_id": "interval_ols_stage_isolated",
+    "action": "unchanged",
+    "external_data_may_change_utfpr": false
+  }
+}

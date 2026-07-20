@@ -3,8 +3,8 @@ artifact_kind: tumtraf_algorithm_stage_preregistration
 stage_id: tumtraf_r2_official_hd_map_axial_interpolation_v2
 namespace: tumtraf_r2_official_hd_map_axial_interpolation_v2
 preregistered_at: "2026-07-20"
-status: research_gate_pending_spec_review
-implementation_authorized: false
+status: research_gate_approved_implementation_and_geometry_preflight_only
+implementation_authorized: true
 static_candidate_run_authorized: false
 phase_a_authorized: false
 phase_b_authorized: false
@@ -17,7 +17,28 @@ research_gate:
   literature_review_sha256: 736d9247f3f8c12c9d9223083ed1982dc5c2144a6e20edf78d08b8b7f4943622
   idea_to_code_matrix_path: docs/superpowers/evidence/tumtraf_r2_official_hd_map_axial_interpolation_v2/idea_to_code_matrix.md
   idea_to_code_matrix_sha256: 1b1e332da3e1a8d9c3de91914542bb1ff45d8c034339936a0a1ba68c1cfb1d06
-  review_status: pending
+  review_status: approved
+  approved_artifact_commit: e5782b947767e02d06b8d3b6c5f3480934b10d3c
+  approved_at: "2026-07-20"
+  reviews:
+    - review_kind: specification_and_contract
+      status: passed_after_targeted_rereview
+      critical_findings: 0
+      important_findings: 0
+    - review_kind: statistical_and_mathematical
+      status: passed_after_targeted_rereview
+      critical_findings: 0
+      important_findings: 0
+    - review_kind: source_and_license
+      status: passed_after_targeted_rereview
+      critical_findings: 0
+      important_findings: 0
+  authorization_scope:
+    code_implementation: true
+    geometry_only_inventory_preflight: true
+    renderer_static_candidate_run: false
+    phase_a_or_phase_b: false
+    dynamic_or_reference_access: false
   required_before_implementation: true
   required_before_static_candidate_run: true
   required_before_any_dynamic_access: true

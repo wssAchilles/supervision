@@ -1,0 +1,210 @@
+schema_version: 1
+stage_id: utfpr_h8_newey_west_hac_oof_v1
+candidate_namespace: utfpr_h8_newey_west_hac_oof_v1
+primary_hypothesis: h8_newey_west_bartlett_lag1_uncorrected_v1
+status: feasibility_rejected_before_implementation
+
+research_gate:
+  review_completed_before_algorithm_code: true
+  implementation_authorized: false
+  candidate_run_authorized: false
+  truth_evaluation_authorized: false
+  literature_review_path: docs/superpowers/evidence/utfpr_h8_newey_west_hac_oof_v1/literature_review.md
+  idea_to_code_matrix_path: docs/superpowers/evidence/utfpr_h8_newey_west_hac_oof_v1/idea_to_code_matrix.md
+  preregistration_path: docs/superpowers/evidence/utfpr_h8_newey_west_hac_oof_v1/preregistration.yaml
+  hash_binding_receipt_path: data/tests/utfpr_h8_research_gate_receipt_v1.json
+  required_artifact_hashes: [literature_review_sha256, idea_to_code_matrix_sha256, preregistration_sha256]
+
+scientific_question: >-
+  在冻结 UTFPR Set01 物理测量窗口内，固定 lag-1 Bartlett Newey-West HAC
+  能否只替换 retained interval OLS 的 slope covariance，在点预测逐字节不变和
+  固定 72-event 分母下改善 block-purged empirical interval quality？
+
+chronology:
+  h8_algorithm_code_written: false
+  h8_candidate_run_started: false
+  h8_truth_speed_read: false
+  gt_blind_structure_receipt_preexisted_h8: true
+  feasibility_adjudicated_before_implementation: true
+  historical_set03_exists: true
+  new_set03_access_for_h8: false
+
+data_boundary:
+  allowed_dataset: utfpr
+  allowed_set: Set01
+  split: dev
+  set01_allowed_fields_for_feasibility: [measurement_id, tracker_id, frame_index, timestamp_s]
+  set01_truth_speed_allowed_for_h8: false
+  forbidden_paths: [Set02, Set03, Set04, Set05, TUMTraf, INFRA-3DRC]
+  forbidden_operations: [stat, open, hash, extract, parse, directory_traverse, symlink_resolve]
+  set03_access: forbidden
+  set03_trigger: false
+  external_data_may_change_h8_status: false
+
+frozen_inputs:
+  observation_cache_hash: 052a7d129531ce3d4d04c6e9a630f926021d69d8a1bfb7a13577349f03ff362a
+  association_hash: 30b86d13f900c8c8c5c40c8a499263d417523877dc6071dc8a3357c3253fc0eb
+  truth_window_hash: c451c1afb00d333bfcc8fb856fd70b0e5322608aaa5eb890d7056d126427d2a9
+  point_calibration_hash: dcdb1f8aa4248c4d8149db8d075c027505d543cfc609a82f6d08f9f6bd749576
+  measurement_ids_hash: fccfcf7e8b89e84058336968d60e45e4d6e1ae13a37f208d216dd0592648b214
+  eligible_truth_count: 101
+  frozen_associated_count: 78
+  common_cohort_count: 72
+  fixed_denominator: 72
+  retained_winner_candidate_id: interval_ols_stage_isolated
+  h7_stage_status: invalidated
+  h7_promotion_status: not_admitted
+  h7_rerun_authorized: false
+  h7_may_trigger_set03: false
+  h7_drive_receipt_path: data/tests/utfpr_h7_set01_drive_archive_receipt_v1.json
+  h7_drive_receipt_sha256: 531cc4d3a9929641f60d25ca3c918c2e7caaf030e8dbbea035567628e1beda28
+  structure_receipt_path: data/tests/utfpr_h7_set01_structure_audit_v1.json
+  structure_receipt_sha256: e36bbc179ee9f5639d66d5eb625dfe264b72f521a5624d419098931bc7d5feb5
+  structure_receipt_truth_speed_read: false
+
+structural_conditions:
+  min_samples: 8
+  min_span_s: 0.4
+  min_frame_coverage: 0.5
+  max_source_frame_gap: 20
+  fps: 30.15
+  longitudinal_axis: [0.0, 1.0]
+
+candidate:
+  candidate_id: h8_newey_west_bartlett_lag1_uncorrected_v1
+  candidate_role: sole_primary_hypothesis
+  comparator: interval_ols_stage_isolated
+  point_estimator: frozen_interval_ols_stage_isolated
+  point_prediction_change_allowed: false
+  raw_point_hash_identity_required: true
+  final_point_hash_identity_required: true
+  uncertainty_change_only: true
+  kernel: bartlett
+  lag: 1
+  lag_selection: fixed_before_result_access
+  finite_sample_correction: none
+  prewhitening: false
+  automatic_bandwidth: false
+  known_covariance_weighting: false
+  sensitivity_control: null
+  parameter_grid: null
+  production_profile_change: false
+  forbidden:
+    - lag_search
+    - kernel_search
+    - prewhitening
+    - automatic_bandwidth
+    - missing_observation_fallback
+    - irregular_time_kernel
+    - event_deletion
+    - interpolation
+    - resampling
+    - compressed_time_index
+
+hac_formula_contract:
+  design: X_i_equals_intercept_and_true_timestamp
+  residual: e_i_equals_z_i_minus_X_i_beta_ols
+  score: psi_i_equals_X_i_times_e_i
+  zero_lag_meat: sum_psi_i_outer_psi_i
+  lag_one_weight: 0.5
+  lag_one_meat: sum_symmetric_adjacent_score_outer_products
+  sandwich: inverse_XtX_times_meat_times_inverse_XtX
+  slope_variance_correction: none
+  raw_sigma_kmh: 3.6_times_sqrt_slope_variance
+  point_slope_recomputed_or_changed: forbidden
+  lane_affine_sigma: abs_oof_affine_slope_times_raw_sigma_exactly_once
+
+gt_blind_feasibility_gate:
+  fixed_denominator: 72
+  required_event_count: 72
+  frame_delta_required_per_adjacent_sample: 1
+  timestamp_step_required_s: 0.03316749585406302
+  timestamp_step_tolerance_s: 1.0e-9
+  events_with_frame_gaps_required: 0
+  non_unit_frame_gap_count_required: 0
+  duplicate_frame_events_required: 0
+  duplicate_timestamp_events_required: 0
+  nonmonotonic_timestamp_events_required: 0
+  nonfinite_timestamp_events_required: 0
+  deletion_imputation_resampling_or_fallback: forbidden
+  on_any_failure: stop_before_algorithm_code_and_truth_read
+  observed_from_frozen_receipt:
+    events: 72
+    samples_per_event_min: 22
+    samples_per_event_max: 41
+    events_without_frame_gaps: 63
+    events_with_frame_gaps: 9
+    non_unit_frame_gap_count: 16
+    maximum_source_frame_gap: 5
+    timestamp_step_min_s: 0.03316749585405887
+    timestamp_step_max_s: 0.16583747927032277
+    duplicate_frame_events: 0
+    duplicate_timestamp_events: 0
+    nonmonotonic_timestamp_events: 0
+    nonfinite_timestamp_events: 0
+  result: failed
+  failure_reason: selected_statsmodels_compatible_source_frame_lag1_contract_failed_in_9_of_72_events
+
+missing_observation_alternative_review:
+  source: Datta_and_Du_IFDP_1060_2012
+  source_classification: informal_material
+  peer_reviewed_final_version_found: false
+  full_text_reviewed_for_assumptions: true
+  official_programs_available: true
+  official_programs_license_explicit: false
+  missingness_independent_of_regressors_and_errors_proven_for_utfpr: false
+  event_internal_asymptotic_conditions_met: false
+  implementation_authorized: false
+  fallback_to_equal_spacing_or_amplitude_modulated: forbidden
+
+unreached_interval_protocol:
+  status: not_run_due_to_feasibility_failure
+  point_and_interval_denominator: 72
+  point_prediction_identity_required: true
+  uncertainty_failure_required: 0
+  calibration_failure_required: 0
+  folds: [D0, D1, D2, D3]
+  purge_seconds: 5.0
+  quantiles: [0.5, 0.9]
+  order_statistic: ceil_n_plus_1_times_tau
+  bootstrap_iterations: 10000
+  bootstrap_seed: 0
+  interpretation: block_purged_empirical_calibration
+  strict_conformal_claim: false
+
+adjudication:
+  feasibility_status: failed
+  implementation_status: not_authorized
+  candidate_run_status: not_run
+  truth_evaluation_status: not_run
+  promotion_status: not_admitted
+  retained_winner_candidate_id: interval_ols_stage_isolated
+  retained_winner_changed: false
+  may_trigger_set03: false
+  may_trigger_tumtraf: false
+  infra_3drc_role_changed: false
+  negative_result_must_be_preserved: true
+
+stop_rules:
+  triggered:
+    - selected_statsmodels_compatible_source_frame_lag1_contract_failed
+  permanent_for_this_stage:
+    - no_algorithm_implementation
+    - no_set01_truth_evaluation
+    - no_event_deletion_or_denominator_change
+    - no_missing_data_or_irregular_time_fallback
+    - no_lag_kernel_or_bandwidth_expansion
+    - no_set03_or_locked_set_access
+    - no_external_data_repromotion
+  new_theory_requirement: >-
+    Any future irregular-time or missing-observation method requires a new stage, new peer-reviewed
+    evidence, an explicit software-license review, a GT-blind missingness contract, and a new frozen
+    preregistration before any implementation or result access.
+
+outputs:
+  algorithm_output_root: null
+  algorithm_outputs_created: false
+  required_research_artifacts:
+    - literature_review.md
+    - idea_to_code_matrix.md
+    - preregistration.yaml

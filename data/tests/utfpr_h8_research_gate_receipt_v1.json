@@ -1,0 +1,75 @@
+{
+  "schema_version": 1,
+  "artifact_kind": "utfpr_algorithm_stage_research_gate_receipt",
+  "stage_id": "utfpr_h8_newey_west_hac_oof_v1",
+  "candidate_namespace": "utfpr_h8_newey_west_hac_oof_v1",
+  "primary_hypothesis": "h8_newey_west_bartlett_lag1_uncorrected_v1",
+  "source_commit": "c797593f9c82b7ecd4e2a81b539b83a06abec0fa",
+  "review_status": "passed",
+  "stage_status": "feasibility_rejected_before_implementation",
+  "implementation_authorized": false,
+  "candidate_run_authorized": false,
+  "truth_evaluation_authorized": false,
+  "truth_evaluation_performed": false,
+  "research_artifacts": [
+    {
+      "path": "docs/superpowers/evidence/utfpr_h8_newey_west_hac_oof_v1/literature_review.md",
+      "sha256": "f299b6ba7a10b6a5d19630c7085c45aed6ff381caf59af07c51bb76404d95704"
+    },
+    {
+      "path": "docs/superpowers/evidence/utfpr_h8_newey_west_hac_oof_v1/idea_to_code_matrix.md",
+      "sha256": "eccdf5ba6ba623b57f3fd38e9f769eec05cf9b3b9e9623b5175a8bba03d69243"
+    },
+    {
+      "path": "docs/superpowers/evidence/utfpr_h8_newey_west_hac_oof_v1/preregistration.yaml",
+      "sha256": "8cde320c8c569cc30a5ba5e3db1572b49488fced7377455d6f8020417381c7d6"
+    }
+  ],
+  "structure_audit": {
+    "path": "data/tests/utfpr_h7_set01_structure_audit_v1.json",
+    "sha256": "e36bbc179ee9f5639d66d5eb625dfe264b72f521a5624d419098931bc7d5feb5",
+    "fixed_event_count": 72,
+    "events_with_source_frame_gaps": 9,
+    "truth_speed_read": false
+  },
+  "frozen_identity": {
+    "observation_cache_hash": "052a7d129531ce3d4d04c6e9a630f926021d69d8a1bfb7a13577349f03ff362a",
+    "measurement_ids_hash": "fccfcf7e8b89e84058336968d60e45e4d6e1ae13a37f208d216dd0592648b214",
+    "fixed_denominator": 72
+  },
+  "data_boundary": {
+    "allowed": [
+      "UTFPR/Set01/dev GT-blind structure"
+    ],
+    "forbidden": [
+      "UTFPR/Set02",
+      "UTFPR/Set03",
+      "UTFPR/Set04",
+      "UTFPR/Set05",
+      "TUMTraf",
+      "INFRA-3DRC"
+    ],
+    "forbidden_operations": [
+      "stat",
+      "open",
+      "hash",
+      "extract",
+      "parse",
+      "directory_traverse",
+      "symlink_resolve"
+    ],
+    "set01_truth_speed_read": false,
+    "new_set03_access": false
+  },
+  "adjudication": {
+    "feasibility_status": "failed",
+    "failure_reason": "selected_statsmodels_compatible_source_frame_lag1_contract_failed_in_9_of_72_events",
+    "promotion_status": "not_admitted",
+    "retained_winner_candidate_id": "interval_ols_stage_isolated",
+    "retained_winner_changed": false,
+    "may_trigger_set03": false,
+    "may_trigger_tumtraf": false,
+    "external_data_may_repromote_h8": false,
+    "negative_result_preserved": true
+  }
+}

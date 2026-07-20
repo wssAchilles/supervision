@@ -1,0 +1,140 @@
+{
+  "schema_version": 1,
+  "artifact_kind": "tumtraf_algorithm_stage_research_gate_invalidation",
+  "receipt_id": "tumtraf_r2_official_hd_map_local_heading_v1_research_gate_invalidation_v1",
+  "stage_id": "tumtraf_r2_official_hd_map_local_heading_v1",
+  "adjudicated_at": "2026-07-20",
+  "source_commit": "e2f4552a2292f226b2ce3157630f54f8ffb305c0",
+  "review_status": "failed_after_independent_rereview",
+  "stage_status": "invalidated_before_phase_a",
+  "research_artifacts": [
+    {
+      "path": "docs/superpowers/evidence/tumtraf_r2_official_hd_map_local_heading_v1/literature_review.md",
+      "sha256": "a7c3247b29d20a950d90ea545fab747db6da2b84f06cba570a64ef5f67c4f413"
+    },
+    {
+      "path": "docs/superpowers/evidence/tumtraf_r2_official_hd_map_local_heading_v1/idea_to_code_matrix.md",
+      "sha256": "9f5fa2220039199a4b8d55ce1cc827e1824a3f268082ed5aacb47c2bfc84fc1d"
+    },
+    {
+      "path": "docs/superpowers/evidence/tumtraf_r2_official_hd_map_local_heading_v1/preregistration.yaml",
+      "sha256": "4fc27660d732b1a881a1ebfecc284ef101f62e00ae93c5540c3d4af6b36567f4"
+    }
+  ],
+  "implementation_artifacts": {
+    "implementation_commit": "1d8e17d8ab98c43f8df7befb6e48d8d35616f635",
+    "approval_commit": "b4bd2e57a2d17d881a028c5a19057f5eb8734306",
+    "module": {
+      "path": "backend/ops/evidence/tumtraf_external_validation/local_heading.py",
+      "sha256": "3f9b54d9d539f9338fcae8275662c3fa524d1853f66daefd87ff863b4fd8e4e0"
+    },
+    "tests": {
+      "path": "backend/tests/unit/ops/evidence/test_tumtraf_local_heading.py",
+      "sha256": "ceeefb93784dc24236392cff7937709e6a14715924e6f3eebf35e2c19252a686"
+    },
+    "phase_a_runner_exists": false,
+    "production_callers_exist": false
+  },
+  "official_static_inputs": {
+    "repository": "https://github.com/tum-traffic-dataset/tum-traffic-dataset-dev-kit",
+    "pinned_commit": "efa1963dd64277ac9de9251e449bdc1f47e765b1",
+    "map_code_sha256": "41030479d4199de3487fee15b7235098e561a8e20be3500e53cbf47a4225e7cc",
+    "map_archive_sha256": "08a90aee654aadcdca6b60e3876aaa55b1130d0502d92c1517ccec6b1497db91",
+    "lane_samples_sha256": "c0bcee6c52a5e8256d89ac27fe30a03c8680c9e05752d7dd1e25a6995cce3ecd",
+    "south1_calibration_sha256": "39aff2b1716e9bd22bbc6fcac94aadfd45144243e5860b47eb68aebb78dc8f1a",
+    "south2_calibration_sha256": "2de9d5f7a859e71448a05693a1666275206a04bdfe81eb6cc81dc3f3ddb0bab5",
+    "scripts_license": "MIT",
+    "map_archive_license_status": "not_proven_mit_dataset_terms_apply_until_clarified",
+    "dataset_license": "CC-BY-NC-ND-4.0"
+  },
+  "critical_findings": [
+    {
+      "id": "axial_heading_scalar_interpolation_not_representation_invariant",
+      "basis": "pinned_hd_map_barycentric_sum_w_theta_conflicts_with_modulo_pi_axis_contract",
+      "post_lookup_cluster_can_recover": false,
+      "static_counterexample": {
+        "camera": "s110_camera_basler_south1_8mm",
+        "road_id": 3132600,
+        "lane_section": 0,
+        "lane_boundaries": [1, 2],
+        "segment": 16,
+        "triangle": "second",
+        "grid_point_s110_base_m": [1.65, 20.35],
+        "vertex_heading_deg": [175.6839875, -177.531125, 176.712609],
+        "barycentric_weight": [0.571005, 0.2986946, 0.1303004],
+        "official_scalar_interpolation_deg": 70.3145785,
+        "axial_mean_deg": -2.1601831,
+        "axial_error_deg": 72.4747617
+      },
+      "visible_static_scan": {
+        "south1": {
+          "visible_lane_sections": 55,
+          "triangles": 5030,
+          "centroid_axial_error_gt_30_deg": 20
+        },
+        "south2": {
+          "visible_lane_sections": 133,
+          "triangles": 8594,
+          "centroid_axial_error_gt_30_deg": 210,
+          "max_centroid_axial_error_deg": 88.216
+        },
+        "dynamic_points_used": false
+      }
+    },
+    {
+      "id": "caller_constructible_contract_and_observation_break_provenance",
+      "basis": "public_contract_receipt_candidate_and_observation_can_be_made_mutually_consistent_without_strict_loader_or_bound_resolver",
+      "reference_injection_prevented_by_current_api": false,
+      "dynamic_pollution_observed": false
+    }
+  ],
+  "important_findings": [
+    "road_selection_contract_conflicts_between_unique_max_and_any_second_road_rejection",
+    "research_artifact_statuses_are_inconsistent",
+    "idea_to_code_matrix_lacks_required_per_row_source_reuse_compatibility_and_license_fields",
+    "map_archive_license_is_not_established_as_mit",
+    "custom_cumulative_coordinate_has_no_frozen_spatial_step_curvature_or_approximation_error_contract"
+  ],
+  "verification": {
+    "targeted_command": "UV_PROJECT_ENVIRONMENT=/Users/achilles/Documents/许子祺/supervision/.worktrees/utfpr-h5-interval-wls/.venv PYTHONPATH=backend uv run --python 3.11 --locked pytest -q backend/tests/unit/ops/evidence/test_tumtraf_local_heading.py",
+    "targeted_result": "9_passed",
+    "interpretation": "historical_synthetic_helpers_pass_but_do_not_close_research_gate",
+    "full_pytest_run": false
+  },
+  "data_boundary": {
+    "read": [
+      "repository_source_and_contracts",
+      "pinned_official_static_dev_kit_code",
+      "pinned_official_static_map_archive",
+      "pinned_official_static_camera_calibration"
+    ],
+    "not_read": [
+      "TUMTraf_video_or_image",
+      "TUMTraf_OpenLABEL_or_LiDAR_trajectory",
+      "TUMTraf_reference_or_experiment_result",
+      "UTFPR_Set03_Set02_Set04_Set05",
+      "INFRA_3DRC"
+    ],
+    "dynamic_reference_access_performed": false,
+    "phase_a_performed": false,
+    "original_assets_modified": false
+  },
+  "disposition": {
+    "implementation_authorized": false,
+    "geometry_receipt_authorized": false,
+    "phase_a_authorized": false,
+    "phase_b_authorized": false,
+    "candidate_run_authorized": false,
+    "dynamic_reference_access_authorized": false,
+    "promotion_status": "not_admitted",
+    "negative_result_kind": "research_gate_invalidation_before_dynamic_execution",
+    "existing_helper_code_status": "historical_only_not_runner_eligible",
+    "same_namespace_patch_or_rerun_authorized": false,
+    "new_math_requires_new_versioned_stage_and_three_research_artifacts": true
+  },
+  "retained_winner": {
+    "candidate_id": "interval_ols_stage_isolated",
+    "action": "unchanged",
+    "external_data_may_change_utfpr": false
+  }
+}

@@ -943,16 +943,20 @@ def _visible_sections(lanes: Sequence[Any], perspective: Any) -> list[Any]:
     return visible
 
 
+def _structural_strip_keys(sections: Sequence[Any]) -> set[tuple[int, float, int]]:
+    return {
+        (int(section.id[0]), float(section.id[1]), strip_index)
+        for section in sections
+        for strip_index in range(max(0, len(section.lanes) - 1))
+    }
+
+
 def _load_official_scene(inputs: _VerifiedStaticInputs) -> _OfficialScene:
     with _pinned_dev_kit_modules(inputs.root) as (hd_map, perspective_module):
         lanes = hd_map.load_map_for_local_frame("s110_base", zero_plane=True)
         if len(lanes) != 1806:
             raise ValueError("official static loaded section count differs from 1806")
-        structural_keys = {
-            (int(section.id[0]), float(section.id[1]), strip_index)
-            for section in lanes
-            for strip_index in range(sum(max(0, len(lane) - 1) for lane in section.lanes[1:]))
-        }
+        structural_keys = _structural_strip_keys(lanes)
         if len(structural_keys) != 10954:
             raise ValueError("official structural strip count differs from 10954")
         triangles: list[TriangleGeometry] = []

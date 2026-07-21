@@ -5,6 +5,7 @@ import json
 import math
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -29,6 +30,7 @@ from ops.evidence.tumtraf_external_validation.axial_heading_static_audit import 
     _stream_geometry_inventory,
     _strict_json_mapping,
     _strict_yaml_mapping,
+    _structural_strip_keys,
     _verify_dev_kit,
     _write_new_canonical_json,
     freeze_geometry_inventory,
@@ -321,7 +323,23 @@ def test_strict_loaders_reject_duplicate_keys_and_current_gate_is_approved() -> 
     assert gate.dynamic_reference_access_authorized is False
 
 
-def test_static_entrypoints_fail_before_parser_or_dynamic_access(
+def test_structural_strip_keys_count_adjacent_lane_pairs_not_sample_segments() -> None:
+    sections = (
+        SimpleNamespace(id=(7, 12.5), lanes=(range(4), range(4), range(4))),
+        SimpleNamespace(id=(8, 1.0), lanes=(range(6), range(6), range(6), range(6))),
+        SimpleNamespace(id=(7, 12.5), lanes=(range(2), range(2), range(2))),
+    )
+
+    assert _structural_strip_keys(sections) == {
+        (7, 12.5, 0),
+        (7, 12.5, 1),
+        (8, 1.0, 0),
+        (8, 1.0, 1),
+        (8, 1.0, 2),
+    }
+
+
+def test_static_run_fails_closed_before_static_inputs_or_parser(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -351,8 +369,39 @@ def test_static_entrypoints_fail_before_parser_or_dynamic_access(
     assert static_input_called is False
     assert parser_called is False
 
-    with pytest.raises(ValueError, match="Git worktree|Git provenance|Git HEAD|static input"):
+
+def test_geometry_preflight_verifies_static_inputs_before_parser(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    parser_called = False
+    static_input_called = False
+
+    def forbidden_parser(*_args: object, **_kwargs: object) -> object:
+        nonlocal parser_called
+        parser_called = True
+        raise AssertionError("parser must not run before static input verification")
+
+    def stop_after_static_input_verification(*_args: object, **_kwargs: object) -> object:
+        nonlocal static_input_called
+        static_input_called = True
+        raise ValueError("stop after static input verification")
+
+    monkeypatch.setattr(
+        "ops.evidence.tumtraf_external_validation.axial_heading_static_audit._git_head",
+        lambda *_args, **_kwargs: "a" * 40,
+    )
+    monkeypatch.setattr(
+        "ops.evidence.tumtraf_external_validation.axial_heading_static_audit._load_official_scene",
+        forbidden_parser,
+    )
+    monkeypatch.setattr(
+        "ops.evidence.tumtraf_external_validation.axial_heading_static_audit._verify_dev_kit",
+        stop_after_static_input_verification,
+    )
+    with pytest.raises(ValueError, match="stop after static input verification"):
         freeze_geometry_inventory(REPO_ROOT, tmp_path)
+    assert static_input_called is True
     assert parser_called is False
 
 

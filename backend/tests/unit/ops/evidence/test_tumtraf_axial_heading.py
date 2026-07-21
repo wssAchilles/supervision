@@ -26,6 +26,7 @@ from ops.evidence.tumtraf_external_validation.axial_heading_static_audit import 
     _git_head,
     _load_research_gate,
     _OfficialScene,
+    _paired_lane_triangle_indices,
     _pinned_dev_kit_modules,
     _stream_geometry_inventory,
     _strict_json_mapping,
@@ -337,6 +338,24 @@ def test_structural_strip_keys_count_adjacent_lane_pairs_not_sample_segments() -
         (8, 1.0, 1),
         (8, 1.0, 2),
     }
+
+
+def test_paired_lane_triangle_indices_keep_one_cluster_per_lane_pair() -> None:
+    assignments = tuple(_paired_lane_triangle_indices((range(4), range(4), range(4))))
+    identities = {
+        (7, 12.5, strip_index, triangle_index) for strip_index, _, triangle_index, _ in assignments
+    }
+
+    assert len(identities) == 12
+    assert {strip_index for _, _, strip_index, _ in identities} == {0, 1}
+    assert {
+        triangle_index for _, _, strip_index, triangle_index in identities if strip_index == 0
+    } == set(range(6))
+    assert {
+        triangle_index for _, _, strip_index, triangle_index in identities if strip_index == 1
+    } == set(range(6))
+    with pytest.raises(ValueError, match="paired lane sample counts differ"):
+        tuple(_paired_lane_triangle_indices((range(4), range(3))))
 
 
 def test_static_run_fails_closed_before_static_inputs_or_parser(

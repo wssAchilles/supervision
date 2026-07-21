@@ -951,6 +951,18 @@ def _structural_strip_keys(sections: Sequence[Any]) -> set[tuple[int, float, int
     }
 
 
+def _paired_lane_triangle_indices(
+    lanes: Sequence[Sequence[Any]],
+) -> Iterator[tuple[int, int, int, int]]:
+    for strip_index, lane in enumerate(lanes[1:]):
+        previous_lane = lanes[strip_index]
+        if len(lane) != len(previous_lane):
+            raise ValueError("official paired lane sample counts differ")
+        for sample_index in range(1, len(lane)):
+            for half_index in range(2):
+                yield strip_index, sample_index, 2 * (sample_index - 1) + half_index, half_index
+
+
 def _load_official_scene(inputs: _VerifiedStaticInputs) -> _OfficialScene:
     with _pinned_dev_kit_modules(inputs.root) as (hd_map, perspective_module):
         lanes = hd_map.load_map_for_local_frame("s110_base", zero_plane=True)
@@ -995,64 +1007,62 @@ def _load_official_scene(inputs: _VerifiedStaticInputs) -> _OfficialScene:
                 float(grid_max[1]),
             )
             for section in visible:
-                previous_lane = section.lanes[0]
-                strip_index = 0
-                for lane in section.lanes[1:]:
-                    if len(lane) != len(previous_lane):
-                        raise ValueError("official paired lane sample counts differ")
-                    for sample_index in range(1, len(lane)):
-                        triangle_values = (
-                            (
-                                lane[sample_index - 1],
-                                lane[sample_index],
-                                previous_lane[sample_index - 1],
-                            ),
-                            (
-                                previous_lane[sample_index - 1],
-                                lane[sample_index],
-                                previous_lane[sample_index],
-                            ),
-                        )
-                        for triangle_index, vertices in enumerate(triangle_values):
-                            vertex_array = np.asarray(vertices)
-                            snapped_min = _snap_to_grid(
-                                np.min(vertex_array, axis=0),
-                                force_inside=True,
-                                grid_min=grid_min,
-                                grid_max=grid_max,
-                            )
-                            snapped_max = _snap_to_grid(
-                                np.max(vertex_array, axis=0),
-                                force_inside=True,
-                                grid_min=grid_min,
-                                grid_max=grid_max,
-                            )
-                            snapped_size = np.rint(
-                                (snapped_max - snapped_min) / _GRID_RESOLUTION_M
-                            ).astype(int) + np.ones(2, dtype=int)
-                            start = ((snapped_min - grid_min) / _GRID_RESOLUTION_M + 0.5).astype(
-                                int
-                            )
-                            extent = (
-                                int(start[0]),
-                                int(start[0] + snapped_size[0] - 1),
-                                int(start[1]),
-                                int(start[1] + snapped_size[1] - 1),
-                            )
-                            triangle = TriangleGeometry(
-                                camera_id=camera_id,
-                                road_id=int(section.id[0]),
-                                lane_section_s=float(section.id[1]),
-                                strip_index=strip_index,
-                                triangle_index=triangle_index,
-                                vertices_m=tuple(
-                                    (float(vertex[0]), float(vertex[1])) for vertex in vertices
-                                ),
-                                grid_extent=extent,
-                            )
-                            triangles.append(triangle)
-                        strip_index += 1
-                    previous_lane = lane
+                for (
+                    strip_index,
+                    sample_index,
+                    triangle_index,
+                    half_index,
+                ) in _paired_lane_triangle_indices(section.lanes):
+                    previous_lane = section.lanes[strip_index]
+                    lane = section.lanes[strip_index + 1]
+                    triangle_values = (
+                        (
+                            lane[sample_index - 1],
+                            lane[sample_index],
+                            previous_lane[sample_index - 1],
+                        ),
+                        (
+                            previous_lane[sample_index - 1],
+                            lane[sample_index],
+                            previous_lane[sample_index],
+                        ),
+                    )
+                    vertices = triangle_values[half_index]
+                    vertex_array = np.asarray(vertices)
+                    snapped_min = _snap_to_grid(
+                        np.min(vertex_array, axis=0),
+                        force_inside=True,
+                        grid_min=grid_min,
+                        grid_max=grid_max,
+                    )
+                    snapped_max = _snap_to_grid(
+                        np.max(vertex_array, axis=0),
+                        force_inside=True,
+                        grid_min=grid_min,
+                        grid_max=grid_max,
+                    )
+                    snapped_size = np.rint((snapped_max - snapped_min) / _GRID_RESOLUTION_M).astype(
+                        int
+                    ) + np.ones(2, dtype=int)
+                    start = ((snapped_min - grid_min) / _GRID_RESOLUTION_M + 0.5).astype(int)
+                    extent = (
+                        int(start[0]),
+                        int(start[0] + snapped_size[0] - 1),
+                        int(start[1]),
+                        int(start[1] + snapped_size[1] - 1),
+                    )
+                    triangle = TriangleGeometry(
+                        camera_id=camera_id,
+                        road_id=int(section.id[0]),
+                        lane_section_s=float(section.id[1]),
+                        strip_index=strip_index,
+                        triangle_index=triangle_index,
+                        vertices_m=tuple(
+                            (float(vertex[0]), float(vertex[1])) for vertex in vertices
+                        ),
+                        grid_extent=extent,
+                    )
+                    triangles.append(triangle)
             camera_count = sum(1 for triangle in triangles if triangle.camera_id == camera_id)
             if camera_count != _EXPECTED_TRIANGLE_COUNTS[camera_id]:
                 raise ValueError(f"official visible triangle count differs for {camera_id}")

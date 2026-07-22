@@ -3,9 +3,9 @@ artifact_kind: tumtraf_algorithm_stage_preregistration
 stage_id: tumtraf_r2_official_hd_map_axial_interpolation_v3
 candidate_namespace: tumtraf_r2_official_hd_map_axial_interpolation_v3
 preregistered_at: "2026-07-22"
-status: research_gate_pending_spec_review
-implementation_authorized: false
-geometry_only_inventory_preflight_authorized: false
+status: research_gate_approved_implementation_and_geometry_preflight_only
+implementation_authorized: true
+geometry_only_inventory_preflight_authorized: true
 static_candidate_run_authorized: false
 phase_a_authorized: false
 phase_b_authorized: false
@@ -17,35 +17,35 @@ research_artifacts:
   idea_to_code_matrix_path: docs/superpowers/evidence/tumtraf_r2_official_hd_map_axial_interpolation_v3/idea_to_code_matrix.md
   idea_to_code_matrix_sha256: a9c95b84e08d72c101c256454aca423949ce6949d9e1732e54498707568765f3
   preregistration_sha256: recorded_in_research_gate_receipt
-  frozen: false
-  review_status: pending
+  frozen: true
+  review_status: approved_after_targeted_rereview
 
 research_gate:
   policy_path: docs/superpowers/specs/2026-07-18-algorithm-stage-research-gate.md
   policy_sha256: 2f4807a5f342e7e442e548a88621d583d539ed6a96c7b9a225f7a210743bb2b0
-  review_status: pending
-  approved_artifact_commit: null
-  approved_at: null
+  review_status: approved_after_targeted_rereview
+  approved_artifact_commit: recorded_in_research_gate_receipt
+  approved_at: "2026-07-22"
   reviews:
     - review_kind: specification_and_contract
-      status: pending
-      critical_findings: null
-      important_findings: null
+      status: passed_after_targeted_rereview
+      critical_findings: 0
+      important_findings: 0
     - review_kind: statistical_and_mathematical
-      status: pending
-      critical_findings: null
-      important_findings: null
+      status: passed_after_targeted_rereview
+      critical_findings: 0
+      important_findings: 0
     - review_kind: source_and_license
-      status: pending
-      critical_findings: null
-      important_findings: null
+      status: passed_after_targeted_rereview
+      critical_findings: 0
+      important_findings: 0
     - review_kind: data_boundary_and_provenance
-      status: pending
-      critical_findings: null
-      important_findings: null
+      status: passed_after_targeted_rereview
+      critical_findings: 0
+      important_findings: 0
   authorization_scope:
-    code_implementation: false
-    geometry_only_inventory_preflight: false
+    code_implementation: true
+    geometry_only_inventory_preflight: true
     renderer_static_candidate_run: false
     phase_a_or_phase_b: false
     dynamic_or_reference_access: false

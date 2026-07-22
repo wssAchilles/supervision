@@ -501,6 +501,7 @@ def test_geometry_preflight_verifies_static_inputs_before_parser(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    gate = _load_research_gate(REPO_ROOT)
     parser_called = False
     static_input_called = False
 
@@ -517,6 +518,12 @@ def test_geometry_preflight_verifies_static_inputs_before_parser(
     monkeypatch.setattr(
         "ops.evidence.tumtraf_external_validation.axial_heading_static_audit._git_head",
         lambda *_args, **_kwargs: "a" * 40,
+    )
+    monkeypatch.setattr(static_audit, "_load_research_gate", lambda _root: gate)
+    monkeypatch.setattr(
+        static_audit,
+        "_repo_path",
+        lambda *_args, **_kwargs: tmp_path / "geometry-receipt.json",
     )
     monkeypatch.setattr(
         "ops.evidence.tumtraf_external_validation.axial_heading_static_audit._load_official_scene",
@@ -536,6 +543,7 @@ def test_geometry_preflight_reverifies_static_inputs_after_parser_failure(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    gate = _load_research_gate(REPO_ROOT)
     events: list[str] = []
     verified = object()
 
@@ -543,6 +551,12 @@ def test_geometry_preflight_reverifies_static_inputs_after_parser_failure(
         static_audit,
         "_git_head",
         lambda *_args, **_kwargs: "a" * 40,
+    )
+    monkeypatch.setattr(static_audit, "_load_research_gate", lambda _root: gate)
+    monkeypatch.setattr(
+        static_audit,
+        "_repo_path",
+        lambda *_args, **_kwargs: tmp_path / "geometry-receipt.json",
     )
 
     def verify(_root: Path) -> object:

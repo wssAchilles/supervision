@@ -35,6 +35,7 @@ research_gate_receipt_contract:
     - argv
     - collector_argv
     - collector_producer_scope
+    - collector_exit_code
     - collector_probe_argv
     - collector_probe_pid
     - collector_probe_exit_code
@@ -65,6 +66,7 @@ research_gate_receipt_contract:
     argv: four_formal_command_argv_lists_in_index_order
     collector_argv: exact_log_stream_argv
     collector_producer_scope: exact_sorted_kernel_sandboxd_list
+    collector_exit_code: 0
     collector_probe_argv: exact_sandbox_denied_etc_hosts_argv
     collector_probe_pid: positive_integer_matching_probe_result_and_attributed_deny
     collector_probe_exit_code: nonzero_integer

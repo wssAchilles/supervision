@@ -18,17 +18,17 @@ authorization:
 research_artifacts:
   literature_review:
     path: docs/superpowers/evidence/tumtraf_r2_official_hd_map_axial_interpolation_v4/literature_review.md
-    sha256: 47b22764b33fd35da9f8235a69d4b5f4eafa1450fb08d8bf83eb13d8b8858c6b
+    sha256: 6fe5924dab50ce909e0a45959d3cbb71ec3343ac9a12abcd90c95b27ab3a2c02
     frozen: false
     review_status: pending
   idea_to_code_matrix:
     path: docs/superpowers/evidence/tumtraf_r2_official_hd_map_axial_interpolation_v4/idea_to_code_matrix.md
-    sha256: b9590c0002bb2b7ab97b16ee4732990bf52b0b659f54f6f253f3e9701217ef55
+    sha256: 3491c886a99c2e6c5ccddd282a7707030455851965b0ec4f86876fe6e90e49ea
     frozen: false
     review_status: pending
   executable_contract:
     path: data/tests/tumtraf_r2_official_hd_map_axial_interpolation_v4.yaml
-    sha256: b638a87d644fc643369bd3ef025e1718770e01095c00b4855160107a7190712d
+    sha256: e77fe8e5ed1c05ff6d09b66e62367a033fa78b1cf526278f72a257e04dcd938f
     frozen: false
     review_status: pending
   preregistration:
@@ -72,6 +72,7 @@ research_gate:
       - argv
       - collector_argv
       - collector_producer_scope
+      - collector_exit_code
       - collector_probe_argv
       - collector_probe_pid
       - collector_probe_exit_code
@@ -101,6 +102,7 @@ research_gate:
     argv: four_formal_command_argv_lists_in_index_order
     collector_argv: exact_log_stream_argv
     collector_producer_scope: exact_sorted_kernel_sandboxd_list
+    collector_exit_code: 0
     collector_probe_argv: exact_sandbox_denied_etc_hosts_argv
     collector_probe_pid: positive_integer_matching_probe_result_and_attributed_deny
     collector_probe_exit_code: nonzero_integer
@@ -186,7 +188,7 @@ candidate_grid:
 
 input_contract:
   executable_contract_path: data/tests/tumtraf_r2_official_hd_map_axial_interpolation_v4.yaml
-  executable_contract_sha256: b638a87d644fc643369bd3ef025e1718770e01095c00b4855160107a7190712d
+  executable_contract_sha256: e77fe8e5ed1c05ff6d09b66e62367a033fa78b1cf526278f72a257e04dcd938f
   official_repository: https://github.com/tum-traffic-dataset/tum-traffic-dataset-dev-kit
   official_commit: efa1963dd64277ac9de9251e449bdc1f47e765b1
   verified_read_only_software_git_blob_sha256:

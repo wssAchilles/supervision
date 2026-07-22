@@ -28,7 +28,7 @@ research_artifacts:
     review_status: pending
   executable_contract:
     path: data/tests/tumtraf_r2_official_hd_map_axial_interpolation_v4.yaml
-    sha256: 8270706f7e7f911573a03a0d1b0a94ff3e80297cfb6d38216b16327c771eb17c
+    sha256: b638a87d644fc643369bd3ef025e1718770e01095c00b4855160107a7190712d
     frozen: false
     review_status: pending
   preregistration:
@@ -72,19 +72,27 @@ research_gate:
       - argv
       - cwd
       - reviewed_commit
+      - sandbox_profile_path
+      - sandbox_profile_size_bytes
       - sandbox_profile_sha256
       - allowed_roots
       - denied_subpaths
       - subprocess_coverage
+      - combined_log_path
+      - combined_log_size_bytes
       - combined_log_sha256
       - forbidden_attempt_count
     argv: exact_argv_list
     cwd: exact_absolute_worktree_path
     reviewed_commit: reviewed_four_artifact_commit
+    sandbox_profile_path: data/tests/tumtraf_r2_official_hd_map_axial_interpolation_access_audit_profile_v4.sb
+    sandbox_profile_size_bytes: positive_integer_bound_to_repository_Git_blob
     sandbox_profile_sha256: lowercase_sha256
     allowed_roots: sorted_absolute_path_list
     denied_subpaths: sorted_absolute_path_list
     subprocess_coverage: file_and_path_operations_plus_all_child_processes
+    combined_log_path: data/tests/tumtraf_r2_official_hd_map_axial_interpolation_access_audit_log_v4.jsonl
+    combined_log_size_bytes: positive_integer_bound_to_repository_Git_blob
     combined_log_sha256: lowercase_sha256
     forbidden_attempt_count: 0
     data_boundary_booleans_alone_are_proof: false
@@ -96,6 +104,7 @@ gate_loader_order:
     - verify_v3_invalidation_receipt
     - verify_four_v4_artifact_hashes_and_reviewed_commit
     - verify_research_gate_receipt_exact_reviews_access_audit_and_authorization
+    - verify_receipt_bound_access_audit_profile_and_combined_log_Git_blobs_path_size_sha256
   phase_1_failure_external_path_operation_count: 0
   phase_1_failure_subprocess_call_count: 0
   dev_kit_root_access_begins_only_after_phase_1: true
@@ -143,7 +152,7 @@ candidate_grid:
 
 input_contract:
   executable_contract_path: data/tests/tumtraf_r2_official_hd_map_axial_interpolation_v4.yaml
-  executable_contract_sha256: 8270706f7e7f911573a03a0d1b0a94ff3e80297cfb6d38216b16327c771eb17c
+  executable_contract_sha256: b638a87d644fc643369bd3ef025e1718770e01095c00b4855160107a7190712d
   official_repository: https://github.com/tum-traffic-dataset/tum-traffic-dataset-dev-kit
   official_commit: efa1963dd64277ac9de9251e449bdc1f47e765b1
   verified_read_only_software_git_blob_sha256:

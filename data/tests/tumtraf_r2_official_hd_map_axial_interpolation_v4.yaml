@@ -35,20 +35,28 @@ research_gate_receipt_contract:
     - argv
     - cwd
     - reviewed_commit
+    - sandbox_profile_path
+    - sandbox_profile_size_bytes
     - sandbox_profile_sha256
     - allowed_roots
     - denied_subpaths
     - subprocess_coverage
+    - combined_log_path
+    - combined_log_size_bytes
     - combined_log_sha256
     - forbidden_attempt_count
   access_audit_exact_values:
     argv: exact_argv_list
     cwd: exact_absolute_worktree_path
     reviewed_commit: reviewed_four_artifact_commit
+    sandbox_profile_path: data/tests/tumtraf_r2_official_hd_map_axial_interpolation_access_audit_profile_v4.sb
+    sandbox_profile_size_bytes: positive_integer_bound_to_repository_Git_blob
     sandbox_profile_sha256: lowercase_sha256
     allowed_roots: sorted_absolute_path_list
     denied_subpaths: sorted_absolute_path_list
     subprocess_coverage: file_and_path_operations_plus_all_child_processes
+    combined_log_path: data/tests/tumtraf_r2_official_hd_map_axial_interpolation_access_audit_log_v4.jsonl
+    combined_log_size_bytes: positive_integer_bound_to_repository_Git_blob
     combined_log_sha256: lowercase_sha256
     forbidden_attempt_count: 0
   data_boundary_booleans_are_sufficient_evidence: false
@@ -59,6 +67,7 @@ gate_loader_contract:
     - verify_v3_invalidation_receipt_blob_and_sha256
     - verify_four_v4_artifact_blobs_hashes_and_reviewed_commit
     - verify_research_gate_receipt_exact_schema_reviews_access_audit_and_authorization
+    - verify_receipt_bound_access_audit_profile_and_combined_log_Git_blobs_path_size_sha256
   phase_1_failure_external_path_operation_count: 0
   phase_1_failure_subprocess_call_count: 0
   phase_2_entry_condition: phase_1_complete

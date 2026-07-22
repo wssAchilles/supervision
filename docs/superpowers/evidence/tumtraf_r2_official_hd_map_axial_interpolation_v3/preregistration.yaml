@@ -1,0 +1,224 @@
+schema_version: 1
+stage_id: tumtraf_r2_official_hd_map_axial_interpolation_v3
+candidate_namespace: tumtraf_r2_official_hd_map_axial_interpolation_v3
+status: research_gate_pending_spec_review
+implementation_authorized: false
+geometry_only_inventory_preflight_authorized: false
+static_candidate_run_authorized: false
+phase_a_authorized: false
+phase_b_authorized: false
+dynamic_reference_access_authorized: false
+
+research_artifacts:
+  literature_review_path: docs/superpowers/evidence/tumtraf_r2_official_hd_map_axial_interpolation_v3/literature_review.md
+  literature_review_sha256: fdc94d5029aec1a6732d917efa8e1b162d466c58211083237cbcbfbc871be155
+  idea_to_code_matrix_path: docs/superpowers/evidence/tumtraf_r2_official_hd_map_axial_interpolation_v3/idea_to_code_matrix.md
+  idea_to_code_matrix_sha256: 7833e3281e2aff735745607ff9e7eedf433393e4bcc98ab76a4be2726102791e
+  preregistration_sha256: recorded_in_research_gate_receipt
+  frozen: false
+  review_status: pending
+
+source_commit:
+  implementation_head: 4167d73eb577834a0950779915033d395678116b
+  codebase_index: supervision_utfpr_h8_hac
+  code_changes_after_gate: forbidden_until_approval
+
+superseded_stage:
+  stage_id: tumtraf_r2_official_hd_map_axial_interpolation_v2
+  invalidation_receipt_path: data/tests/tumtraf_r2_official_hd_map_axial_interpolation_research_gate_invalidation_v2.json
+  invalidation_receipt_sha256: 628f11da245c3d1524b34ace1b245f8cb5890b30162ab4f86a14bf65cef5df11
+  invalidation_kind: forbidden_path_open_attempt_before_geometry_preflight
+  algorithmic_hypothesis_evaluated: false
+  same_namespace_patch_or_rerun: forbidden
+
+research_question: >-
+  On the pinned official TUM Traffic static map and fixed South1/South2 visibility contract,
+  can doubled-angle barycentric interpolation produce a deterministic,
+  representation-invariant unoriented axis or explicit rejection without dynamic camera data,
+  reference data or result-selected thresholds?
+
+hypotheses:
+  primary:
+    candidate_id: tumtraf_r2_official_hd_map_axial_interpolation_v3
+    role: sole_primary_treatment
+    method: weighted_axial_tensor_barycentric_renderer_and_ambiguity_preserving_lookup
+    promotion_scope: static_renderer_lookup_feasibility_only
+    promotion_eligible: true
+  sensitivity_control: null
+
+candidate_grid:
+  candidate_ids:
+    - tumtraf_r2_official_hd_map_axial_interpolation_v3
+  candidate_count: 1
+  tunable_parameters: []
+  positive_resultant_threshold: null
+  parameter_grid_expansion: forbidden
+
+data_access:
+  allowed_before_gate_review:
+    - repository source, tests, YAML and path strings
+    - pinned official dev-kit source metadata already frozen in v1/v2 receipts
+    - v2 invalidation receipt without reopening its forbidden paths
+    - pinned static camera calibration metadata already frozen in prior receipts
+  allowed_after_gate_review_for_geometry_inventory_preflight:
+    - pinned official static dev-kit code
+    - pinned official static map archive in place
+    - pinned official South1/South2 calibration files in place
+  allowed_after_committed_geometry_inventory_for_static_run:
+    - the same pinned official static inputs
+    - committed v3 geometry-only inventory receipt and identity hashes
+  forbidden_for_entire_stage:
+    - TUMTraf image/video/OpenLABEL/LiDAR/reference/association/result bytes
+    - UTFPR Set03, Set02, Set04 or Set05 files, caches or results
+    - INFRA-3DRC assets or results
+    - ground projection, speed, uncertainty, Phase A or Phase B execution
+  forbidden_path_policy: path_strings_only_no_stat_open_hash_extract_parse_resolve_or_traverse
+  original_asset_policy: immutable_no_overwrite_move_rename_delete_upload_or_redistribute
+  external_feedback_into_utfpr: forbidden
+
+official_static_inputs:
+  repository: https://github.com/tum-traffic-dataset/tum-traffic-dataset-dev-kit
+  pinned_commit: efa1963dd64277ac9de9251e449bdc1f47e765b1
+  scripts_license: MIT
+  dataset_license: CC-BY-NC-ND-4.0
+  map_archive_license_status: not_proven_mit_treat_as_dataset_no_redistribution
+  map_code_sha256: 41030479d4199de3487fee15b7235098e561a8e20be3500e53cbf47a4225e7cc
+  map_archive_sha256: 08a90aee654aadcdca6b60e3876aaa55b1130d0502d92c1517ccec6b1497db91
+  lane_samples_sha256: c0bcee6c52a5e8256d89ac27fe30a03c8680c9e05752d7dd1e25a6995cce3ecd
+  camera_calibration_sha256:
+    south1: 39aff2b1716e9bd22bbc6fcac94aadfd45144243e5860b47eb68aebb78dc8f1a
+    south2: 2de9d5f7a859e71448a05693a1666275206a04bdfe81eb6cc81dc3f3ddb0bab5
+  source_access_before_approval: metadata_only
+
+geometry_contract:
+  cameras: [south1, south2]
+  local_frame: s110_base
+  zero_plane: true
+  grid_resolution_m: 0.1
+  max_camera_distance_m: 200.0
+  filter_by_fov: true
+  visible_triangle_count:
+    south1: 5030
+    south2: 8594
+  expected_static_structure:
+    valid_sections: 1806
+    adjacent_lane_pairs: 10954
+    sample_segments: 186929
+  grid_extent_rule: pinned_official_snap_to_grid_bounding_extent
+  inside_triangle_rule: finite_non_degenerate_barycentric_w1_w2_w3_each_greater_equal_zero
+  raw_inventory_includes_outside_triangle: true
+  triangle_identity_fields: [camera_id, road_id, lane_section_s, strip_index, triangle_index]
+  raw_row_identity_fields: [camera_id, road_id, lane_section_s, strip_index, triangle_index, grid_x, grid_y]
+  structural_cluster_fields: [road_id, lane_section_s, strip_index]
+  lookup_stencil: pinned_three_paired_diagonal_cells
+  clamped_coordinate_deduplication: true
+  semantic_lane_or_route_claim: forbidden
+  travel_direction_claim: forbidden
+
+axial_contract:
+  dtype: IEEE754_binary64
+  source_vector_normalization: u=[dx/hypot(dx,dy),dy/hypot(dx,dy)]
+  doubled_axis: q=[u_x*u_x-u_y*u_y,2*u_x*u_y]
+  normalized_weights: w_i/fsum(w)
+  positive_resultant_threshold: null
+  computed_zero_rejection: C_equals_0_and_S_equals_0
+  resultant_diagnostic: min(1.0,hypot(C,S))
+  output_doubled_axis: [C/hypot(C,S), S/hypot(C,S)]
+  signed_zero_serialization: positive_zero
+  representation_invariance: canonical_binary64_bytes_equal_after_each_vertex_axis_sign_flip
+  scalar_angle_fallback: forbidden
+  R_not_a_map_match_probability: true
+  R_not_world_covariance_or_speed_sigma: true
+
+lookup_contract:
+  collect_all_raw_contributions_without_overwrite: true
+  group_by_exact_road_id: true
+  reject_multiple_roads: true
+  group_by_exact_structural_cluster_key: true
+  reject_multiple_structural_clusters: true
+  reject_overlap_collision: true
+  aggregate_unique_cell_axes_by_equal_weight_axial_mean: true
+  unknown_terminal_state: fail_closed
+
+provenance_contract:
+  config_path: data/tests/tumtraf_r2_official_hd_map_axial_interpolation_v3.yaml
+  config_sha256: 506afb4480c91db9b175a0d8e76fb38b11535405cf099b0810d10e4b6ba6f4ec
+  preregistration_path: docs/superpowers/evidence/tumtraf_r2_official_hd_map_axial_interpolation_v3/preregistration.yaml
+  research_gate_receipt_path: data/tests/tumtraf_r2_official_hd_map_axial_interpolation_research_gate_receipt_v3.json
+  geometry_inventory_receipt_path: data/tests/tumtraf_r2_official_hd_map_axial_geometry_inventory_v3.json
+  strict_loader_required: true
+  exact_schema_required: true
+  duplicate_key_rejection: true
+  symbolic_link_component_rejection: true
+  direct_config_dataclass_construction: forbidden
+  verify_git_head_before_map_open: true
+  v3_token_required_bindings:
+    - stage_id
+    - candidate_id
+    - config_sha256
+    - preregistration_sha256
+    - research_gate_receipt_sha256
+    - v2_invalidation_receipt_sha256
+    - source_commit
+    - triangle_inventory_sha256
+    - raw_inventory_sha256
+    - occupied_cell_inventory_sha256
+    - lookup_inventory_sha256
+  token_public_or_direct_construction: forbidden
+  token_not_minted_before_committed_geometry_inventory_receipt: true
+  v2_token_rejected: true
+  caller_supplied_road_angle_weight_or_grid_contribution: forbidden_at_adapter_boundary
+  dynamic_paths_in_config: forbidden
+
+fixed_tests:
+  synthetic: [closed_form_axial_mean, sign_flip_invariance, tensor_oracle, zero_guard, finite_input_rejection, permutation_invariance]
+  pinned_golden: [counterexample_correction, fixed_triangle_counts, adjacent_pair_identity, triangle_identity, lookup_stencil]
+  provenance: [unknown_fields, duplicate_keys, symlink, hash_drift, v2_token_rejection, forbidden_path_never_opened]
+  determinism: [repeated_static_output_hashes, canonical_iteration_order]
+
+admission:
+  all_conditions_required: true
+  conditions:
+    - three_research_artifacts_hash_frozen_and_reviews_pass
+    - v3_config_preregistration_and_receipt_hashes_match
+    - v2_invalidation_receipt_is_loaded_and_superseded
+    - visible_triangle_denominators_equal_south1_5030_south2_8594
+    - every_denominator_row_has_one_terminal_state
+    - zero_representation_invariance_mismatches
+    - v1_scalar_counterexample_is_corrected
+    - every_lookup_valid_or_explicit_rejection
+    - repeated_canonical_outputs_identical
+    - no_forbidden_path_or_dynamic_reference_access
+  promotion_status_if_passed: static_renderer_lookup_feasibility_admitted
+  authorizes_phase_a: false
+  authorizes_phase_b: false
+  authorizes_speed_or_external_accuracy_claim: false
+
+stop_rules:
+  - missing_or_pending_research_artifact
+  - research_review_not_approved
+  - any_forbidden_path_access_attempt_even_when_zero_bytes
+  - config_or_hash_mismatch
+  - v2_receipt_or_token_reuse
+  - denominator_or_identity_drift
+  - representation_invariance_failure
+  - scalar_fallback_or_default_axis
+  - silent_road_or_cluster_selection
+  - unknown_terminal_state
+  - nondeterministic_output
+  - any_failed_gate_freezes_negative_static_feasibility_result
+  - no_method_or_parameter_expansion_after_failure
+
+external_boundary:
+  utfpr_retained_winner: interval_ols_stage_isolated
+  static_result_may_change_utfpr: false
+  static_result_may_trigger_set03: false
+  static_result_may_open_tumtraf_dynamic_data: false
+  h5_rejudgment: forbidden
+
+outputs:
+  geometry_inventory_receipt: data/tests/tumtraf_r2_official_hd_map_axial_geometry_inventory_v3.json
+  static_audit_directory: data/outputs/evidence/tumtraf/r2_official_hd_map_axial_interpolation_v3
+  static_audit: static_audit.json
+  manifest: manifest.json
+  ledger: ledger.json

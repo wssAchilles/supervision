@@ -12,15 +12,17 @@ import secrets
 import sqlite3
 import stat
 import struct
+import sys
 import tempfile
 import zipfile
 import zlib
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path, PurePosixPath
-from types import MappingProxyType
-from typing import TYPE_CHECKING, cast
+from types import MappingProxyType, ModuleType
+from typing import TYPE_CHECKING, Any, cast
 
 if TYPE_CHECKING:
     from ops.evidence.tumtraf_external_validation.axial_heading_static_audit import (
@@ -28,7 +30,6 @@ if TYPE_CHECKING:
         RawInventoryRow,
         TriangleRowId,
         _OfficialScene,
-        _VerifiedStaticInputs,
     )
 
 _STAGE_ID = "tumtraf_r2_official_hd_map_axial_interpolation_v4"
@@ -80,6 +81,8 @@ INVENTORY_KINDS = (
     "axis_attachment",
     "raw_row_weight_pairing",
 )
+_ALLOWED_UNPAIRABLE_REASONS = frozenset({"degenerate_triangle", "nonfinite"})
+_TriangleKey = tuple[str, int, str, int, int]
 
 
 @dataclass(frozen=True)
@@ -151,68 +154,247 @@ class GateReceipt:
     static_candidate_run_authorized: bool = False
 
 
+_MAX_GIT_POINTER_BYTES = 4096
+_MAX_GIT_COMPRESSED_BYTES = 16 * 1024 * 1024
+_MAX_GIT_DECOMPRESSED_BYTES = 64 * 1024 * 1024
+_DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+_FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+
+
+def _read_bounded_descriptor(descriptor: int, limit: int, label: str) -> bytes:
+    metadata = os.fstat(descriptor)
+    if not stat.S_ISREG(metadata.st_mode):
+        raise ValueError(f"{label} must be a regular file")
+    if metadata.st_size > limit:
+        raise ValueError(f"{label} exceeds its byte limit")
+    chunks: list[bytes] = []
+    consumed = 0
+    while chunk := os.read(descriptor, min(1024 * 1024, limit + 1 - consumed)):
+        chunks.append(chunk)
+        consumed += len(chunk)
+        if consumed > limit:
+            raise ValueError(f"{label} exceeds its byte limit")
+    return b"".join(chunks)
+
+
+def _pointer_text(source: bytes, prefix: bytes, label: str) -> str:
+    if (
+        not source.endswith(b"\n")
+        or source.count(b"\n") != 1
+        or b"\r" in source
+        or b"\0" in source
+        or not source.startswith(prefix)
+        or len(source) == len(prefix) + 1
+    ):
+        raise ValueError(f"invalid canonical {label}")
+    return os.fsdecode(source[len(prefix) : -1])
+
+
+def _lexical_absolute(base: Path, value: str) -> Path:
+    candidate = value if os.path.isabs(value) else os.path.join(os.fspath(base), value)
+    return Path(os.path.abspath(candidate))
+
+
+def _same_inode(left: int, right: int) -> bool:
+    left_stat = os.fstat(left)
+    right_stat = os.fstat(right)
+    return (left_stat.st_dev, left_stat.st_ino) == (right_stat.st_dev, right_stat.st_ino)
+
+
 class _LooseGitObjects:
     """Read ordinary loose commit/tree/blob objects without invoking Git."""
 
     def __init__(self, repo_root: Path) -> None:
-        dot_git = repo_root.absolute() / ".git"
-        if dot_git.is_symlink():
-            raise ValueError("Git metadata path cannot be a symbolic link")
-        if dot_git.is_dir():
-            git_dir = dot_git
-        elif dot_git.is_file():
-            line = dot_git.read_text(encoding="utf-8").strip()
-            if "\n" in line or not line.startswith("gitdir: ") or not line[8:]:
-                raise ValueError("invalid Git worktree pointer")
-            candidate = Path(line[8:])
-            git_dir = candidate if candidate.is_absolute() else dot_git.parent / candidate
-        else:
-            raise ValueError("repository has no Git object database")
-        common = git_dir / "commondir"
-        if git_dir.is_symlink() or common.is_symlink():
-            raise ValueError("Git metadata path cannot be a symbolic link")
-        if common.is_file():
-            line = common.read_text(encoding="utf-8").strip()
-            if not line or "\n" in line:
-                raise ValueError("invalid Git common-directory pointer")
-            candidate = Path(line)
-            git_dir = candidate if candidate.is_absolute() else git_dir / candidate
-        self.objects_dir = git_dir.absolute() / "objects"
-        if self.objects_dir.is_symlink() or not self.objects_dir.is_dir():
-            raise ValueError("repository has no loose Git object directory")
-        alternates = self.objects_dir / "info" / "alternates"
-        if alternates.is_symlink() or alternates.exists():
-            raise ValueError("Git object alternates are not supported")
+        self._objects_descriptor = -1
+        root = Path(os.path.abspath(os.fspath(repo_root)))
+        descriptors: list[int] = []
+        try:
+            repository = _open_directory_nofollow(root)
+            descriptors.append(repository)
+            try:
+                dot_git = os.open(".git", _FILE_FLAGS, dir_fd=repository)
+            except OSError as exc:
+                raise ValueError("repository Git metadata must be a no-follow node") from exc
+            descriptors.append(dot_git)
+            dot_git_stat = os.fstat(dot_git)
+
+            if stat.S_ISDIR(dot_git_stat.st_mode):
+                git_directory = os.dup(dot_git)
+                descriptors.append(git_directory)
+                common_directory = os.dup(dot_git)
+                descriptors.append(common_directory)
+                try:
+                    unexpected = os.open("commondir", _FILE_FLAGS, dir_fd=git_directory)
+                except FileNotFoundError:
+                    pass
+                except OSError as exc:
+                    raise ValueError("Git commondir must not be a symbolic link") from exc
+                else:
+                    os.close(unexpected)
+                    raise ValueError("ordinary repositories must not redirect commondir")
+            elif stat.S_ISREG(dot_git_stat.st_mode):
+                gitfile = _read_bounded_descriptor(
+                    dot_git, _MAX_GIT_POINTER_BYTES, "Git worktree pointer"
+                )
+                git_target = _pointer_text(gitfile, b"gitdir: ", "Git worktree pointer")
+                git_path = _lexical_absolute(root, git_target)
+                if git_path.parent.name != "worktrees" or git_path.name in {"", ".", ".."}:
+                    raise ValueError("Git worktree pointer is not a linked-worktree admin path")
+                try:
+                    git_directory = _open_directory_nofollow(git_path)
+                except OSError as exc:
+                    raise ValueError("Git worktree admin path must be no-follow") from exc
+                descriptors.append(git_directory)
+
+                try:
+                    common_file = os.open("commondir", _FILE_FLAGS, dir_fd=git_directory)
+                except OSError as exc:
+                    raise ValueError("linked worktree requires a no-follow commondir file") from exc
+                descriptors.append(common_file)
+                common_source = _read_bounded_descriptor(
+                    common_file, _MAX_GIT_POINTER_BYTES, "Git common-directory pointer"
+                )
+                common_target = _pointer_text(common_source, b"", "Git common-directory pointer")
+                common_path = _lexical_absolute(git_path, common_target)
+                expected_common = git_path.parent.parent
+                if common_target != "../.." or common_path != expected_common:
+                    raise ValueError("invalid Git common-directory relationship")
+                try:
+                    common_directory = _open_directory_nofollow(common_path)
+                except OSError as exc:
+                    raise ValueError("Git common directory must be no-follow") from exc
+                descriptors.append(common_directory)
+
+                try:
+                    worktrees = os.open("worktrees", _DIRECTORY_FLAGS, dir_fd=common_directory)
+                    descriptors.append(worktrees)
+                    contained = os.open(git_path.name, _DIRECTORY_FLAGS, dir_fd=worktrees)
+                    descriptors.append(contained)
+                except OSError as exc:
+                    raise ValueError("invalid Git common-directory containment") from exc
+                if not _same_inode(git_directory, contained):
+                    raise ValueError("invalid Git common-directory containment")
+
+                try:
+                    backlink_file = os.open("gitdir", _FILE_FLAGS, dir_fd=git_directory)
+                except OSError as exc:
+                    raise ValueError(
+                        "linked worktree requires a no-follow gitdir backlink"
+                    ) from exc
+                descriptors.append(backlink_file)
+                backlink_source = _read_bounded_descriptor(
+                    backlink_file, _MAX_GIT_POINTER_BYTES, "Git worktree backlink"
+                )
+                backlink = _pointer_text(backlink_source, b"", "Git worktree backlink")
+                if _lexical_absolute(git_path, backlink) != root / ".git":
+                    raise ValueError("Git worktree backlink differs from repository .git")
+            else:
+                raise ValueError("repository .git must be a directory or regular gitfile")
+
+            try:
+                objects = os.open("objects", _DIRECTORY_FLAGS, dir_fd=common_directory)
+            except OSError as exc:
+                raise ValueError("repository has no no-follow loose Git object directory") from exc
+            descriptors.append(objects)
+            self._reject_alternates(objects)
+            self._objects_descriptor = objects
+            descriptors.remove(objects)
+        except OSError as exc:
+            raise ValueError("Git metadata path contains a symbolic link or invalid node") from exc
+        finally:
+            for descriptor in reversed(descriptors):
+                os.close(descriptor)
+
+    @staticmethod
+    def _reject_alternates(objects: int) -> None:
+        try:
+            info = os.open("info", _DIRECTORY_FLAGS, dir_fd=objects)
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            raise ValueError("Git objects/info must be a no-follow directory") from exc
+        try:
+            try:
+                alternate = os.open("alternates", _FILE_FLAGS, dir_fd=info)
+            except FileNotFoundError:
+                return
+            except OSError as exc:
+                raise ValueError("Git object alternates or symlinks are not supported") from exc
+            else:
+                os.close(alternate)
+                raise ValueError("Git object alternates are not supported")
+        finally:
+            os.close(info)
+
+    def close(self) -> None:
+        if self._objects_descriptor >= 0:
+            os.close(self._objects_descriptor)
+            self._objects_descriptor = -1
+
+    def __enter__(self) -> _LooseGitObjects:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
+
+    def __del__(self) -> None:
+        self.close()
 
     def _read(self, oid: str, expected_type: str) -> bytes:
         if len(oid) != 40 or any(character not in "0123456789abcdef" for character in oid):
             raise ValueError("Git object identity must be a full lowercase SHA1")
-        path = self.objects_dir / oid[:2] / oid[2:]
         # ponytail: loose non-delta objects only; use a mature Git object library if repository GC
         # becomes a supported runtime condition.
-        if not path.is_file():
-            raise ValueError(f"required loose Git object is missing or packed: {oid}")
-        compressed = path.read_bytes()
+        if self._objects_descriptor < 0:
+            raise ValueError("loose Git object reader is closed")
+        try:
+            fanout = os.open(oid[:2], _DIRECTORY_FLAGS, dir_fd=self._objects_descriptor)
+        except OSError as exc:
+            raise ValueError(
+                f"required loose Git fanout is missing or a symbolic link: {oid}"
+            ) from exc
+        try:
+            try:
+                descriptor = os.open(oid[2:], _FILE_FLAGS, dir_fd=fanout)
+            except OSError as exc:
+                raise ValueError(
+                    f"required loose Git object is missing, packed, or a symbolic link: {oid}"
+                ) from exc
+            try:
+                compressed = _read_bounded_descriptor(
+                    descriptor, _MAX_GIT_COMPRESSED_BYTES, "compressed loose Git object"
+                )
+            finally:
+                os.close(descriptor)
+        finally:
+            os.close(fanout)
         decoder = zlib.decompressobj()
         try:
-            raw = decoder.decompress(compressed) + decoder.flush()
+            raw = decoder.decompress(compressed, _MAX_GIT_DECOMPRESSED_BYTES + 1)
+            if len(raw) > _MAX_GIT_DECOMPRESSED_BYTES or decoder.unconsumed_tail:
+                raise ValueError("decompressed loose Git object exceeds its byte limit")
+            raw += decoder.flush(_MAX_GIT_DECOMPRESSED_BYTES + 1 - len(raw))
         except zlib.error as exc:
             raise ValueError("invalid loose Git object compression") from exc
+        if len(raw) > _MAX_GIT_DECOMPRESSED_BYTES:
+            raise ValueError("decompressed loose Git object exceeds its byte limit")
         if not decoder.eof or decoder.unused_data or decoder.unconsumed_tail:
             raise ValueError("invalid loose Git object stream")
         if hashlib.sha1(raw, usedforsecurity=False).hexdigest() != oid:
             raise ValueError("loose Git object hash differs from its identity")
         header, separator, payload = raw.partition(b"\0")
-        if not separator:
-            raise ValueError("loose Git object header is missing")
-        try:
-            kind, size_text = header.decode("ascii").split(" ", 1)
-            size = int(size_text)
-        except (UnicodeDecodeError, ValueError) as exc:
-            raise ValueError("invalid loose Git object header") from exc
-        if kind != expected_type:
-            raise ValueError(f"Git object type is {kind}, expected {expected_type}")
-        if size != len(payload):
+        if not separator or len(header) > 128:
+            raise ValueError("loose Git object canonical header is missing")
+        expected_kind = expected_type.encode("ascii")
+        parts = header.split(b" ")
+        if len(parts) != 2 or parts[0] != expected_kind:
+            raise ValueError("invalid loose Git object canonical header or type")
+        size_text = parts[1]
+        if not size_text or (
+            size_text != b"0" and (size_text[:1] not in b"123456789" or not size_text.isdigit())
+        ):
+            raise ValueError("invalid loose Git object canonical header size")
+        if header != expected_kind + b" " + str(len(payload)).encode("ascii"):
             raise ValueError("loose Git object size differs from its header")
         return payload
 
@@ -222,43 +404,66 @@ class _LooseGitObjects:
             not parts
             or PurePosixPath(relative).is_absolute()
             or any(part in {"", ".", ".."} for part in parts)
+            or "/".join(parts) != relative
         ):
             raise ValueError("Git blob path must be normalized and repository-relative")
         commit = self._read(commit_oid, "commit")
-        first = commit.splitlines()[0].split()
-        if len(first) != 2 or first[0] != b"tree":
-            raise ValueError("Git commit has no canonical tree header")
-        tree_oid = first[1].decode("ascii")
+        headers, separator, _message = commit.partition(b"\n\n")
+        lines = headers.split(b"\n") if separator else []
+        tree_lines = [
+            line
+            for line in lines
+            if line == b"tree" or line.startswith(b"tree ") or line.startswith(b"tree\t")
+        ]
+        if len(tree_lines) != 1 or not lines or tree_lines[0] != lines[0]:
+            raise ValueError("Git commit requires a unique canonical tree header")
+        tree_header = tree_lines[0]
+        tree_oid_bytes = tree_header.removeprefix(b"tree ")
+        if (
+            len(tree_oid_bytes) != 40
+            or any(byte not in b"0123456789abcdef" for byte in tree_oid_bytes)
+            or tree_header != b"tree " + tree_oid_bytes
+        ):
+            raise ValueError("Git commit requires a unique canonical tree header")
+        tree_oid = tree_oid_bytes.decode("ascii")
         for index, part in enumerate(parts):
             entries = self._tree_entries(tree_oid)
-            if part not in entries:
+            name = part.encode("utf-8")
+            if name not in entries:
                 raise ValueError(f"Git path is missing at commit: {relative}")
-            mode, tree_oid = entries[part]
+            mode, tree_oid = entries[name]
             if index < len(parts) - 1 and mode != "40000":
                 raise ValueError(f"Git path component is not a tree: {relative}")
             if index == len(parts) - 1 and mode not in {"100644", "100755"}:
                 raise ValueError(f"Git path is not an ordinary blob: {relative}")
         return self._read(tree_oid, "blob")
 
-    def _tree_entries(self, oid: str) -> dict[str, tuple[str, str]]:
+    def _tree_entries(self, oid: str) -> dict[bytes, tuple[str, str]]:
         payload = self._read(oid, "tree")
-        entries: dict[str, tuple[str, str]] = {}
+        entries: dict[bytes, tuple[str, str]] = {}
         offset = 0
+        previous_key: bytes | None = None
         while offset < len(payload):
             space = payload.find(b" ", offset)
-            nul = payload.find(b"\0", space + 1)
-            if space < 0 or nul < 0 or nul + 21 > len(payload):
+            if space < 0:
                 raise ValueError("invalid loose Git tree object")
-            try:
-                mode = payload[offset:space].decode("ascii")
-                name = payload[space + 1 : nul].decode("utf-8")
-            except UnicodeDecodeError as exc:
-                raise ValueError("invalid Git tree entry encoding") from exc
-            if mode not in {"40000", "100644", "100755"}:
+            nul = payload.find(b"\0", space + 1)
+            if nul < 0 or nul + 21 > len(payload):
+                raise ValueError("invalid loose Git tree object boundary")
+            mode_bytes = payload[offset:space]
+            name = payload[space + 1 : nul]
+            if mode_bytes not in {b"40000", b"100644", b"100755"}:
                 raise ValueError("Git tree contains a symlink, submodule, or unsupported mode")
-            if not name or "/" in name or name in entries:
+            if not name or b"/" in name or name in {b".", b".."} or name in entries:
                 raise ValueError("invalid or duplicate Git tree entry")
-            entries[name] = (mode, payload[nul + 1 : nul + 21].hex())
+            sort_key = name + (b"/" if mode_bytes == b"40000" else b"\0")
+            if previous_key is not None and sort_key <= previous_key:
+                raise ValueError("Git tree entries differ from canonical Git tree order")
+            previous_key = sort_key
+            entries[name] = (
+                mode_bytes.decode("ascii"),
+                payload[nul + 1 : nul + 21].hex(),
+            )
             offset = nul + 21
         return entries
 
@@ -640,8 +845,16 @@ def _load_v4_gate(
 ) -> GateReceipt:
     """Verify the v4 research gate entirely from loose repository Git objects."""
 
+    with _LooseGitObjects(repo_root) as objects:
+        return _load_v4_gate_from_objects(objects, contract, phase_event)
+
+
+def _load_v4_gate_from_objects(
+    objects: _LooseGitObjects,
+    contract: FrozenGateContract,
+    phase_event: Callable[[str], None] | None,
+) -> GateReceipt:
     frozen = contract
-    objects = _LooseGitObjects(repo_root)
     invalidation = objects.blob_at(frozen.gate_commit, frozen.invalidation.path)
     _require_blob(invalidation, frozen.invalidation, "v3 invalidation receipt")
     _validate_v3_invalidation(invalidation)
@@ -805,17 +1018,39 @@ class InventoryResult:
 
 
 class _Rows:
-    def __init__(self) -> None:
-        self._temporary = tempfile.TemporaryDirectory(prefix="tumtraf-v4-preflight-")
-        self.connection = sqlite3.connect(Path(self._temporary.name) / "rows.sqlite3")
-        self.connection.execute(
-            "CREATE TABLE rows (kind TEXT, camera TEXT, row BLOB, "
-            "PRIMARY KEY (kind, camera, row)) WITHOUT ROWID"
+    def __init__(self, scratch_directory: Path | None = None) -> None:
+        descriptor, database_path = tempfile.mkstemp(
+            prefix="tumtraf-v4-preflight-",
+            suffix=".sqlite3",
+            dir=scratch_directory,
         )
+        os.close(descriptor)
+        connection: sqlite3.Connection | None = None
+        linked = True
+        try:
+            connection = sqlite3.connect(database_path)
+            if connection.execute("PRAGMA journal_mode=OFF").fetchone() != ("off",):
+                raise ValueError("SQLite scratch journal mode did not freeze to OFF")
+            connection.execute("PRAGMA temp_store=MEMORY")
+            os.unlink(database_path)
+            linked = False
+            connection.execute(
+                "CREATE TABLE rows (kind TEXT, camera TEXT, row BLOB, "
+                "PRIMARY KEY (kind, camera, row)) WITHOUT ROWID"
+            )
+        except BaseException:
+            if connection is not None:
+                connection.close()
+            if linked:
+                try:
+                    os.unlink(database_path)
+                except FileNotFoundError:
+                    pass
+            raise
+        self.connection = connection
 
     def close(self) -> None:
         self.connection.close()
-        self._temporary.cleanup()
 
     def add(self, kind: str, camera: str, row: Sequence[object]) -> None:
         if kind not in INVENTORY_KINDS:
@@ -861,7 +1096,7 @@ class _Rows:
         )
 
 
-def _triangle_identity(row_id: TriangleRowId) -> tuple[object, ...]:
+def _triangle_identity(row_id: TriangleRowId) -> _TriangleKey:
     return (
         row_id.camera_id,
         row_id.road_id,
@@ -909,7 +1144,7 @@ def _add_raw(
 
 def inventory_from_geometry(
     geometry: GeometryInventory,
-    triangle_attachments: Mapping[TriangleRowId, Sequence[AxisAttachment]],
+    triangle_attachments: Mapping[_TriangleKey, Sequence[AxisAttachment]],
 ) -> InventoryResult:
     rows = _Rows()
     pairable = 0
@@ -922,13 +1157,15 @@ def inventory_from_geometry(
         for triangle in geometry.triangle_rows:
             identity = _triangle_identity(triangle.row_id)
             rows.add("triangle_geometry", triangle.row_id.camera_id, (*identity, triangle.state))
-            attachments = triangle_attachments.get(triangle.row_id)
+            attachments = triangle_attachments.get(identity)
             if attachments is None or len(attachments) != 3:
                 raise ValueError("triangle attachment mapping is incomplete")
             for attachment in attachments:
                 rows.add("axis_attachment", triangle.row_id.camera_id, attachment.identity)
         for raw in geometry.raw_rows:
-            matched, reason = _add_raw(rows, raw, triangle_attachments[raw.row_id.triangle])
+            matched, reason = _add_raw(
+                rows, raw, triangle_attachments[_triangle_identity(raw.row_id.triangle)]
+            )
             if matched:
                 pairable += 1
             else:
@@ -964,9 +1201,27 @@ def inventory_from_geometry(
 
 
 @dataclass(frozen=True)
+class _VerifiedStaticInputs:
+    root: Path
+    paths: Mapping[str, Path]
+    module_bytes: Mapping[str, bytes]
+    map_zip_bytes: bytes
+    calibration_bytes: Mapping[str, bytes]
+
+
+_MODULE_PATHS = MappingProxyType(
+    {
+        "src.utils.detection": PurePosixPath("src/utils/detection.py"),
+        "src.utils.perspective": PurePosixPath("src/utils/perspective.py"),
+        "src.map.hd_map": PurePosixPath("src/map/hd_map.py"),
+    }
+)
+
+
+@dataclass(frozen=True)
 class _V4Scene:
     geometry: _OfficialScene
-    triangle_attachments: Mapping[TriangleRowId, tuple[AxisAttachment, ...]]
+    triangle_attachments: Mapping[_TriangleKey, tuple[AxisAttachment, ...]]
     sample_segment_count: int
 
 
@@ -997,19 +1252,230 @@ def _slot_attachments(
     )
 
 
-def _load_v4_scene(inputs: _VerifiedStaticInputs) -> _V4Scene:
+def _frozen_path(value: object, expected: Path) -> bool:
+    if not isinstance(value, (str, bytes, os.PathLike)):
+        return False
+    return os.path.abspath(os.fsdecode(os.fspath(value))) == os.path.abspath(os.fspath(expected))
+
+
+@contextmanager
+def _verified_dev_kit_modules(
+    inputs: _VerifiedStaticInputs,
+) -> Iterator[tuple[ModuleType, ModuleType]]:
+    if any(name == "src" or name.startswith("src.") for name in sys.modules):
+        raise ValueError("official dev-kit src modules were imported before static verification")
+    if set(inputs.module_bytes) != set(_MODULE_PATHS):
+        raise ValueError("verified parser module population differs from the frozen contract")
+
+    packages = {
+        "src": ModuleType("src"),
+        "src.utils": ModuleType("src.utils"),
+        "src.map": ModuleType("src.map"),
+    }
+    for name, package in packages.items():
+        package.__package__ = name
+        package.__path__ = []  # type: ignore[attr-defined]
+        sys.modules[name] = package
+
+    def load(name: str) -> ModuleType:
+        relative = _MODULE_PATHS[name]
+        path = inputs.root.joinpath(*relative.parts)
+        module = ModuleType(name)
+        module.__file__ = os.fspath(path)
+        module.__package__ = name.rpartition(".")[0]
+        sys.modules[name] = module
+        exec(
+            compile(inputs.module_bytes[name], os.fspath(path), "exec", dont_inherit=True),
+            module.__dict__,
+        )
+        return module
+
+    try:
+        load("src.utils.detection")
+        perspective = load("src.utils.perspective")
+        hd_map = load("src.map.hd_map")
+
+        def verified_zip_file(file: object, *args: Any, **kwargs: Any) -> zipfile.ZipFile:
+            if not _frozen_path(file, inputs.paths["map_archive"]):
+                raise ValueError("official parser requested a path outside the frozen map archive")
+            mode = kwargs.get("mode", args[0] if args else "r")
+            if mode != "r":
+                raise ValueError("official parser may only read the frozen map archive")
+            return zipfile.ZipFile(io.BytesIO(inputs.map_zip_bytes), *args, **kwargs)
+
+        def verified_open(
+            file: object,
+            mode: str = "r",
+            *args: object,
+            **kwargs: object,
+        ) -> io.BytesIO | io.TextIOWrapper:
+            camera = next(
+                (
+                    name
+                    for name in ("south1", "south2")
+                    if _frozen_path(file, inputs.paths[f"{name}_calibration"])
+                ),
+                None,
+            )
+            if camera is None:
+                raise ValueError(
+                    "official parser requested a path outside frozen calibration files"
+                )
+            if mode not in {"r", "rt", "rb"} or args:
+                raise ValueError("official parser may only read a frozen calibration file")
+            source = io.BytesIO(inputs.calibration_bytes[camera])
+            if mode == "rb":
+                if kwargs:
+                    raise ValueError("binary calibration reads do not accept text options")
+                return source
+            allowed = {"encoding", "errors", "newline"}
+            if set(kwargs) - allowed:
+                raise ValueError("unsupported frozen calibration text option")
+            return io.TextIOWrapper(
+                source,
+                encoding=cast(str | None, kwargs.get("encoding")) or "utf-8",
+                errors=cast(str | None, kwargs.get("errors")),
+                newline=cast(str | None, kwargs.get("newline")),
+            )
+
+        hd_map.__dict__["ZipFile"] = verified_zip_file
+        perspective.__dict__["open"] = verified_open
+        yield hd_map, perspective
+    finally:
+        for name in tuple(sys.modules):
+            if name == "src" or name.startswith("src."):
+                sys.modules.pop(name, None)
+
+
+def _geometry_from_verified_modules(
+    inputs: _VerifiedStaticInputs,
+    lanes: Sequence[Any],
+    perspective_module: ModuleType,
+) -> _OfficialScene:
+    import numpy as np
+
     from ops.evidence.tumtraf_external_validation.axial_heading_static_audit import (
-        TriangleRowId,
-        _load_official_scene,
+        _EXPECTED_TRIANGLE_COUNTS,
+        _GRID_RESOLUTION_M,
+        TriangleGeometry,
+        _OfficialScene,
         _paired_lane_triangle_indices,
-        _pinned_dev_kit_modules,
+        _snap_to_grid,
+        _structural_strip_keys,
         _visible_sections,
     )
 
-    geometry = _load_official_scene(inputs)
-    attachments: dict[TriangleRowId, tuple[AxisAttachment, ...]] = {}
-    with _pinned_dev_kit_modules(inputs.root) as (hd_map, perspective_module):
+    if len(lanes) != 1806:
+        raise ValueError("official static loaded section count differs from 1806")
+    structural_keys = _structural_strip_keys(lanes)
+    if len(structural_keys) != 10954:
+        raise ValueError("official structural strip count differs from 10954")
+    triangles: list[TriangleGeometry] = []
+    bounds: dict[str, tuple[int, int, int, int]] = {}
+    origins: dict[str, tuple[float, float]] = {}
+    extents: dict[str, tuple[float, float, float, float]] = {}
+    for camera in ("south1", "south2"):
+        perspective = perspective_module.parse_perspective(
+            os.fspath(inputs.paths[f"{camera}_calibration"])
+        )
+        if perspective is None:
+            raise ValueError("official calibration parser returned no perspective")
+        visible = _visible_sections(lanes, perspective)
+        corners = np.concatenate([section.aabb for section in visible])
+        placeholder = np.zeros(2)
+        grid_min = _snap_to_grid(
+            np.min(corners, axis=0),
+            force_inside=False,
+            grid_min=placeholder,
+            grid_max=placeholder,
+        )
+        grid_max = _snap_to_grid(
+            np.max(corners, axis=0),
+            force_inside=False,
+            grid_min=placeholder,
+            grid_max=placeholder,
+        )
+        grid_size = np.rint((grid_max - grid_min) / _GRID_RESOLUTION_M).astype(int) + np.ones(
+            2, dtype=int
+        )
+        bounds[camera] = (0, int(grid_size[0] - 1), 0, int(grid_size[1] - 1))
+        origins[camera] = (float(grid_min[0]), float(grid_min[1]))
+        extents[camera] = (
+            float(grid_min[0]),
+            float(grid_min[1]),
+            float(grid_max[0]),
+            float(grid_max[1]),
+        )
+        for section in visible:
+            for strip, sample, triangle_index, half in _paired_lane_triangle_indices(section.lanes):
+                previous_lane = section.lanes[strip]
+                lane = section.lanes[strip + 1]
+                triangle_values = (
+                    (lane[sample - 1], lane[sample], previous_lane[sample - 1]),
+                    (previous_lane[sample - 1], lane[sample], previous_lane[sample]),
+                )
+                vertices = triangle_values[half]
+                vertex_array = np.asarray(vertices)
+                snapped_min = _snap_to_grid(
+                    np.min(vertex_array, axis=0),
+                    force_inside=True,
+                    grid_min=grid_min,
+                    grid_max=grid_max,
+                )
+                snapped_max = _snap_to_grid(
+                    np.max(vertex_array, axis=0),
+                    force_inside=True,
+                    grid_min=grid_min,
+                    grid_max=grid_max,
+                )
+                snapped_size = np.rint((snapped_max - snapped_min) / _GRID_RESOLUTION_M).astype(
+                    int
+                ) + np.ones(2, dtype=int)
+                start = ((snapped_min - grid_min) / _GRID_RESOLUTION_M + 0.5).astype(int)
+                triangles.append(
+                    TriangleGeometry(
+                        camera_id=camera,
+                        road_id=int(section.id[0]),
+                        lane_section_s=float(section.id[1]),
+                        strip_index=strip,
+                        triangle_index=triangle_index,
+                        vertices_m=tuple(
+                            (float(vertex[0]), float(vertex[1])) for vertex in vertices
+                        ),
+                        grid_extent=(
+                            int(start[0]),
+                            int(start[0] + snapped_size[0] - 1),
+                            int(start[1]),
+                            int(start[1] + snapped_size[1] - 1),
+                        ),
+                    )
+                )
+        if (
+            sum(triangle.camera_id == camera for triangle in triangles)
+            != _EXPECTED_TRIANGLE_COUNTS[camera]
+        ):
+            raise ValueError(f"official visible triangle count differs for {camera}")
+    return _OfficialScene(
+        triangles=tuple(triangles),
+        camera_grid_bounds=MappingProxyType(bounds),
+        camera_grid_origin_m=MappingProxyType(origins),
+        loaded_section_count=len(lanes),
+        structural_strip_count=len(structural_keys),
+        grid_extents_m=MappingProxyType(extents),
+    )
+
+
+def _load_v4_scene(inputs: _VerifiedStaticInputs) -> _V4Scene:
+    from ops.evidence.tumtraf_external_validation.axial_heading_static_audit import (
+        TriangleRowId,
+        _paired_lane_triangle_indices,
+        _visible_sections,
+    )
+
+    attachments: dict[_TriangleKey, tuple[AxisAttachment, ...]] = {}
+    with _verified_dev_kit_modules(inputs) as (hd_map, perspective_module):
         lanes = hd_map.load_map_for_local_frame("s110_base", zero_plane=True)
+        geometry = _geometry_from_verified_modules(inputs, lanes, perspective_module)
         sample_segments = sum(
             max(0, len(lane) - 1) for section in lanes for lane in section.lanes[1:]
         )
@@ -1027,12 +1493,13 @@ def _load_v4_scene(inputs: _VerifiedStaticInputs) -> _V4Scene:
                     section.lanes
                 ):
                     row_id = TriangleRowId(camera, road_id, lane_section_s, strip, triangle_index)
-                    if row_id in attachments:
+                    key = _triangle_identity(row_id)
+                    if key in attachments:
                         raise ValueError("duplicate v4 triangle attachment identity")
-                    attachments[row_id] = _slot_attachments(
+                    attachments[key] = _slot_attachments(
                         road_id, lane_section_s, section.lanes, strip, sample, half
                     )
-    if set(attachments) != {triangle.row_id for triangle in geometry.triangles}:
+    if set(attachments) != {_triangle_identity(triangle.row_id) for triangle in geometry.triangles}:
         raise ValueError("axis attachment population differs from visible triangle geometry")
     return _V4Scene(geometry, attachments, sample_segments)
 
@@ -1059,6 +1526,41 @@ _SOFTWARE_FILES = {
         "63fb7c72f2087690e681abd9ef86be661167d0c486f6be81809d987ce8a81e32",
     ),
 }
+_MAP_ARCHIVE_FILE = (
+    "src/map/map.zip",
+    6_802_813,
+    "ac87c3c67d99b7c24e9194b2d884e6501e401cc7",
+    "08a90aee654aadcdca6b60e3876aaa55b1130d0502d92c1517ccec6b1497db91",
+)
+_LANE_SAMPLES_FILE = (
+    "src/map/map.zip!lane_samples.json",
+    47_960_649,
+    "c0bcee6c52a5e8256d89ac27fe30a03c8680c9e05752d7dd1e25a6995cce3ecd",
+)
+_CALIBRATION_FILES = MappingProxyType(
+    {
+        "south1": (
+            "calib/s110_camera_basler_south1_8mm.json",
+            2455,
+            "08fe0ec9e8303c3510f3b232f3b91765a7a143f6",
+            "39aff2b1716e9bd22bbc6fcac94aadfd45144243e5860b47eb68aebb78dc8f1a",
+        ),
+        "south2": (
+            "calib/s110_camera_basler_south2_8mm.json",
+            2862,
+            "0eb86ee1e9d7bc5aaecad7a5f39506046f2051dc",
+            "2de9d5f7a859e71448a05693a1666275206a04bdfe81eb6cc81dc3f3ddb0bab5",
+        ),
+    }
+)
+_OFFICIAL_STATIC_INPUT_SHA256 = MappingProxyType(
+    {
+        **{path: values[2] for path, values in _SOFTWARE_FILES.items()},
+        _MAP_ARCHIVE_FILE[0]: _MAP_ARCHIVE_FILE[3],
+        _LANE_SAMPLES_FILE[0]: _LANE_SAMPLES_FILE[2],
+        **{values[0]: values[3] for values in _CALIBRATION_FILES.values()},
+    }
+)
 
 
 def _open_directory_nofollow(path: Path) -> int:
@@ -1126,6 +1628,8 @@ def _verify_v4_dev_kit(dev_kit_root: Path) -> _VerifiedStaticInputs:
     ):
         raise ValueError("static input dev-kit Git HEAD differs from the pinned commit")
     paths: dict[str, Path] = {}
+    module_names = {os.fspath(path): name for name, path in _MODULE_PATHS.items()}
+    module_bytes: dict[str, bytes] = {}
     for relative, (size, blob, digest) in _SOFTWARE_FILES.items():
         source = _read_nofollow(root, PurePosixPath(relative))
         actual_blob = hashlib.sha1(
@@ -1136,16 +1640,19 @@ def _verify_v4_dev_kit(dev_kit_root: Path) -> _VerifiedStaticInputs:
             raise ValueError(f"official source identity differs for {relative}")
         if relative == "src/map/hd_map.py":
             paths["map_code"] = root.joinpath(*PurePosixPath(relative).parts)
+        if relative in module_names:
+            module_bytes[module_names[relative]] = source
 
-    archive = _read_nofollow(root, PurePosixPath("src/map/map.zip"))
+    archive_relative, archive_size, archive_blob, archive_digest = _MAP_ARCHIVE_FILE
+    archive = _read_nofollow(root, PurePosixPath(archive_relative))
     if (
-        len(archive) != 6_802_813
+        len(archive) != archive_size
         or hashlib.sha1(
             b"blob " + str(len(archive)).encode("ascii") + b"\0" + archive,
             usedforsecurity=False,
         ).hexdigest()
-        != "ac87c3c67d99b7c24e9194b2d884e6501e401cc7"
-        or _sha256(archive) != "08a90aee654aadcdca6b60e3876aaa55b1130d0502d92c1517ccec6b1497db91"
+        != archive_blob
+        or _sha256(archive) != archive_digest
     ):
         raise ValueError("official map archive identity differs")
     try:
@@ -1156,28 +1663,12 @@ def _verify_v4_dev_kit(dev_kit_root: Path) -> _VerifiedStaticInputs:
             lane_samples = container.read(info)
     except zipfile.BadZipFile as exc:
         raise ValueError("official map archive is invalid") from exc
-    if (
-        info.file_size != 47_960_649
-        or _sha256(lane_samples)
-        != "c0bcee6c52a5e8256d89ac27fe30a03c8680c9e05752d7dd1e25a6995cce3ecd"
-    ):
+    _lane_path, lane_size, lane_digest = _LANE_SAMPLES_FILE
+    if info.file_size != lane_size or _sha256(lane_samples) != lane_digest:
         raise ValueError("official lane sample identity differs")
-    paths["map_archive"] = root / "src/map/map.zip"
-    calibrations = {
-        "south1": (
-            "calib/s110_camera_basler_south1_8mm.json",
-            2455,
-            "08fe0ec9e8303c3510f3b232f3b91765a7a143f6",
-            "39aff2b1716e9bd22bbc6fcac94aadfd45144243e5860b47eb68aebb78dc8f1a",
-        ),
-        "south2": (
-            "calib/s110_camera_basler_south2_8mm.json",
-            2862,
-            "0eb86ee1e9d7bc5aaecad7a5f39506046f2051dc",
-            "2de9d5f7a859e71448a05693a1666275206a04bdfe81eb6cc81dc3f3ddb0bab5",
-        ),
-    }
-    for camera, (relative, size, blob, digest) in calibrations.items():
+    paths["map_archive"] = root.joinpath(*PurePosixPath(archive_relative).parts)
+    calibration_bytes: dict[str, bytes] = {}
+    for camera, (relative, size, blob, digest) in _CALIBRATION_FILES.items():
         source = _read_nofollow(root, PurePosixPath(relative))
         actual_blob = hashlib.sha1(
             b"blob " + str(len(source)).encode("ascii") + b"\0" + source,
@@ -1186,7 +1677,14 @@ def _verify_v4_dev_kit(dev_kit_root: Path) -> _VerifiedStaticInputs:
         if len(source) != size or actual_blob != blob or _sha256(source) != digest:
             raise ValueError(f"official calibration identity differs for {camera}")
         paths[f"{camera}_calibration"] = root.joinpath(*PurePosixPath(relative).parts)
-    return axial_heading_static_audit._VerifiedStaticInputs(root, MappingProxyType(paths))
+        calibration_bytes[camera] = source
+    return _VerifiedStaticInputs(
+        root=root,
+        paths=MappingProxyType(paths),
+        module_bytes=MappingProxyType(module_bytes),
+        map_zip_bytes=archive,
+        calibration_bytes=MappingProxyType(calibration_bytes),
+    )
 
 
 def _stream_scene_inventory(scene: _V4Scene) -> InventoryResult:
@@ -1219,7 +1717,7 @@ def _stream_scene_inventory(scene: _V4Scene) -> InventoryResult:
                 [_binary64_bits(value) for value in vertex] for vertex in triangle.vertices_m
             ]
             rows.add("triangle_geometry", camera, (*identity, vertices, row.state))
-            attachments = scene.triangle_attachments[row.row_id]
+            attachments = scene.triangle_attachments[_triangle_identity(row.row_id)]
             for attachment in attachments:
                 rows.add("axis_attachment", camera, attachment.identity)
             for raw in raw_rows:
@@ -1257,9 +1755,11 @@ def _stream_scene_inventory(scene: _V4Scene) -> InventoryResult:
 
 def _write_receipt(path: Path, payload: object) -> None:
     source = canonical_json_bytes(payload)
-    directory = _open_directory_nofollow(path.parent)
     temporary = f".{path.name}.{secrets.token_hex(12)}.part"
+    directory = _open_directory_nofollow(path.parent)
     descriptor = -1
+    temporary_present = False
+    post_link_cleanup_attempted = False
     try:
         descriptor = os.open(
             temporary,
@@ -1267,6 +1767,7 @@ def _write_receipt(path: Path, payload: object) -> None:
             0o644,
             dir_fd=directory,
         )
+        temporary_present = True
         view = memoryview(source)
         while view:
             written = os.write(descriptor, view)
@@ -1283,20 +1784,110 @@ def _write_receipt(path: Path, payload: object) -> None:
             dst_dir_fd=directory,
             follow_symlinks=False,
         )
-        os.fsync(directory)
-    finally:
-        if descriptor >= 0:
-            os.close(descriptor)
         try:
             os.unlink(temporary, dir_fd=directory)
-        except FileNotFoundError:
-            pass
-        os.close(directory)
+        except BaseException:
+            post_link_cleanup_attempted = True
+            try:
+                os.unlink(temporary, dir_fd=directory)
+            except BaseException:
+                for _attempt in range(2):
+                    try:
+                        os.unlink(path.name, dir_fd=directory)
+                    except BaseException:
+                        continue
+                    break
+            else:
+                temporary_present = False
+            try:
+                os.fsync(directory)
+            except OSError:
+                pass
+            raise
+        temporary_present = False
+        os.fsync(directory)
+    finally:
+        try:
+            if descriptor >= 0:
+                os.close(descriptor)
+        finally:
+            try:
+                if temporary_present and not post_link_cleanup_attempted:
+                    try:
+                        os.unlink(temporary, dir_fd=directory)
+                    except OSError:
+                        pass
+                    else:
+                        try:
+                            os.fsync(directory)
+                        except OSError:
+                            pass
+            finally:
+                os.close(directory)
+
+
+def _validate_receipt_inventory(inventory: InventoryResult) -> None:
+    expected_kinds = set(INVENTORY_KINDS)
+    if (
+        set(inventory.pooled) != expected_kinds
+        or set(inventory.per_camera)
+        != {
+            "south1",
+            "south2",
+        }
+        or any(set(kinds) != expected_kinds for kinds in inventory.per_camera.values())
+    ):
+        raise ValueError("receipt inventory keys differ from the frozen contract")
+
+    count_hashes = [
+        *inventory.pooled.values(),
+        *(value for kinds in inventory.per_camera.values() for value in kinds.values()),
+    ]
+    if any(
+        type(value.count) is not int
+        or value.count < 0
+        or not isinstance(value.sha256, str)
+        or len(value.sha256) != 64
+        or any(character not in "0123456789abcdef" for character in value.sha256)
+        for value in count_hashes
+    ):
+        raise ValueError("receipt inventory count or SHA256 is invalid")
+    summary_counts = (
+        inventory.pairable_raw_count,
+        inventory.unpairable_raw_count,
+        inventory.raw_row_weight_pairing_count,
+    )
+    if any(type(value) is not int or value < 0 for value in summary_counts):
+        raise ValueError("receipt inventory count is invalid")
+    reasons = inventory.unpairable_reason_counts
+    if not set(reasons).issubset(_ALLOWED_UNPAIRABLE_REASONS):
+        raise ValueError("receipt unpairable reason differs from the raw producer contract")
+    if (
+        list(reasons) != sorted(reasons)
+        or any(not isinstance(key, str) or not key for key in reasons)
+        or any(type(value) is not int or value <= 0 for value in reasons.values())
+    ):
+        raise ValueError("receipt unpairable reason key or count is invalid")
+
+    if (
+        inventory.pairable_raw_count + inventory.unpairable_raw_count
+        != inventory.pooled["raw_geometry"].count
+    ):
+        raise ValueError("receipt raw geometry partition does not match the pooled denominator")
+    expected_pairings = 3 * inventory.pairable_raw_count
+    if (
+        inventory.raw_row_weight_pairing_count != expected_pairings
+        or inventory.pooled["raw_row_weight_pairing"].count != expected_pairings
+    ):
+        raise ValueError("receipt weight pairing count differs from the frozen contract")
+    if sum(reasons.values()) != inventory.unpairable_raw_count:
+        raise ValueError("receipt unpairable reason counts do not exhaust the partition")
 
 
 def _receipt_payload(
     gate: GateReceipt, scene: _V4Scene, inventory: InventoryResult
 ) -> dict[str, object]:
+    _validate_receipt_inventory(inventory)
     return {
         "schema_version": 1,
         "artifact_kind": "tumtraf_axial_interpolation_provenance_preflight_receipt",
@@ -1313,6 +1904,7 @@ def _receipt_payload(
         },
         "official_static_inputs": {
             "dev_kit_commit": _PINNED_DEV_KIT_COMMIT,
+            "sha256": dict(_OFFICIAL_STATIC_INPUT_SHA256),
             "source_identities_reverified_before_parse": True,
             "source_identities_reverified_after_parse": True,
             "dynamic_or_reference_access": False,
@@ -1356,8 +1948,9 @@ def _run_provenance_preflight(
     dev_kit_root: Path,
     *,
     contract: FrozenGateContract,
+    phase_event: Callable[[str], None] | None = None,
 ) -> Path:
-    gate = _load_v4_gate(repo_root, contract=contract)
+    gate = _load_v4_gate(repo_root, contract=contract, phase_event=phase_event)
     inputs = _verify_v4_dev_kit(dev_kit_root)
     try:
         scene = _load_v4_scene(inputs)

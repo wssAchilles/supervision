@@ -1,0 +1,80 @@
+{
+  "schema_version": 1,
+  "artifact_kind": "tumtraf_algorithm_stage_research_gate_rejection",
+  "receipt_id": "tumtraf_r2_planar_vector_interval_ols_research_gate_rejection_v1",
+  "stage_id": "tumtraf_r2_planar_vector_interval_ols_v1",
+  "adjudicated_at": "2026-07-22",
+  "reviewed_artifact_commit": "b7eb4301fb5caa30fc046dc5ccc8316320ac8d4c",
+  "review_status": "rejected_before_implementation",
+  "primary_blocker": "external_dataset_role_conflict",
+  "reviewed_artifacts": [
+    {
+      "path": "data/tests/tumtraf_r2_planar_vector_interval_ols_v1.yaml",
+      "size_bytes": 4688,
+      "sha256": "c6a3b66bad27679d0667d6de2b1df045113831bc3b78ed9b247d5da83733626c"
+    },
+    {
+      "path": "docs/superpowers/evidence/tumtraf_r2_planar_vector_interval_ols_v1/idea_to_code_matrix.md",
+      "size_bytes": 8481,
+      "sha256": "c4bf7e45791906dbcafd049a234da00ad4bf4fac6aa0f207f74c144a45fb8414"
+    },
+    {
+      "path": "docs/superpowers/evidence/tumtraf_r2_planar_vector_interval_ols_v1/literature_review.md",
+      "size_bytes": 12452,
+      "sha256": "5cbe2627493eecdcc085132b8cceef3b023e1d95ba3797f5317037d7974acd62"
+    },
+    {
+      "path": "docs/superpowers/evidence/tumtraf_r2_planar_vector_interval_ols_v1/preregistration.yaml",
+      "size_bytes": 15073,
+      "sha256": "c882f93ac136505336a19bc33b52dd92bb3ab2184695961ce43fc1166ae93cb8"
+    }
+  ],
+  "independent_reviews": [
+    {
+      "review_kind": "specification_and_contract",
+      "critical_findings": 1,
+      "important_findings": 4,
+      "result": "failed"
+    },
+    {
+      "review_kind": "mathematical_and_statistical",
+      "critical_findings": 0,
+      "important_findings": 7,
+      "result": "failed"
+    },
+    {
+      "review_kind": "source_license_and_data_boundary",
+      "critical_findings": 0,
+      "important_findings": 5,
+      "result": "failed"
+    }
+  ],
+  "authorization": {
+    "implementation_authorized": false,
+    "synthetic_tests_authorized": false,
+    "provenance_static_preflight_authorized": false,
+    "phase_a_camera_access_authorized": false,
+    "phase_b_reference_access_authorized": false,
+    "speed_evaluation_authorized": false,
+    "same_namespace_rework_authorized": false
+  },
+  "data_boundary": {
+    "tumtraf_dataset_bytes_accessed_by_gate": false,
+    "utfpr_set03_or_locked_test_accessed_by_gate": false,
+    "original_assets_modified": false,
+    "drive_existing_original_objects_modified": false
+  },
+  "retained_winner": {
+    "candidate_id": "interval_ols_stage_isolated",
+    "changed": false,
+    "external_feedback_into_utfpr": false
+  },
+  "disposition": {
+    "stage_status": "rejected_before_implementation",
+    "negative_gate_record_preserved": true,
+    "required_successor": "new_utfpr_set01_stage_with_independent_research_gate",
+    "set03_triggered": false,
+    "tumtraf_phase_a_triggered": false,
+    "tumtraf_phase_b_triggered": false
+  }
+}

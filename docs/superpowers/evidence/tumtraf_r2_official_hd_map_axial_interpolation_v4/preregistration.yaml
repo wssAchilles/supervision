@@ -70,6 +70,22 @@ research_gate:
     required: true
     exact_fields:
       - argv
+      - collector_argv
+      - collector_producer_scope
+      - collector_probe_argv
+      - collector_probe_pid
+      - collector_probe_exit_code
+      - collector_probe_deny_observed
+      - collector_probe_excluded_from_formal_count
+      - capture_started_at_utc
+      - formal_window_started_at_utc
+      - formal_window_ended_at_utc
+      - capture_ended_at_utc
+      - formal_subject_pids
+      - raw_event_count
+      - formal_attributed_deny_event_count
+      - prior_inadmissible_attempts_disclosed
+      - prior_inadmissible_attempts_used_as_evidence
       - cwd
       - reviewed_commit
       - sandbox_profile_path
@@ -82,7 +98,23 @@ research_gate:
       - combined_log_size_bytes
       - combined_log_sha256
       - forbidden_attempt_count
-    argv: exact_argv_list
+    argv: four_formal_command_argv_lists_in_index_order
+    collector_argv: exact_log_stream_argv
+    collector_producer_scope: exact_sorted_kernel_sandboxd_list
+    collector_probe_argv: exact_sandbox_denied_etc_hosts_argv
+    collector_probe_pid: positive_integer_matching_probe_result_and_attributed_deny
+    collector_probe_exit_code: nonzero_integer
+    collector_probe_deny_observed: true
+    collector_probe_excluded_from_formal_count: true
+    capture_started_at_utc: strict_utc_timestamp_before_probe
+    formal_window_started_at_utc: strict_utc_timestamp_after_successful_probe
+    formal_window_ended_at_utc: strict_utc_timestamp_after_all_formal_commands
+    capture_ended_at_utc: strict_utc_timestamp_after_formal_window
+    formal_subject_pids: four_positive_integers_matching_command_results
+    raw_event_count: positive_integer
+    formal_attributed_deny_event_count: 0
+    prior_inadmissible_attempts_disclosed: true
+    prior_inadmissible_attempts_used_as_evidence: false
     cwd: exact_absolute_worktree_path
     reviewed_commit: reviewed_four_artifact_commit
     sandbox_profile_path: data/tests/tumtraf_r2_official_hd_map_axial_interpolation_access_audit_profile_v4.sb
@@ -96,6 +128,8 @@ research_gate:
     combined_log_sha256: lowercase_sha256
     forbidden_attempt_count: 0
     data_boundary_booleans_alone_are_proof: false
+    empty_collector_output_is_success: false
+    collector_probe_asset_role: non_scientific_operating_system_file
   current_authorization: all_implementation_preflight_static_dynamic_permissions_false
 
 gate_loader_order:

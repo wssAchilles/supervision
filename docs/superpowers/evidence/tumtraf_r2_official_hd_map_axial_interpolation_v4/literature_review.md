@@ -193,7 +193,11 @@ Before any `dev_kit_root` operation, the loader must use repository Git blobs on
 order the v3 invalidation, the four v4 artifact hashes/reviewed commit, then the exact review
 receipt and its access audit. The receipt binds exact argv, cwd, reviewed commit, sandbox-profile
 hash, allowed roots, denied subpaths, subprocess coverage, combined-log hash and zero forbidden
-attempts. On phase-one failure, external path-operation and subprocess-call counts are both zero.
+attempts. A live kernel/sandboxd collector must first observe an attributed deny from a
+non-scientific `/etc/hosts` probe; an empty or unhealthy collector fails closed. Formal deny counts
+are then attributed by the four `/bin/cat` subject PIDs, and every earlier inadmissible audit attempt
+is disclosed but excluded from evidence. On phase-one failure, external path-operation and
+subprocess-call counts are both zero.
 Only then may the guarded `stat/lstat/open/hash/resolve/readlink/scandir/listdir/glob/walk/extract/
 parse/subprocess` surface reach the dev kit; an injected sentinel is the fixed RED test.
 

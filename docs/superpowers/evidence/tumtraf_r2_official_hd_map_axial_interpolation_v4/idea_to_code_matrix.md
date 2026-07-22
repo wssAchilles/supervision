@@ -104,7 +104,10 @@ The loader first uses repository Git blobs only: v3 invalidation, then four v4 h
 commit, then exact receipt authorization and access audit. Any failure leaves external path and
 subprocess counts at zero; only success permits dev-kit operations. The receipt binds exact
 argv/cwd/commit, sandbox profile hash, allowed roots, denied subpaths, subprocess coverage,
-combined log hash and zero forbidden attempts. Data-boundary booleans alone are not proof.
+combined log hash and zero forbidden attempts. The live kernel/sandboxd collector must first
+attribute a deny to a non-scientific `/etc/hosts` probe, while the formal count is attributed only
+to the four reviewed-file subject PIDs; empty collection fails closed and prior inadmissible audit
+attempts are disclosed but never used as evidence. Data-boundary booleans alone are not proof.
 
 Source history is explicit: the pinned `LICENSE`, `hd_map.py`, `detection.py` and
 `perspective.py` Git blobs were verified read-only; map.zip/lane/calibration bytes were not opened

@@ -104,36 +104,76 @@ repository, benchmark, or metadata as stated below. No parameter is copied from 
   map code `41030479...25e7cc`, map archive `08a90aee...97db91`, lane samples
   `c0bcee6c...e3ecd`, South1 `39aff2b...8f1a`, South2 `2de9d5f...0bab5`;
   1,806 valid sections, 10,954 structural strip keys, and visible triangles 5,030/8,594.
+- Frozen source identities are `src/map/hd_map.py`, `src/map/map.zip` (6,802,813 bytes;
+  sole member `lane_samples.json`, 47,960,649 uncompressed bytes), and the South1/South2
+  calibration JSON files (2,455/2,862 bytes). These are metadata copied from the prior receipt,
+  not bytes reopened during this review.
+- The parser execution closure is also frozen by path, Git blob, and byte size: `src/map/hd_map.py`
+  (`6629a994...`, 16,747 bytes), `src/utils/detection.py` (`91d5ce04...`, 17,747 bytes),
+  and `src/utils/perspective.py` (`134b6f86...`, 10,645 bytes). These are source identities
+  required for a future static preflight, not newly opened dynamic or dataset assets.
 
-### TUMTraf benchmark and Lanelet2 repository
+### TUMTraf benchmark
 
-- Category: `public_benchmark` / `official_implementation`
-- TUMTraf benchmark: Zimmer et al., ITSC 2023, DOI
+- Category: `public_benchmark`
+- Zimmer et al., "TUMTraf Intersection Dataset," ITSC 2023, DOI
   [10.1109/ITSC57777.2023.10422289](https://doi.org/10.1109/ITSC57777.2023.10422289).
-- Lanelet2 repository: [FZI Lanelet2](https://github.com/fzi-forschungszentrum-informatik/Lanelet2),
-  BSD-3-Clause; no dependency is added.
-- Neither source supplies a v3 speed truth or camera-specific threshold.
+- Access: peer-reviewed metadata and official dataset/dev-kit repository available.
+- License: official repository identifies dataset assets as CC-BY-NC-ND-4.0; no bytes are
+  copied or redistributed by v3.
+- Boundary: the benchmark does not provide a v3 camera-specific threshold or authorize dynamic
+  data use in this static stage.
 
-### Mature engineering practice
+### Lanelet2 repository
+
+- Category: `official_implementation`
+- Repository: [FZI Lanelet2](https://github.com/fzi-forschungszentrum-informatik/Lanelet2),
+  pinned review commit `ae39c8d673264afac2339c4f0252df53a7ba82dd`.
+- Access: repository source and documentation available.
+- License: BSD-3-Clause; no dependency or source is copied.
+- Boundary: used only to support the lane-level geometry boundary, not a unique route or speed
+  truth claim.
+
+### NumPy
 
 - Category: `mature_engineering_practice`
-- NumPy/stdlib (BSD-3-Clause/Python): use `fsum`, `hypot`, finite checks, and deterministic
-  serialization already available in the repository; no new dependency.
-- SciPy `circmean` (BSD-3-Clause): only a synthetic doubled-angle oracle; it is not used for
-  weighted production rendering and is undefined as a fallback at zero resultant.
-- Higham, *Accuracy and Stability of Numerical Algorithms*, 2nd ed., SIAM 2002, DOI
-  [10.1137/1.9780898718027](https://doi.org/10.1137/1.9780898718027): informs the decision not
-  to invent a positive runtime threshold without a completed operation-level error budget.
+- Project: [numpy/numpy](https://github.com/numpy/numpy); locked Python 3.11 environment uses
+  2.4.6. Access: installed package, source and documentation available. License: BSD-3-Clause.
+- Reuse: existing finite-array and tensor operations only; no new dependency or parameter.
+
+### Python standard library
+
+- Category: `mature_engineering_practice`
+- Source: [Python 3.11 math documentation](https://docs.python.org/3.11/library/math.html),
+  including `fsum` and `hypot`. Access: full documentation and installed runtime available.
+- License: Python Software Foundation License. Reuse: existing deterministic arithmetic helpers.
+
+### SciPy
+
+- Category: `mature_engineering_practice`
+- Project: [scipy/scipy](https://github.com/scipy/scipy); locked Python 3.11 environment uses
+  1.17.1. Access: installed package, source and documentation available. License: BSD-3-Clause.
+- Reuse: `circmean` may be a synthetic doubled-angle oracle only; it is not the weighted
+  renderer and is never a zero-resultant fallback.
+
+### Higham (2002)
+
+- Category: `mature_engineering_practice`
+- Nicholas J. Higham, *Accuracy and Stability of Numerical Algorithms*, 2nd ed., SIAM 2002,
+  DOI [10.1137/1.9780898718027](https://doi.org/10.1137/1.9780898718027).
+- Access: publisher metadata and limited preview available; full text was not used.
+- License/reuse: copyrighted reference, no text or code copied. It supports the boundary that
+  v3 cannot invent a positive runtime threshold without an operation-level error budget.
 
 ## 5. Idea-to-Project Compatibility Audit
 
-| External idea | Camera/FPS/truth/covariance compatibility | v3 decision |
-|---|---|---|
-| p-axial double-angle resultant | Static orientation only; no FPS, truth, or covariance semantics | Reuse algebra, no paper parameters |
-| orientation tensor | Unoriented geometry; not world covariance or speed sigma | Use as synthetic oracle only |
-| multi-hypothesis map matching | Static map ambiguity, no dynamic disambiguation | Reject multiple road/cluster identities |
-| official HD-map raster/lookup | Pinned bytes and static FOV only | Reuse fixed semantics and hashes |
-| SciPy/NumPy | Python 3.11 numeric behavior; platform bytes recorded | Reuse existing dependencies only |
+| External idea | Camera perspective | FPS/time | Truth and physical measurement window | Covariance semantics | v3 decision |
+|---|---|---|---|---|---|
+| p-axial double-angle resultant | No camera model; compatible only as static axis algebra | N/A | N/A; no truth or measurement window enters | N/A | Reuse algebra, no paper parameters |
+| orientation tensor | No roadside-camera guarantee | N/A | N/A | Coherence is not world covariance or speed sigma | Synthetic oracle only |
+| multi-hypothesis map matching | General vehicle localization differs from fixed roadside view | N/A | N/A; no reference-based disambiguation | Probability model not transferred | Reject multiple road/cluster identities |
+| official HD-map raster/lookup | Exact South1/South2 static FOV and calibration metadata | N/A | N/A; static geometry has no physical speed window | No covariance output | Reuse pinned semantics and hashes |
+| SciPy/NumPy/Python | Numeric runtime only | N/A | N/A | No covariance model | Reuse existing dependencies only |
 
 ## 6. Existing-Code Audit and License Decision
 
@@ -144,6 +184,13 @@ provenance orchestration in `axial_heading_static_audit.py`, and synthetic tests
 dynamic projection or speed estimation. The v3 implementation reuses these modules and only
 changes the versioned gate/config bindings after approval. The UTFPR locked-test harness now
 uses `_LANES`/`_MATRIX` synthetic bytes and never opens the forbidden Set03 path.
+
+The project implementation baseline is commit
+`4167d73eb577834a0950779915033d395678116b`; it is distinct from the official dev-kit commit
+`efa1963dd64277ac9de9251e449bdc1f47e765b1`. A future geometry preflight must verify the
+frozen static paths, sizes and hashes immediately before parsing and reverify them after parsing;
+the parser may not substitute another path. This is a reproducibility check for a clean immutable
+checkout, not a claim of an adversarially atomic filesystem snapshot.
 
 No external source code is copied. TUMTraf map bytes are never committed, uploaded, or
 redistributed; any future static receipt contains hashes/counts only.
@@ -161,7 +208,7 @@ establish camera accuracy, speed accuracy, LiDAR agreement, or cross-dataset gen
 
 ## 8. Gate Outcome Before Implementation
 
-This document is a pending review artifact until the independent specification, source/license,
-and data-boundary reviews pass. It must be frozen with its SHA256 in the v3 preregistration and
+This document is a pending review artifact until the independent specification, statistical,
+source/license, and data-boundary/provenance reviews pass. It must be frozen with its SHA256 in the v3 preregistration and
 approval receipt. Any failure freezes v3 as a negative protocol result and requires a new stage;
 it cannot expand the method or open dynamic data.

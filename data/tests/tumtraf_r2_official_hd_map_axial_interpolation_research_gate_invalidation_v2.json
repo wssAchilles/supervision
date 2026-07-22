@@ -1,0 +1,85 @@
+{
+  "schema_version": 1,
+  "artifact_kind": "tumtraf_algorithm_stage_research_gate_invalidation",
+  "receipt_id": "tumtraf_r2_official_hd_map_axial_interpolation_v2_research_gate_invalidation_v2",
+  "stage_id": "tumtraf_r2_official_hd_map_axial_interpolation_v2",
+  "adjudicated_at": "2026-07-22",
+  "source_commit": "3e46c066053eb10d3f9e192439c8e6f4033bd511",
+  "review_status": "failed_after_forbidden_path_open_attempt",
+  "stage_status": "invalidated_before_geometry_preflight",
+  "research_artifacts": [
+    {
+      "path": "docs/superpowers/evidence/tumtraf_r2_official_hd_map_axial_interpolation_v2/literature_review.md",
+      "sha256": "736d9247f3f8c12c9d9223083ed1982dc5c2144a6e20edf78d08b8b7f4943622"
+    },
+    {
+      "path": "docs/superpowers/evidence/tumtraf_r2_official_hd_map_axial_interpolation_v2/idea_to_code_matrix.md",
+      "sha256": "1b1e332da3e1a8d9c3de91914542bb1ff45d8c034339936a0a1ba68c1cfb1d06"
+    },
+    {
+      "path": "docs/superpowers/evidence/tumtraf_r2_official_hd_map_axial_interpolation_v2/preregistration.yaml",
+      "sha256": "b032f8bf36732fdd3ce74600617badda6edb43d7ead2bff7aef8a22091028485"
+    }
+  ],
+  "implementation_artifacts": [
+    {
+      "path": "backend/ops/evidence/tumtraf_external_validation/axial_heading.py",
+      "sha256": "86719023cc29592dac149ef4be297bc6204ceac4c5e4c80abb4e4e56b0dd3b7a"
+    },
+    {
+      "path": "backend/ops/evidence/tumtraf_external_validation/axial_heading_static_audit.py",
+      "sha256": "2f647072712bf70ea80658357b8fee1defed6f0266442725806e1ee25751028e"
+    },
+    {
+      "path": "backend/tests/unit/ops/evidence/test_tumtraf_axial_heading.py",
+      "sha256": "71e8385eb1917ff50f80ce98af1c75cfd3c0798e10953c6616d8d443849af36d"
+    }
+  ],
+  "trigger": {
+    "command": "UV_PYTHON=3.11 PYTHONPATH=backend rtk uv run --locked pytest -q",
+    "test_node": "backend/tests/unit/ops/evidence/utfpr/test_locked_interval_pipeline.py::_fixture",
+    "path_string": "data/cache/evidence/raw/utfpr/Set03/lanes.xml",
+    "open_attempt": true,
+    "path_existed": false,
+    "bytes_read": 0,
+    "exception": "FileNotFoundError",
+    "continued_probe": false,
+    "interpretation": "The test harness attempted to open a forbidden Set03 path; no file bytes were returned and no further probe occurred."
+  },
+  "research_gate_basis": {
+    "forbidden_path_policy": "path_strings_only_no_stat_open_hash_extract_parse_resolve_or_traverse",
+    "forbidden_dataset_scope": [
+      "UTFPR Set03",
+      "UTFPR Set02",
+      "UTFPR Set04",
+      "UTFPR Set05",
+      "TUMTraf dynamic assets",
+      "INFRA-3DRC"
+    ],
+    "mathematical_hypothesis_status": "not_evaluated",
+    "geometry_preflight_status": "not_run",
+    "static_run_status": "not_run",
+    "dynamic_run_status": "not_run",
+    "drive_status": "not_authorized"
+  },
+  "disposition": {
+    "implementation_authorized": false,
+    "geometry_receipt_authorized": false,
+    "static_candidate_run_authorized": false,
+    "phase_a_authorized": false,
+    "phase_b_authorized": false,
+    "dynamic_reference_access_authorized": false,
+    "same_namespace_rerun_authorized": false,
+    "retained_winner": "interval_ols_stage_isolated",
+    "required_next_step": "Create a new versioned stage with fresh literature_review.md, idea_to_code_matrix.md and preregistration.yaml after repairing the synthetic test harness."
+  },
+  "data_boundary": {
+    "read": [
+      "repository source, tests, YAML and path strings",
+      "pinned official static dev-kit metadata already recorded by v2"
+    ],
+    "forbidden_path_bytes_read": 0,
+    "original_assets_modified": false,
+    "geometry_inventory_receipt_exists": false
+  }
+}

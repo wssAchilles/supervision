@@ -1,0 +1,56 @@
+(version 1)
+
+(deny default)
+
+(allow process*)
+(allow sysctl-read)
+(allow mach-lookup)
+
+(allow file-read*
+  (literal "/")
+  (literal (param "CONFIG"))
+  (literal (param "LITERATURE"))
+  (literal (param "MATRIX"))
+  (literal (param "PREREGISTRATION"))
+  (literal "/bin/cat")
+  (subpath "/System/Library")
+  (subpath "/usr/lib")
+  (subpath "/usr/share")
+  (subpath "/Library/Apple/System")
+  (subpath "/Library/Developer/CommandLineTools")
+  (subpath "/private/var/db/dyld")
+  (subpath "/private/var/db/timezone")
+  (literal "/dev/null")
+  (literal "/dev/random")
+  (literal "/dev/urandom"))
+
+; macOS resolves these fixed runtime paths while launching /bin/cat.
+(allow file-read-metadata
+  (literal "/System/Cryptexes/OS")
+  (literal "/System/Volumes/Preboot/Cryptexes/OS")
+  (literal "/etc")
+  (literal "/private/etc")
+  (literal "/var"))
+(allow file-read-data (literal "/dev/dtracehelper"))
+(allow file-read-data (literal "/System/Volumes/Preboot/Cryptexes/OS"))
+(allow file-read*
+  (literal "/System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld"))
+(allow file-write-data (literal "/dev/dtracehelper"))
+(allow file-ioctl (literal "/dev/dtracehelper"))
+(allow network-outbound (literal "/private/var/run/syslog"))
+
+(allow file-read-metadata
+  (literal "/")
+  (literal "/Users")
+  (literal "/Users/achilles")
+  (literal "/Users/achilles/Documents")
+  (literal "/Users/achilles/Documents/许子祺")
+  (literal "/Users/achilles/Documents/许子祺/supervision")
+  (literal (param "WORKTREE")))
+
+(allow file-write-data (literal "/dev/null"))
+
+(deny file-read* file-write*
+  (subpath (param "DATA_CACHE"))
+  (subpath (param "DATA_OUTPUTS"))
+  (literal (param "MODEL_WEIGHT")))

@@ -18,17 +18,17 @@ authorization:
 research_artifacts:
   literature_review:
     path: docs/superpowers/evidence/tumtraf_r2_official_hd_map_axial_interpolation_v4/literature_review.md
-    sha256: b1349e9024f0843d99f164f704f6dcd85dbf3602bdc00120cfd458fc1e2834fd
+    sha256: 47b22764b33fd35da9f8235a69d4b5f4eafa1450fb08d8bf83eb13d8b8858c6b
     frozen: false
     review_status: pending
   idea_to_code_matrix:
     path: docs/superpowers/evidence/tumtraf_r2_official_hd_map_axial_interpolation_v4/idea_to_code_matrix.md
-    sha256: 457374b424b7c0e2d1dd4ceef7b01f5682f0b4aac75c3fa3a31e9966e2d65e6e
+    sha256: b9590c0002bb2b7ab97b16ee4732990bf52b0b659f54f6f253f3e9701217ef55
     frozen: false
     review_status: pending
   executable_contract:
     path: data/tests/tumtraf_r2_official_hd_map_axial_interpolation_v4.yaml
-    sha256: 5f546ae428109341921f17ac17d3fa0832357d3d41a9c6238b70d4c44dddb7e2
+    sha256: 8270706f7e7f911573a03a0d1b0a94ff3e80297cfb6d38216b16327c771eb17c
     frozen: false
     review_status: pending
   preregistration:
@@ -55,8 +55,52 @@ research_gate:
       status: pending
   pass_requires_all_four_reviews: true
   pass_requires_zero_critical_and_important_findings: true
+  minor_findings: recorded_non_blocking
   pass_requires_separate_receipt_binding_all_four_paths_hashes_and_commit: true
+  receipt_exact_authorization_after_approval:
+    implementation_authorized: true
+    provenance_preflight_authorized: true
+    static_candidate_run_authorized: false
+    phase_a_authorized: false
+    phase_b_authorized: false
+    dynamic_reference_access_authorized: false
+    speed_validation_authorized: false
+    utfpr_change_authorized: false
+  access_audit:
+    required: true
+    exact_fields:
+      - argv
+      - cwd
+      - reviewed_commit
+      - sandbox_profile_sha256
+      - allowed_roots
+      - denied_subpaths
+      - subprocess_coverage
+      - combined_log_sha256
+      - forbidden_attempt_count
+    argv: exact_argv_list
+    cwd: exact_absolute_worktree_path
+    reviewed_commit: reviewed_four_artifact_commit
+    sandbox_profile_sha256: lowercase_sha256
+    allowed_roots: sorted_absolute_path_list
+    denied_subpaths: sorted_absolute_path_list
+    subprocess_coverage: file_and_path_operations_plus_all_child_processes
+    combined_log_sha256: lowercase_sha256
+    forbidden_attempt_count: 0
+    data_boundary_booleans_alone_are_proof: false
   current_authorization: all_implementation_preflight_static_dynamic_permissions_false
+
+gate_loader_order:
+  phase_1_source: repository_Git_blobs_only
+  phase_1_exact_order:
+    - verify_v3_invalidation_receipt
+    - verify_four_v4_artifact_hashes_and_reviewed_commit
+    - verify_research_gate_receipt_exact_reviews_access_audit_and_authorization
+  phase_1_failure_external_path_operation_count: 0
+  phase_1_failure_subprocess_call_count: 0
+  dev_kit_root_access_begins_only_after_phase_1: true
+  guarded_operations: [stat, lstat, open, hash, resolve, readlink, scandir, listdir, glob, walk, extract, parse, subprocess]
+  fixed_RED: injected_sentinel_covers_all_guarded_file_path_operations_and_subprocess
 
 source_commits:
   project_implementation_baseline: 2c45d1949bb0e493b1214e67dc3f24c2a322a236
@@ -99,16 +143,21 @@ candidate_grid:
 
 input_contract:
   executable_contract_path: data/tests/tumtraf_r2_official_hd_map_axial_interpolation_v4.yaml
-  executable_contract_sha256: 5f546ae428109341921f17ac17d3fa0832357d3d41a9c6238b70d4c44dddb7e2
+  executable_contract_sha256: 8270706f7e7f911573a03a0d1b0a94ff3e80297cfb6d38216b16327c771eb17c
   official_repository: https://github.com/tum-traffic-dataset/tum-traffic-dataset-dev-kit
   official_commit: efa1963dd64277ac9de9251e449bdc1f47e765b1
-  official_fixed_source_sha256:
+  verified_read_only_software_git_blob_sha256:
     LICENSE: 77283d276e69261d43b7d9620088cdc0f04623ec9eee30c782a956f3af27144c
     src/map/hd_map.py: 41030479d4199de3487fee15b7235098e561a8e20be3500e53cbf47a4225e7cc
     src/utils/detection.py: 7863060917c4aabe3214436ccb66d52f35113948ad9154c676b670ed20cf6ed0
     src/utils/perspective.py: 63fb7c72f2087690e681abd9ef86be661167d0c486f6be81809d987ce8a81e32
+  historical_expected_static_asset_sha256_not_opened_during_v4_gate:
     src/map/map.zip: 08a90aee654aadcdca6b60e3876aaa55b1130d0502d92c1517ccec6b1497db91
-  source_access_before_receipt: metadata_only
+    src/map/map.zip!lane_samples.json: c0bcee6c52a5e8256d89ac27fe30a03c8680c9e05752d7dd1e25a6995cce3ecd
+    calib/s110_camera_basler_south1_8mm.json: 39aff2b1716e9bd22bbc6fcac94aadfd45144243e5860b47eb68aebb78dc8f1a
+    calib/s110_camera_basler_south2_8mm.json: 2de9d5f7a859e71448a05693a1666275206a04bdfe81eb6cc81dc3f3ddb0bab5
+  historical_expected_assets_must_be_recomputed_by_authorized_preflight: true
+  source_access_before_receipt: pinned_software_Git_blobs_read_only_only
   parser_execution_before_receipt: forbidden
   source_hash_recheck_before_and_after_future_parse: required
   unknown_field_or_contract_mismatch: fail_closed
@@ -147,7 +196,9 @@ data_roles:
     candidate_feedback_from_tumtraf: forbidden
   UTFPR_Set03:
     role: forbidden_during_v4
-    access_status: not_accessed
+    historical_access_status: previously_used_in_controlled_non_blind_runs
+    v2_forbidden_path_event: real_open_attempt_with_zero_bytes_read
+    v4_research_gate_access_status: not_accessed
   UTFPR_Set02_Set04_Set05:
     role: locked
     access_status: not_accessed
@@ -169,16 +220,17 @@ data_access:
   allowed_for_research_gate:
     - repository_text_and_versioned_receipts
     - public_papers_and_web_pages
-    - already_approved_official_static_source_and_license_metadata
+    - pinned_official_software_Git_blobs_LICENSE_hd_map_detection_perspective_read_only
   forbidden_for_current_gate:
     - TUMTraf_dynamic_or_reference_assets_caches_and_results
-    - UTFPR_Set03_Set02_Set04_Set05_assets_caches_and_results
+    - UTFPR_Set03_assets_caches_and_results_during_v4_research_gate
+    - UTFPR_Set02_Set04_Set05_assets_caches_and_results_always_locked
     - INFRA_3DRC_assets_and_results
     - candidate_or_preflight_execution
-  forbidden_operations_on_forbidden_paths: [stat, open, hash, resolve, traverse]
+  guarded_operations: [stat, lstat, open, hash, resolve, readlink, scandir, listdir, glob, walk, extract, parse, subprocess]
   original_assets: immutable
   external_feedback_into_utfpr: forbidden
-  validation_results_access_status: not_accessed
+  v4_validation_results_access_status: not_accessed
 
 geometry_contract:
   cameras: [south1, south2]
@@ -202,11 +254,15 @@ geometry_contract:
   sample_segment_definition: sum_len_second_lane_minus_one_over_every_loaded_adjacent_lane_strip
 
 axis_attachment_contract:
-  lane_section_s_identity: original_IEEE754_binary64_big_endian_hex
+  lane_section_s_identity_expression: struct.pack(">d", value).hex()
+  lane_section_s_identity_format: lowercase_16_hex_characters
+  lane_section_s_signed_zero: uniquely_preserved
   lane_section_integer_coercion_decimal_reparse_or_signed_zero_merge: forbidden
+  other_derived_float_signed_zero: normalize_negative_zero_to_positive_zero_before_bits_or_hash
   sample_i_greater_than_zero_source: transformed_point_i_minus_point_i_minus_1_only
   sample_zero_source: first_finite_nonzero_adjacent_segment_by_increasing_end_index
-  missing_source: fixed_rejection_no_fallback
+  missing_source_status: missing_finite_nonzero_segment
+  missing_source_behavior: fixed_rejection_no_fallback
   triangle_sample_index: floor_triangle_index_div_2_plus_1
   triangle_half: triangle_index_mod_2
   half_0_slots:
@@ -222,12 +278,29 @@ axis_attachment_contract:
     - resolved_segment
     - status
     - sign_invariant_doubled_axis_binary64_bits
+  payload_by_status:
+    defined:
+      source_indices: value
+      resolved_segment_indices: value
+      doubled_axis_binary64_bits: value
+    missing_finite_nonzero_segment:
+      source_indices: null
+      resolved_segment_indices: null
+      doubled_axis_binary64_bits: null
 
 weight_pairing_contract:
+  population: every_raw_denominator_row_with_finite_barycentric_triple_including_inside_outside_and_defined_or_missing_attachments
+  pairable_raw_definition: raw_denominator_row_has_finite_barycentric_triple
+  unpairable_raw_definition: every_other_raw_denominator_row
   record: [raw_row_id, vertex_slot, attachment_id, barycentric_weight_binary64_bits]
   runtime_rule: use_exact_weight_slot_with_same_attachment_slot
   clipping_tolerance_or_reordering: forbidden
   outside_row: remains_outside_and_emits_no_contribution
+  partition_fields: [pairable_raw_count, unpairable_raw_count]
+  partition_conservation: pairable_raw_count_plus_unpairable_raw_count_equals_raw_denominator
+  pairing_count: 3_times_pairable_raw_count
+  unpairable_reason_counts: required_sorted_exhaustive
+  silent_unpairable_skip: forbidden
 
 provenance_preflight:
   current_authorization: false
@@ -238,43 +311,67 @@ provenance_preflight:
     - triangle_raw_occupied_lookup_geometry_counts_and_hashes
     - axis_attachment_counts_and_hashes
     - raw_row_weight_pairing_counts_and_hashes
+  lookup_denominator_sequence:
+    - recompute_by_v4_cross_road_identity_formula
+    - freeze_exact_numeric_per_camera_and_pooled_values
+    - static_run_consumes_frozen_values_only
 
 fixed_denominators:
   triangle: every_triangle_after_fixed_static_visibility_filter
   raw: every_triangle_grid_row_in_fixed_snapped_extent_including_outside
   occupied_cell: every_unique_camera_road_cell_with_geometry_inside_row
   lookup: every_unique_clamped_deduplicated_diagonal_lookup_center
+  lookup_identity_fields: [camera_id, center_grid_x, center_grid_y, clamped_deduplicated_coordinates]
+  lookup_identity_excludes_road_id: true
+  lookup_rule: cross_road_merge_exposes_multiple_road_ambiguity
+  lookup_rule_provenance: v4_project_rule_not_reused_v3_road_specific_denominator
   frozen_before_terminal_evaluation: true
   rejection_may_delete_denominator_row: false
   missing_prediction_handling: explicit_terminal_state_no_silent_deletion
 
 terminal_states:
   triangle:
-    states: [nonfinite, degenerate, empty, rendered]
-    precedence: nonfinite_then_degenerate_then_empty_then_rendered
+    states: [nonfinite, degenerate, empty_grid_intersection, rendered]
+    precedence: nonfinite_then_degenerate_then_empty_grid_intersection_then_rendered
   raw:
-    states: [degenerate, outside, nonfinite, R_zero, defined]
-    precedence: degenerate_then_outside_then_nonfinite_then_R_zero_then_defined
+    states: [degenerate_triangle, outside_triangle, nonfinite, R_computed_zero, defined]
+    precedence: degenerate_triangle_then_outside_triangle_then_nonfinite_then_R_computed_zero_then_defined
   lookup:
-    states: [no_coverage, multiple_roads, multiple_clusters, collision, R_zero, nonfinite, valid]
-    precedence: no_coverage_then_multiple_roads_then_multiple_clusters_then_collision_then_R_zero_then_nonfinite_then_valid
+    states: [no_coverage, multiple_roads, multiple_structural_clusters, overlap_collision, R_computed_zero, nonfinite, valid]
+    precedence: no_coverage_then_multiple_roads_then_multiple_structural_clusters_then_overlap_collision_then_R_computed_zero_then_nonfinite_then_valid
   missing_attachment_triangle_state: nonfinite
   exactly_one_state_per_triangle_raw_lookup_row: true
   unknown_state: fail_closed
 
 fixed_tests:
   preimplementation_synthetic:
-    - non_symmetric_weights
+    - finite_zero_and_nonfinite_segments
+    - sample_zero_first_finite_segment
+    - exact_binary64_lane_section_plus_zero_minus_zero_and_other_float_zero_normalization
+    - triangle_half_0_three_slot_mapping
+    - triangle_half_1_three_slot_mapping
+    - missing_attachment_propagation
+    - exact_terminal_precedence
+    - non_symmetric_weights_1_2_4
     - joint_axis_and_weight_permutation
     - axes_only_permutation_mismatch
     - weights_only_permutation_mismatch
-    - independent_tensor_equivalence
+    - independent_tensor_equivalence_synthetic_only
+    - canonical_row_hash_mutation_changes_digest
+    - histogram_conservation
+    - sample_segment_count_186929
+    - pairable_unpairable_partition_and_pairing_count
+    - gate_loader_injected_file_path_and_subprocess_sentinel
   static_representation:
     population: every_eligible_defined_axis_triangle
-    independent_sign_flips_per_triangle: 8
-    reports: [eligible, skipped_missing, variant_count, mismatch_count]
-    required_variant_count: 8_times_eligible
+    frozen_probe_weights: [1.0, 2.0, 4.0]
+    independent_sign_flip_variants: 8
+    baseline_included: true
+    reports: [eligible_triangle_count, skipped_missing_axis_count, variant_count, mismatch_count]
+    population_conservation: eligible_triangle_count_plus_skipped_missing_axis_count_equals_triangle_denominator
+    required_variant_count: 8_times_eligible_triangle_count
     required_mismatch_count: 0
+    compared_canonical_bit_tuple: [vertex_q_by_slot, C, S, R_raw, R_diagnostic, output_q]
   forbidden_as_runtime_metric:
     - tensor_or_eigenvector_equivalence
     - numeric_tolerance
@@ -289,6 +386,8 @@ fixed_metrics:
     - sample_segment_count
     - independent_repeat_hashes
     - data_boundary_booleans
+    - research_gate_access_audit_hash_and_forbidden_attempt_count
+  data_boundary_booleans_alone_are_proof: false
   row_hash_fields:
     - row_identity
     - terminal_state
@@ -297,10 +396,33 @@ fixed_metrics:
     - R_binary64_bits_or_null
     - q_x_binary64_bits_or_null
     - q_y_binary64_bits_or_null
+  row_hash_contract:
+    sort_order: row_identity_lexicographic
+    per_line: existing_canonical_JSON_bytes_then_single_LF
+    final_line_has_LF: true
+    digest: SHA256
+    exact_independent_runs: 2
+    per_camera_and_pooled_byte_match: required
+    derived_float_signed_zero: normalize_negative_zero_to_positive_zero_before_bits_or_hash
+    state_payload_rules:
+      triangle_all_states: C_S_R_q_all_null
+      raw_defined: C_S_R_q_values
+      raw_R_computed_zero: canonical_zero_C_S_R_and_q_null
+      raw_other_states: C_S_R_q_all_null
+      lookup_valid: C_S_R_q_values
+      lookup_R_computed_zero: canonical_zero_C_S_R_and_q_null
+      lookup_other_states: C_S_R_q_all_null
+      attachment_missing_finite_nonzero_segment: source_indices_resolved_indices_q_all_null
   lookup_histograms:
+    contribution_population: full_provenance_deduplicated_defined_contributions
+    cardinality_basis: distinct_exact_road_and_structural_cluster_ids
     road_population: every_lookup_row
+    road_cardinality_zero_state: no_coverage
     cluster_population: road_cardinality_1_only
     cluster_other_value: not_evaluated
+    encoding: sorted_entry_list_of_cardinality_and_count
+    count_type: nonnegative_integer
+    unknown_or_fractional_value: fail_closed
     per_camera_sum_must_equal_lookup_denominator: true
     pooled_must_equal_camera_binwise_addition: true
   prohibited:
@@ -322,12 +444,15 @@ admission:
   all_conditions_required: true
   conditions:
     - reviewed_receipt_hash_binds_all_four_v4_artifacts_and_commit
-    - all_four_independent_reviews_pass_with_zero_open_findings
+    - all_four_independent_reviews_pass_with_zero_critical_and_zero_important_findings
+    - minor_findings_are_recorded_but_non_blocking
+    - receipt_binds_exact_access_audit_with_forbidden_attempt_count_zero
     - predecessor_invalidation_hash_matches_and_v3_authorization_is_not_inherited
     - future_provenance_receipt_recomputes_all_geometry_attachment_pairing_counts_and_hashes
     - fixed_geometry_and_sample_counts_match
     - every_terminal_and_cross_layer_conservation_check_passes
-    - full_representation_population_has_8_times_eligible_variants_and_zero_mismatch
+    - representation_eligible_plus_skipped_equals_triangle_denominator
+    - full_representation_population_has_8_times_eligible_triangle_count_variants_and_zero_mismatch
     - road_and_cluster_histograms_and_pooled_binwise_addition_conserve
     - canonical_row_hashes_repeat_per_camera_and_pooled
     - each_camera_has_at_least_one_valid_lookup

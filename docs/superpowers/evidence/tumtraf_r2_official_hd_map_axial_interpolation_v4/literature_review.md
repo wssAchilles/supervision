@@ -16,10 +16,16 @@ SHA256 `040d1591f85668bdc94f0a2507deac506c557d73f165235ba8f509b95d7af9c0`.
 It records that v3 was invalidated before a static candidate run. Its geometry receipt is
 historical evidence only and grants v4 no authorization.
 
-This review used repository text, versioned receipts, public papers/pages and already-approved
-official static source/license metadata. It did not open, stat, hash, resolve or traverse any
-TUMTraf dynamic/reference asset, UTFPR Set03/02/04/05 asset/cache/result, or INFRA-3DRC asset.
-No candidate or preflight was run.
+This review used repository text, versioned receipts, public papers/pages and read-only pinned
+official software Git blobs for `LICENSE`, `hd_map.py`, `detection.py` and `perspective.py`.
+It did not open map.zip, lane-sample or calibration bytes; their expected identities come from
+versioned historical evidence and must be recomputed by an authorized provenance preflight.
+This v4 research-gate task did not access TUMTraf dynamic/reference assets, UTFPR Set03 assets,
+UTFPR Set02/04/05 locked assets, or INFRA-3DRC assets. No candidate or preflight was run.
+
+The access statement is stage-specific: UTFPR Set03 was previously used in controlled non-blind
+runs, and v2 made a real forbidden-path open attempt that read zero bytes. Those historical events
+remain part of the access record.
 
 ## Search record
 
@@ -71,7 +77,7 @@ abstracts, and no paper parameter is transferred to this project.
 ### Li, Bonnifait and Ibanez-Guzman (2017)
 
 - Classification: `peer_reviewed_paper`.
-- Qing Li, Philippe Bonnifait and Javier Ibanez-Guzman, "Estimating localization uncertainty
+- Franck Li, Philippe Bonnifait and Javier Ibanez-Guzman, "Estimating localization uncertainty
   using multi-hypothesis map-matching on high-definition road maps," ITSC 2017. DOI:
   [10.1109/ITSC.2017.8317804](https://doi.org/10.1109/ITSC.2017.8317804).
 - Access: bibliographic record and author manuscript were accessible.
@@ -109,15 +115,17 @@ abstracts, and no paper parameter is transferred to this project.
 - Classification: `official_implementation`.
 - Repository: [tum-traffic-dataset-dev-kit](https://github.com/tum-traffic-dataset/tum-traffic-dataset-dev-kit),
   pinned commit `efa1963dd64277ac9de9251e449bdc1f47e765b1`.
-- Access: public repository and pinned source metadata; no static source or map bytes were opened
-  during this gate task.
+- Access: the four pinned software Git blobs listed above were verified read-only by byte length,
+  Git blob ID and SHA256. `map.zip`, lane-sample and calibration bytes were not opened during this
+  gate task.
 - License: repository software is MIT. `src/map/hd_map.py` notes adoption from an unnamed drawing
   library, so that portion's complete provenance cannot be independently resolved. No separate
   MIT license for `src/map/map.zip` is proven; map/lane-sample bytes are conservatively treated as
   dataset CC-BY-NC-ND-4.0 and may only be parsed in place after authorization. They may not be
   copied, committed, uploaded or redistributed. Future outputs contain hashes/counts only.
 
-Fixed source identities for a future reviewed provenance preflight:
+Verified software identities and historical expected static-asset identity for a future reviewed
+provenance preflight:
 
 | Path | Git blob | Bytes | SHA256 |
 |---|---|---:|---|
@@ -126,6 +134,12 @@ Fixed source identities for a future reviewed provenance preflight:
 | `src/utils/detection.py` | `91d5ce04d5278ee68394c437b363d9f838a84c93` | 17747 | `7863060917c4aabe3214436ccb66d52f35113948ad9154c676b670ed20cf6ed0` |
 | `src/utils/perspective.py` | `134b6f8619623d8fcb67dc32bce1cd491c55e50f` | 10645 | `63fb7c72f2087690e681abd9ef86be661167d0c486f6be81809d987ce8a81e32` |
 | `src/map/map.zip` | `ac87c3c67d99b7c24e9194b2d884e6501e401cc7` | 6802813 | `08a90aee654aadcdca6b60e3876aaa55b1130d0502d92c1517ccec6b1497db91` |
+
+The first four rows were verified during v4 preparation. The `map.zip` row and the existing
+South1/South2 calibration expectations are historical expected values only until the authorized
+preflight recomputes them. The unopened `lane_samples.json` member likewise retains only its
+historical expected SHA256 `c0bcee6c52a5e8256d89ac27fe30a03c8680c9e05752d7dd1e25a6995cce3ecd`
+and uncompressed size 47,960,649 bytes until that preflight.
 
 The official code constructs directed S1 headings. Its three `HEADING_OVERRIDES` are keyed by
 `(road_id, int(lane_section_s), lane_index)`; other headings use adjacent-point `atan2`, with
@@ -141,6 +155,47 @@ vertex order, exact non-tolerant barycentric inside test, and clamped diagonal c
 All RP1 choices are project rules: axes come from transformed local-frame lane-point differences;
 binary64 `lane_section_s` identity, first-finite-segment handling, coordinate deduplication,
 ambiguity rejection, attachment provenance and doubled-axis interpolation are not official claims.
+
+## Targeted frozen contract
+
+- `lane_section_s` identity is exactly `struct.pack(">d", value).hex()`: lowercase 16 hex
+  characters and the only identity that preserves signed zero. Every other derived float maps
+  `-0.0` to `+0.0` before bit serialization or hashing.
+- An unresolved attachment has status `missing_finite_nonzero_segment`; source indices, resolved
+  indices and q bits are null. A defined attachment has all three payloads populated.
+- Pairing covers each raw denominator row having a finite barycentric triple, inside or outside
+  and with defined or missing attachments, times three slots. `pairable_raw_count +
+  unpairable_raw_count = raw_denominator` and `pairing_count = 3*pairable_raw_count`; exhaustive
+  unpairable reason counts prevent silent skips.
+- The representation probe freezes weights `[1.0,2.0,4.0]`, all 8 sign variants including the
+  baseline, and fields `eligible_triangle_count`, `skipped_missing_axis_count`, `variant_count`,
+  `mismatch_count`. It compares canonical bits for slot-ordered vertex q, C, S, `R_raw`,
+  `R_diagnostic` and output q; eligible plus skipped equals the triangle denominator, variants are
+  eight times eligible, and mismatches are zero.
+- Exact terminal order is triangle `nonfinite > degenerate > empty_grid_intersection > rendered`;
+  raw `degenerate_triangle > outside_triangle > nonfinite > R_computed_zero > defined`; lookup
+  `no_coverage > multiple_roads > multiple_structural_clusters > overlap_collision >
+  R_computed_zero > nonfinite > valid`.
+- Lookup identity intentionally excludes road ID. Equal camera/center/deduplicated-stencil rows
+  merge across roads to expose `multiple_roads`; this is a v4 project rule, not the v3
+  road-specific denominator. The preflight recomputes and freezes exact numeric denominators;
+  a static run only consumes them.
+- Row hashes sort lexicographically by identity and hash existing canonical JSON bytes followed by
+  one LF per row, including the final row. Triangle payloads are null; only raw `defined` and
+  lookup `valid` carry values; `R_computed_zero` carries canonical-zero C/S/R and null q; all other
+  state payloads are null. Exactly two independent per-camera and pooled runs must byte-match.
+- Road/cluster histograms use distinct IDs from full-provenance deduplicated defined
+  contributions. Road cardinality zero is `no_coverage`; cluster cardinality is evaluated only
+  for road cardinality one and otherwise is `not_evaluated`. Sorted cardinality/count entries use
+  nonnegative integers and fail closed on unknown or fractional values.
+
+Before any `dev_kit_root` operation, the loader must use repository Git blobs only and verify in
+order the v3 invalidation, the four v4 artifact hashes/reviewed commit, then the exact review
+receipt and its access audit. The receipt binds exact argv, cwd, reviewed commit, sandbox-profile
+hash, allowed roots, denied subpaths, subprocess coverage, combined-log hash and zero forbidden
+attempts. On phase-one failure, external path-operation and subprocess-call counts are both zero.
+Only then may the guarded `stat/lstat/open/hash/resolve/readlink/scandir/listdir/glob/walk/extract/
+parse/subprocess` surface reach the dev kit; an injected sentinel is the fixed RED test.
 
 ### Lanelet2 repository
 
@@ -186,5 +241,6 @@ A pass establishes static renderer/lookup feasibility only. It cannot authorize 
 dynamic/reference access, speed or covariance validation, or any UTFPR change. The retained
 UTFPR Set01 winner remains `interval_ols_stage_isolated`, and TUMTraf cannot feed back into
 UTFPR. This artifact is not frozen until specification/contract, statistical/mathematical,
-source/license and data-boundary/provenance reviews all pass and a separate receipt binds the
-four v4 files by hash.
+source/license and data-boundary/provenance reviews each have zero Critical and zero Important
+findings and a separate receipt binds the four v4 files by hash. Minor findings are recorded but
+do not block the gate.

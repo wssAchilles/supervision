@@ -1,4 +1,4 @@
-"""Static-only provenance, inventory, and audit for TUMTraf axial heading v2."""
+"""Static-only provenance, inventory, and audit for TUMTraf axial heading v3."""
 
 from __future__ import annotations
 
@@ -26,24 +26,34 @@ from ops.evidence.tumtraf_external_validation.preflight import (
     _strict_json_mapping as _existing_strict_json_mapping,
 )
 
-_STAGE_ID = "tumtraf_r2_official_hd_map_axial_interpolation_v2"
+_STAGE_ID = "tumtraf_r2_official_hd_map_axial_interpolation_v3"
 _CANDIDATE_ID = _STAGE_ID
-_CONFIG_PATH = PurePosixPath("data/tests/tumtraf_r2_official_hd_map_axial_interpolation_v2.yaml")
-_CONFIG_SHA256 = "f7df8bd7f46b606152e6c4f765a41e84bc3cd3c286089923799277a2fa47fb1f"
+_CONFIG_PATH = PurePosixPath("data/tests/tumtraf_r2_official_hd_map_axial_interpolation_v3.yaml")
+_CONFIG_SHA256 = "026a126ae23308f06e5e2f929f32829c764264b39feaebfa4de93e5a9ae5763b"
+_LITERATURE_PATH = PurePosixPath(
+    "docs/superpowers/evidence/tumtraf_r2_official_hd_map_axial_interpolation_v3/literature_review.md"
+)
+_LITERATURE_SHA256 = "a2e673b45f60883043d72e81c152c954a83857b27196dbf83502967a557bcc31"
+_MATRIX_PATH = PurePosixPath(
+    "docs/superpowers/evidence/tumtraf_r2_official_hd_map_axial_interpolation_v3/idea_to_code_matrix.md"
+)
+_MATRIX_SHA256 = "a9c95b84e08d72c101c256454aca423949ce6949d9e1732e54498707568765f3"
 _PREREGISTRATION_PATH = PurePosixPath(
-    "docs/superpowers/evidence/tumtraf_r2_official_hd_map_axial_interpolation_v2/preregistration.yaml"
+    "docs/superpowers/evidence/tumtraf_r2_official_hd_map_axial_interpolation_v3/preregistration.yaml"
 )
-_PREREGISTRATION_SHA256 = "b032f8bf36732fdd3ce74600617badda6edb43d7ead2bff7aef8a22091028485"
+_PREREGISTRATION_SHA256 = "75c4d11cf6051c74c760a7c0d97f64381e6d52a9fa7e3e18d11cfc12685f0717"
 _RESEARCH_RECEIPT_PATH = PurePosixPath(
-    "data/tests/tumtraf_r2_official_hd_map_axial_interpolation_research_gate_receipt_v2.json"
+    "data/tests/tumtraf_r2_official_hd_map_axial_interpolation_research_gate_receipt_v3.json"
 )
-_RESEARCH_RECEIPT_SHA256 = "16d47d4c2627724dc375f9f6f2c1b7c1062e524717b1c4475dd54189790828b4"
-_V1_INVALIDATION_PATH = PurePosixPath(
-    "data/tests/tumtraf_r2_official_hd_map_local_heading_research_gate_invalidation_v1.json"
+_RESEARCH_RECEIPT_SHA256 = "68fe940e8a404460ceb1824b3cfbffb56067ba56d6a94cb2e176caa8b6298227"
+_REVIEWED_ARTIFACT_COMMIT = "bf9307080869ee586e874a089b3cc5c89b20759f"
+_IMPLEMENTATION_BASE_COMMIT = "4167d73eb577834a0950779915033d395678116b"
+_V2_INVALIDATION_PATH = PurePosixPath(
+    "data/tests/tumtraf_r2_official_hd_map_axial_interpolation_research_gate_invalidation_v2.json"
 )
-_V1_INVALIDATION_SHA256 = "9c847aa8e151626bf9c90ab2c2f16c57d51a4956f9a4db010f00c65db353c00d"
+_V2_INVALIDATION_SHA256 = "628f11da245c3d1524b34ace1b245f8cb5890b30162ab4f86a14bf65cef5df11"
 _GEOMETRY_RECEIPT_PATH = PurePosixPath(
-    "data/tests/tumtraf_r2_official_hd_map_axial_geometry_inventory_v2.json"
+    "data/tests/tumtraf_r2_official_hd_map_axial_geometry_inventory_v3.json"
 )
 _PINNED_DEV_KIT_COMMIT = "efa1963dd64277ac9de9251e449bdc1f47e765b1"
 _STATIC_FILES = MappingProxyType(
@@ -68,9 +78,21 @@ _STATIC_FILES = MappingProxyType(
 )
 _EXECUTABLE_MODULES = MappingProxyType(
     {
-        "src.utils.detection": PurePosixPath("src/utils/detection.py"),
-        "src.utils.perspective": PurePosixPath("src/utils/perspective.py"),
-        "src.map.hd_map": PurePosixPath("src/map/hd_map.py"),
+        "src.utils.detection": (
+            PurePosixPath("src/utils/detection.py"),
+            "91d5ce04d5278ee68394c437b363d9f838a84c93",
+            17_747,
+        ),
+        "src.utils.perspective": (
+            PurePosixPath("src/utils/perspective.py"),
+            "134b6f8619623d8fcb67dc32bce1cd491c55e50f",
+            10_645,
+        ),
+        "src.map.hd_map": (
+            PurePosixPath("src/map/hd_map.py"),
+            "6629a994a67efe01b911aa7ea05ccca579d545e3",
+            16_747,
+        ),
     }
 )
 _LANE_SAMPLES_SHA256 = "c0bcee6c52a5e8256d89ac27fe30a03c8680c9e05752d7dd1e25a6995cce3ecd"
@@ -80,7 +102,7 @@ _GRID_RESOLUTION_M = 0.1
 _MAX_CAMERA_DISTANCE_M = 200.0
 
 TriangleState = Literal["rendered", "degenerate", "empty_grid_intersection", "nonfinite"]
-RawState = Literal["outside_triangle", "defined", "nonfinite"]
+RawState = Literal["outside_triangle", "defined", "degenerate_triangle", "nonfinite"]
 
 
 @dataclass(frozen=True, order=True)
@@ -232,7 +254,7 @@ class _ResearchGate:
     config_sha256: str
     preregistration_sha256: str
     research_gate_receipt_sha256: str
-    v1_invalidation_receipt_sha256: str
+    v2_invalidation_receipt_sha256: str
     implementation_authorized: bool
     geometry_preflight_authorized: bool
     static_candidate_run_authorized: bool
@@ -332,7 +354,11 @@ def _load_research_gate(repo_root: Path) -> _ResearchGate:
             "superseded_stage",
             "official_static_inputs",
             "geometry_contract",
+            "denominator_contract",
+            "terminal_state_contract",
+            "fixed_metrics",
             "axial_contract",
+            "lookup_contract",
             "provenance_contract",
             "authorization",
         },
@@ -345,6 +371,17 @@ def _load_research_gate(repo_root: Path) -> _ResearchGate:
         or config.get("candidate_id") != _CANDIDATE_ID
     ):
         raise ValueError("axial config identity differs from the frozen contract")
+    superseded = _require_exact_fields(
+        config.get("superseded_stage"),
+        {"stage_id", "invalidation_receipt_path", "invalidation_receipt_sha256"},
+        "superseded stage",
+    )
+    if (
+        superseded.get("stage_id") != "tumtraf_r2_official_hd_map_axial_interpolation_v2"
+        or superseded.get("invalidation_receipt_path") != str(_V2_INVALIDATION_PATH)
+        or superseded.get("invalidation_receipt_sha256") != _V2_INVALIDATION_SHA256
+    ):
+        raise ValueError("superseded v2 stage differs from the frozen contract")
     authorization = _require_exact_fields(
         config.get("authorization"),
         {
@@ -357,19 +394,178 @@ def _load_research_gate(repo_root: Path) -> _ResearchGate:
         },
         "axial authorization",
     )
+    if (
+        authorization.get("implementation_requires_approved_research_gate_receipt") is not True
+        or authorization.get("renderer_requires_frozen_geometry_inventory_receipt") is not True
+        or authorization.get("static_candidate_run_authorized") is not False
+        or authorization.get("phase_a_authorized") is not False
+        or authorization.get("phase_b_authorized") is not False
+        or authorization.get("dynamic_reference_access_authorized") is not False
+    ):
+        raise ValueError("axial authorization differs from the frozen static scope")
+
+    invalidation_source = _read_fixed_file(
+        repo_root, _V2_INVALIDATION_PATH, "v2 invalidation receipt"
+    )
+    _require_hash(invalidation_source, _V2_INVALIDATION_SHA256, "v2 invalidation receipt")
+    invalidation = _strict_json_mapping(invalidation_source, "v2 invalidation receipt")
+    _require_exact_fields(
+        invalidation,
+        {
+            "schema_version",
+            "artifact_kind",
+            "receipt_id",
+            "stage_id",
+            "adjudicated_at",
+            "source_commit",
+            "review_status",
+            "stage_status",
+            "authorization_override",
+            "research_artifacts",
+            "implementation_artifacts",
+            "trigger",
+            "research_gate_basis",
+            "disposition",
+            "data_boundary",
+        },
+        "v2 invalidation receipt",
+    )
+    override = _require_exact_fields(
+        invalidation.get("authorization_override"),
+        {
+            "supersedes",
+            "revokes_prior_implementation_authorization",
+            "effective_authorization",
+        },
+        "v2 invalidation authorization override",
+    )
+    disposition = _require_exact_fields(
+        invalidation.get("disposition"),
+        {
+            "implementation_authorized",
+            "geometry_receipt_authorized",
+            "static_candidate_run_authorized",
+            "phase_a_authorized",
+            "phase_b_authorized",
+            "dynamic_reference_access_authorized",
+            "same_namespace_rerun_authorized",
+            "retained_winner",
+            "required_next_step",
+        },
+        "v2 invalidation disposition",
+    )
+    revoked_fields = (
+        "implementation_authorized",
+        "geometry_receipt_authorized",
+        "static_candidate_run_authorized",
+        "phase_a_authorized",
+        "phase_b_authorized",
+        "dynamic_reference_access_authorized",
+        "same_namespace_rerun_authorized",
+    )
+    if (
+        invalidation.get("schema_version") != 1
+        or invalidation.get("artifact_kind") != "tumtraf_algorithm_stage_research_gate_invalidation"
+        or invalidation.get("stage_id") != "tumtraf_r2_official_hd_map_axial_interpolation_v2"
+        or invalidation.get("stage_status") != "invalidated_before_geometry_preflight"
+        or invalidation.get("review_status") != "failed_after_forbidden_path_open_attempt"
+        or override.get("supersedes")
+        != "data/tests/tumtraf_r2_official_hd_map_axial_interpolation_research_gate_receipt_v2.json"
+        or override.get("revokes_prior_implementation_authorization") is not True
+        or override.get("effective_authorization")
+        != "all_v2_implementation_and_geometry_preflight_permissions_false"
+        or any(disposition.get(field) is not False for field in revoked_fields)
+        or disposition.get("retained_winner") != "interval_ols_stage_isolated"
+    ):
+        raise ValueError("v2 invalidation receipt does not revoke the superseded stage")
 
     preregistration_source = _read_fixed_file(repo_root, _PREREGISTRATION_PATH, "preregistration")
     _require_hash(preregistration_source, _PREREGISTRATION_SHA256, "preregistration")
     preregistration = _strict_yaml_mapping(preregistration_source, "preregistration")
     if (
         preregistration.get("stage_id") != _STAGE_ID
+        or preregistration.get("candidate_namespace") != _STAGE_ID
         or preregistration.get("status")
         != "research_gate_approved_implementation_and_geometry_preflight_only"
         or preregistration.get("implementation_authorized") is not True
+        or preregistration.get("geometry_only_inventory_preflight_authorized") is not True
         or preregistration.get("static_candidate_run_authorized") is not False
+        or preregistration.get("phase_a_authorized") is not False
+        or preregistration.get("phase_b_authorized") is not False
         or preregistration.get("dynamic_reference_access_authorized") is not False
     ):
         raise ValueError("preregistration is not approved for the frozen static scope")
+    research_artifacts = _require_exact_fields(
+        preregistration.get("research_artifacts"),
+        {
+            "literature_review_path",
+            "literature_review_sha256",
+            "idea_to_code_matrix_path",
+            "idea_to_code_matrix_sha256",
+            "preregistration_sha256",
+            "frozen",
+            "review_status",
+        },
+        "preregistered research artifacts",
+    )
+    if (
+        research_artifacts.get("literature_review_path") != str(_LITERATURE_PATH)
+        or research_artifacts.get("literature_review_sha256") != _LITERATURE_SHA256
+        or research_artifacts.get("idea_to_code_matrix_path") != str(_MATRIX_PATH)
+        or research_artifacts.get("idea_to_code_matrix_sha256") != _MATRIX_SHA256
+        or research_artifacts.get("preregistration_sha256") != "recorded_in_research_gate_receipt"
+        or research_artifacts.get("frozen") is not True
+        or research_artifacts.get("review_status") != "approved_after_targeted_rereview"
+    ):
+        raise ValueError("preregistered research artifacts are not frozen")
+    prereg_gate = preregistration.get("research_gate")
+    if not isinstance(prereg_gate, Mapping):
+        raise ValueError("preregistered research gate must be a mapping")
+    prereg_reviews = prereg_gate.get("reviews")
+    expected_review_kinds = (
+        "specification_and_contract",
+        "statistical_and_mathematical",
+        "source_and_license",
+        "data_boundary_and_provenance",
+    )
+    if (
+        prereg_gate.get("review_status") != "approved_after_targeted_rereview"
+        or prereg_gate.get("approved_artifact_commit") != "recorded_in_research_gate_receipt"
+        or not isinstance(prereg_reviews, list)
+        or tuple(review.get("review_kind") for review in prereg_reviews) != expected_review_kinds
+    ):
+        raise ValueError("preregistered independent reviews differ from the frozen contract")
+    for review in prereg_reviews:
+        review_fields = _require_exact_fields(
+            review,
+            {"review_kind", "status", "critical_findings", "important_findings"},
+            "preregistered independent review",
+        )
+        if (
+            review_fields.get("status") != "passed_after_targeted_rereview"
+            or review_fields.get("critical_findings") != 0
+            or review_fields.get("important_findings") != 0
+        ):
+            raise ValueError("preregistered independent review did not pass")
+    prereg_authorization = _require_exact_fields(
+        prereg_gate.get("authorization_scope"),
+        {
+            "code_implementation",
+            "geometry_only_inventory_preflight",
+            "renderer_static_candidate_run",
+            "phase_a_or_phase_b",
+            "dynamic_or_reference_access",
+        },
+        "preregistered authorization scope",
+    )
+    if prereg_authorization != {
+        "code_implementation": True,
+        "geometry_only_inventory_preflight": True,
+        "renderer_static_candidate_run": False,
+        "phase_a_or_phase_b": False,
+        "dynamic_or_reference_access": False,
+    }:
+        raise ValueError("preregistered authorization scope differs from the frozen contract")
 
     receipt_source = _read_fixed_file(repo_root, _RESEARCH_RECEIPT_PATH, "research gate receipt")
     _require_hash(receipt_source, _RESEARCH_RECEIPT_SHA256, "research gate receipt")
@@ -383,8 +579,11 @@ def _load_research_gate(repo_root: Path) -> _ResearchGate:
             "stage_id",
             "adjudicated_at",
             "reviewed_artifact_commit",
+            "implementation_base_commit",
+            "official_dev_kit_commit",
             "review_status",
             "reviewed_artifacts",
+            "v2_invalidation",
             "approved_status_update",
             "independent_reviews",
             "authorization",
@@ -410,6 +609,9 @@ def _load_research_gate(repo_root: Path) -> _ResearchGate:
         receipt.get("schema_version") != 1
         or receipt.get("artifact_kind") != "tumtraf_algorithm_stage_research_gate_receipt"
         or receipt.get("stage_id") != _STAGE_ID
+        or receipt.get("reviewed_artifact_commit") != _REVIEWED_ARTIFACT_COMMIT
+        or receipt.get("implementation_base_commit") != _IMPLEMENTATION_BASE_COMMIT
+        or receipt.get("official_dev_kit_commit") != _PINNED_DEV_KIT_COMMIT
         or receipt.get("review_status") != "approved_after_targeted_rereview"
         or receipt_authorization.get("implementation_authorized") is not True
         or receipt_authorization.get("geometry_only_inventory_preflight_authorized") is not True
@@ -419,8 +621,33 @@ def _load_research_gate(repo_root: Path) -> _ResearchGate:
         or receipt_authorization.get("dynamic_reference_access_authorized") is not False
     ):
         raise ValueError("research gate receipt does not authorize the frozen static scope")
+    literature_source = _read_fixed_file(repo_root, _LITERATURE_PATH, "literature review")
+    matrix_source = _read_fixed_file(repo_root, _MATRIX_PATH, "idea-to-code matrix")
+    _require_hash(literature_source, _LITERATURE_SHA256, "literature review")
+    _require_hash(matrix_source, _MATRIX_SHA256, "idea-to-code matrix")
+    expected_reviewed_artifacts = [
+        {"path": str(_CONFIG_PATH), "sha256": _CONFIG_SHA256},
+        {"path": str(_LITERATURE_PATH), "sha256": _LITERATURE_SHA256},
+        {"path": str(_MATRIX_PATH), "sha256": _MATRIX_SHA256},
+        {"path": str(_PREREGISTRATION_PATH), "sha256": _PREREGISTRATION_SHA256},
+    ]
+    if receipt.get("reviewed_artifacts") != expected_reviewed_artifacts:
+        raise ValueError("reviewed artifact set differs from the frozen contract")
+    if receipt.get("v2_invalidation") != {
+        "path": str(_V2_INVALIDATION_PATH),
+        "sha256": _V2_INVALIDATION_SHA256,
+        "stage_id": "tumtraf_r2_official_hd_map_axial_interpolation_v2",
+        "stage_status": "invalidated_before_geometry_preflight",
+        "review_status": "failed_after_forbidden_path_open_attempt",
+        "revokes_prior_implementation_authorization": True,
+        "all_v2_permissions_false": True,
+    }:
+        raise ValueError("receipt v2 invalidation binding differs from the loaded file")
     reviews = receipt.get("independent_reviews")
-    if not isinstance(reviews, list) or len(reviews) != 3:
+    if (
+        not isinstance(reviews, list)
+        or tuple(review.get("review_kind") for review in reviews) != expected_review_kinds
+    ):
         raise ValueError("research gate independent reviews differ from the frozen schema")
     for review in reviews:
         review_fields = _require_exact_fields(
@@ -442,30 +669,71 @@ def _load_research_gate(repo_root: Path) -> _ResearchGate:
     if (
         approved_update.get("path") != str(_PREREGISTRATION_PATH)
         or approved_update.get("sha256") != _PREREGISTRATION_SHA256
+        or approved_update.get("allowed_changes")
+        != [
+            "status",
+            "implementation_authorized",
+            "geometry_only_inventory_preflight_authorized",
+            "research_artifacts.frozen",
+            "research_artifacts.review_status",
+            "research_gate.review_status",
+            "research_gate.approved_artifact_commit",
+            "research_gate.approved_at",
+            "research_gate.reviews",
+            "research_gate.authorization_scope",
+        ]
     ):
         raise ValueError("approved preregistration update hash differs from the loaded file")
-
-    invalidation_source = _read_fixed_file(
-        repo_root, _V1_INVALIDATION_PATH, "v1 invalidation receipt"
+    next_gate = _require_exact_fields(
+        receipt.get("next_gate"),
+        {
+            "required_receipt_path",
+            "static_candidate_run_authorized",
+            "dynamic_reference_access_authorized",
+        },
+        "research gate next gate",
     )
-    _require_hash(invalidation_source, _V1_INVALIDATION_SHA256, "v1 invalidation receipt")
-    invalidation = _strict_json_mapping(invalidation_source, "v1 invalidation receipt")
+    if next_gate != {
+        "required_receipt_path": str(_GEOMETRY_RECEIPT_PATH),
+        "static_candidate_run_authorized": False,
+        "dynamic_reference_access_authorized": False,
+    }:
+        raise ValueError("research gate next gate differs from the frozen geometry receipt")
+    data_boundary = _require_exact_fields(
+        receipt.get("data_boundary"),
+        {"dynamic_or_reference_access", "forbidden_dataset_access", "original_assets_modified"},
+        "research gate data boundary",
+    )
+    forbidden_access = data_boundary.get("forbidden_dataset_access")
     if (
-        invalidation.get("stage_id") != "tumtraf_r2_official_hd_map_local_heading_v1"
-        or invalidation.get("stage_status") != "invalidated_before_phase_a"
-        or invalidation.get("review_status") != "failed_after_independent_rereview"
+        data_boundary.get("dynamic_or_reference_access") is not False
+        or data_boundary.get("original_assets_modified") is not False
+        or forbidden_access
+        != [
+            "TUMTraf image/video/OpenLABEL/LiDAR/reference/association/result bytes",
+            "UTFPR Set03/Set02/Set04/Set05 files, caches or results",
+            "INFRA-3DRC assets or results",
+        ]
     ):
-        raise ValueError("v1 invalidation receipt does not freeze the superseded stage")
-
-    if authorization.get("static_candidate_run_authorized") is not False:
-        raise ValueError("config static authorization differs from the approved receipt")
+        raise ValueError("research gate data boundary differs from the frozen contract")
+    retained_winner = _require_exact_fields(
+        receipt.get("retained_winner"),
+        {"candidate_id", "selection_scope", "external_feedback_into_utfpr"},
+        "research gate retained winner",
+    )
+    if (
+        retained_winner.get("candidate_id") != "interval_ols_stage_isolated"
+        or retained_winner.get("selection_scope") != "frozen_utfpr_set01_ledger"
+        or retained_winner.get("external_feedback_into_utfpr") is not False
+    ):
+        raise ValueError("research gate retained winner differs from the frozen UTFPR ledger")
     return _ResearchGate(
         stage_id=_STAGE_ID,
         candidate_id=_CANDIDATE_ID,
         config_sha256=_sha256(config_source),
         preregistration_sha256=_sha256(preregistration_source),
         research_gate_receipt_sha256=_sha256(receipt_source),
-        v1_invalidation_receipt_sha256=_sha256(invalidation_source),
+        v2_invalidation_receipt_sha256=_sha256(invalidation_source),
         implementation_authorized=True,
         geometry_preflight_authorized=True,
         static_candidate_run_authorized=False,
@@ -578,8 +846,10 @@ def _triangle_inventory_records(
                     origin[1] + grid_y * grid_resolution_m,
                 )
                 weights = None if degenerate else _barycentric_weights(triangle.vertices_m, point)
-                if weights is None:
-                    state: RawState = "nonfinite"
+                if degenerate:
+                    state: RawState = "degenerate_triangle"
+                elif weights is None:
+                    state = "nonfinite"
                 elif all(weight >= 0.0 for weight in weights):
                     state = "defined"
                 else:
@@ -869,13 +1139,21 @@ def _pinned_dev_kit_modules(root: Path) -> Iterator[tuple[ModuleType, ModuleType
     if any(name == "src" or name.startswith("src.") for name in sys.modules):
         raise ValueError("official dev-kit src modules were imported before static verification")
     verified: dict[str, tuple[Path, bytes]] = {}
-    for name, relative in _EXECUTABLE_MODULES.items():
+    for name, (relative, expected_blob, expected_size) in _EXECUTABLE_MODULES.items():
         path = root.joinpath(*relative.parts)
         _reject_symlink_path(root, path, f"official parser module {name}")
         if not path.is_file():
             raise ValueError(f"official parser module {name} must be a regular file")
         source = path.read_bytes()
-        if source != _git(root, "show", f"{_PINNED_DEV_KIT_COMMIT}:{relative}"):
+        blob = hashlib.sha1(
+            b"blob " + str(len(source)).encode("ascii") + b"\0" + source,
+            usedforsecurity=False,
+        ).hexdigest()
+        if (
+            len(source) != expected_size
+            or blob != expected_blob
+            or source != _git(root, "show", f"{_PINNED_DEV_KIT_COMMIT}:{relative}")
+        ):
             raise ValueError(f"official parser module {name} differs from the pinned commit")
         verified[name] = (path, source)
 
@@ -1079,15 +1357,27 @@ def _load_official_scene(inputs: _VerifiedStaticInputs) -> _OfficialScene:
 def _write_new_canonical_json(path: Path, payload: object) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     source = canonical_json_bytes(payload)
-    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    descriptor, temporary_name = tempfile.mkstemp(
+        dir=path.parent,
+        prefix=f".{path.name}.",
+        suffix=".part",
+    )
+    temporary_path = Path(temporary_name)
     try:
         with os.fdopen(descriptor, "wb") as stream:
+            os.fchmod(stream.fileno(), 0o644)
             stream.write(source)
             stream.flush()
             os.fsync(stream.fileno())
-    except BaseException:
-        path.unlink(missing_ok=True)
-        raise
+        os.link(temporary_path, path, follow_symlinks=False)
+    finally:
+        temporary_path.unlink(missing_ok=True)
+
+    directory = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
 
 
 def _geometry_receipt_payload(
@@ -1105,7 +1395,7 @@ def _geometry_receipt_payload(
         "config_sha256": gate.config_sha256,
         "preregistration_sha256": gate.preregistration_sha256,
         "research_gate_receipt_sha256": gate.research_gate_receipt_sha256,
-        "v1_invalidation_receipt_sha256": gate.v1_invalidation_receipt_sha256,
+        "v2_invalidation_receipt_sha256": gate.v2_invalidation_receipt_sha256,
         "official_static_inputs": {
             "dev_kit_commit": _PINNED_DEV_KIT_COMMIT,
             **{f"{label}_sha256": digest for label, (_, digest) in _STATIC_FILES.items()},
@@ -1153,7 +1443,10 @@ def freeze_geometry_inventory(repo_root: Path, dev_kit_root: Path) -> Path:
         raise FileExistsError(receipt_path)
     source_commit = _git_head(repo_root, require_clean=True)
     inputs = _verify_dev_kit(dev_kit_root)
-    scene = _load_official_scene(inputs)
+    try:
+        scene = _load_official_scene(inputs)
+    finally:
+        _verify_dev_kit(dev_kit_root)
     inventory = _stream_geometry_inventory(scene)
     for camera, expected in _EXPECTED_TRIANGLE_COUNTS.items():
         if inventory.per_camera_counts[camera]["triangle"] != expected:

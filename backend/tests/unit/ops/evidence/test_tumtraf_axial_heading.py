@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import itertools
 import json
 import math
@@ -9,6 +10,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from ops.evidence.tumtraf_external_validation import axial_heading_static_audit as static_audit
 from ops.evidence.tumtraf_external_validation.axial_heading import (
     AxialContribution,
     AxialHeadingError,
@@ -23,7 +25,9 @@ from ops.evidence.tumtraf_external_validation.axial_heading_static_audit import 
     TriangleGeometry,
     _barycentric_weights,
     _build_geometry_inventory,
+    _geometry_receipt_payload,
     _git_head,
+    _InventorySummary,
     _load_research_gate,
     _OfficialScene,
     _paired_lane_triangle_indices,
@@ -301,6 +305,7 @@ def test_degenerate_nonfinite_and_empty_triangle_states_fail_closed() -> None:
         "nonfinite",
         "empty_grid_intersection",
     )
+    assert {row.state for row in inventory.raw_rows} == {"degenerate_triangle"}
 
 
 def test_canonical_serialization_normalizes_signed_zero_and_order() -> None:
@@ -317,11 +322,114 @@ def test_strict_loaders_reject_duplicate_keys_and_current_gate_is_approved() -> 
         _strict_json_mapping(b'{"schema_version":1,"schema_version":1}', "receipt")
 
     gate = _load_research_gate(REPO_ROOT)
-    assert gate.stage_id == "tumtraf_r2_official_hd_map_axial_interpolation_v2"
+    assert gate.stage_id == "tumtraf_r2_official_hd_map_axial_interpolation_v3"
+    assert gate.v2_invalidation_receipt_sha256 == (
+        "628f11da245c3d1524b34ace1b245f8cb5890b30162ab4f86a14bf65cef5df11"
+    )
     assert gate.implementation_authorized is True
     assert gate.geometry_preflight_authorized is True
     assert gate.static_candidate_run_authorized is False
     assert gate.dynamic_reference_access_authorized is False
+
+
+def test_v2_invalidation_is_verified_before_v3_receipt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original = static_audit._read_fixed_file
+    labels: list[str] = []
+
+    def read_fixed_file(repo_root: Path, relative: object, label: str) -> bytes:
+        labels.append(label)
+        if label == "v2 invalidation receipt":
+            return b"{}"
+        if label == "research gate receipt":
+            raise AssertionError("v3 receipt must not be read before v2 invalidation passes")
+        return original(repo_root, relative, label)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(static_audit, "_read_fixed_file", read_fixed_file)
+    with pytest.raises(ValueError, match="v2 invalidation receipt SHA256"):
+        _load_research_gate(REPO_ROOT)
+    assert labels == ["axial config", "v2 invalidation receipt"]
+
+
+def test_v2_invalidation_revocation_drift_is_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original = static_audit._read_fixed_file
+    original_require_hash = static_audit._require_hash
+    path = REPO_ROOT / static_audit._V2_INVALIDATION_PATH
+    payload = json.loads(path.read_bytes())
+    payload["authorization_override"]["revokes_prior_implementation_authorization"] = False
+    mutated = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+
+    def read_fixed_file(repo_root: Path, relative: object, label: str) -> bytes:
+        if label == "v2 invalidation receipt":
+            return mutated
+        return original(repo_root, relative, label)  # type: ignore[arg-type]
+
+    def require_hash(source: bytes, expected: str, label: str) -> None:
+        if label != "v2 invalidation receipt":
+            original_require_hash(source, expected, label)
+
+    monkeypatch.setattr(static_audit, "_read_fixed_file", read_fixed_file)
+    monkeypatch.setattr(static_audit, "_require_hash", require_hash)
+    with pytest.raises(ValueError, match="v2 invalidation receipt does not revoke"):
+        _load_research_gate(REPO_ROOT)
+
+
+@pytest.mark.parametrize(
+    ("mutation", "message"),
+    [
+        ("v2_next_gate", "next gate differs"),
+        ("missing_reviewed_artifact", "reviewed artifact set differs"),
+        ("weakened_data_boundary", "data boundary differs"),
+    ],
+)
+def test_v3_receipt_semantic_drift_is_rejected(
+    mutation: str,
+    message: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original = static_audit._read_fixed_file
+    original_require_hash = static_audit._require_hash
+    path = REPO_ROOT / static_audit._RESEARCH_RECEIPT_PATH
+    payload = json.loads(path.read_bytes())
+    if mutation == "v2_next_gate":
+        payload["next_gate"]["required_receipt_path"] = (
+            "data/tests/tumtraf_r2_official_hd_map_axial_geometry_inventory_v2.json"
+        )
+    elif mutation == "missing_reviewed_artifact":
+        payload["reviewed_artifacts"].pop()
+    else:
+        payload["data_boundary"]["forbidden_dataset_access"].pop()
+    mutated = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+
+    def read_fixed_file(repo_root: Path, relative: object, label: str) -> bytes:
+        if label == "research gate receipt":
+            return mutated
+        return original(repo_root, relative, label)  # type: ignore[arg-type]
+
+    def require_hash(source: bytes, expected: str, label: str) -> None:
+        if label != "research gate receipt":
+            original_require_hash(source, expected, label)
+
+    monkeypatch.setattr(static_audit, "_read_fixed_file", read_fixed_file)
+    monkeypatch.setattr(static_audit, "_require_hash", require_hash)
+    with pytest.raises(ValueError, match=message):
+        _load_research_gate(REPO_ROOT)
+
+
+def test_geometry_receipt_uses_v3_identity_and_v2_invalidation() -> None:
+    gate = _load_research_gate(REPO_ROOT)
+    payload = _geometry_receipt_payload(
+        gate,
+        "a" * 40,
+        _OfficialScene((), {}, {}, 0, 0, {}),
+        _InventorySummary({}, {}, {}, {}),
+    )
+    assert payload["stage_id"] == "tumtraf_r2_official_hd_map_axial_interpolation_v3"
+    assert payload["v2_invalidation_receipt_sha256"] == gate.v2_invalidation_receipt_sha256
+    assert "v1_invalidation_receipt_sha256" not in payload
 
 
 def test_structural_strip_keys_count_adjacent_lane_pairs_not_sample_segments() -> None:
@@ -424,6 +532,35 @@ def test_geometry_preflight_verifies_static_inputs_before_parser(
     assert parser_called is False
 
 
+def test_geometry_preflight_reverifies_static_inputs_after_parser_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[str] = []
+    verified = object()
+
+    monkeypatch.setattr(
+        static_audit,
+        "_git_head",
+        lambda *_args, **_kwargs: "a" * 40,
+    )
+
+    def verify(_root: Path) -> object:
+        events.append("verify")
+        return verified
+
+    def parse(value: object) -> object:
+        assert value is verified
+        events.append("parse")
+        raise ValueError("synthetic parser failure")
+
+    monkeypatch.setattr(static_audit, "_verify_dev_kit", verify)
+    monkeypatch.setattr(static_audit, "_load_official_scene", parse)
+    with pytest.raises(ValueError, match="synthetic parser failure"):
+        freeze_geometry_inventory(REPO_ROOT, tmp_path)
+    assert events == ["verify", "parse", "verify"]
+
+
 def test_static_dev_kit_requires_a_clean_pinned_checkout(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -466,10 +603,28 @@ def test_pinned_parser_modules_are_verified_before_execution(
         assert args[0] == "show"
         return sources[args[1].split(":", 1)[1]]
 
+    executable_modules = {
+        name: (
+            Path(relative),
+            hashlib.sha1(
+                b"blob " + str(len(source)).encode("ascii") + b"\0" + source,
+                usedforsecurity=False,
+            ).hexdigest(),
+            len(source),
+        )
+        for name, relative in {
+            "src.utils.detection": "src/utils/detection.py",
+            "src.utils.perspective": "src/utils/perspective.py",
+            "src.map.hd_map": "src/map/hd_map.py",
+        }.items()
+        for source in (sources[relative],)
+    }
+
     monkeypatch.setattr(
         "ops.evidence.tumtraf_external_validation.axial_heading_static_audit._git",
         fake_git,
     )
+    monkeypatch.setattr(static_audit, "_EXECUTABLE_MODULES", executable_modules)
     with _pinned_dev_kit_modules(root) as (hd_map, perspective):
         assert hd_map.MARKER[1] is perspective.Perspective
         assert Path(hd_map.__file__).resolve() == (root / "src/map/hd_map.py").resolve()
@@ -511,3 +666,19 @@ def test_receipt_writer_never_replaces_existing_file(tmp_path: Path) -> None:
         _write_new_canonical_json(path, {"value": 2})
     assert path.read_bytes() == original
     assert json.loads(original) == {"value": 1}
+
+
+def test_receipt_writer_interruption_never_exposes_partial_final(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = tmp_path / "receipt.json"
+
+    def interrupt_publish(*_args: object, **_kwargs: object) -> None:
+        raise OSError("synthetic publish interruption")
+
+    monkeypatch.setattr(static_audit.os, "link", interrupt_publish)
+    with pytest.raises(OSError, match="synthetic publish interruption"):
+        _write_new_canonical_json(path, {"value": 1})
+    assert not path.exists()
+    assert not tuple(tmp_path.glob(".receipt.json.*.part"))

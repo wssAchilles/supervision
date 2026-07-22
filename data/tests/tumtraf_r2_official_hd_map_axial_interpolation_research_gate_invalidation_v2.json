@@ -7,6 +7,11 @@
   "source_commit": "3e46c066053eb10d3f9e192439c8e6f4033bd511",
   "review_status": "failed_after_forbidden_path_open_attempt",
   "stage_status": "invalidated_before_geometry_preflight",
+  "authorization_override": {
+    "supersedes": "data/tests/tumtraf_r2_official_hd_map_axial_interpolation_research_gate_receipt_v2.json",
+    "revokes_prior_implementation_authorization": true,
+    "effective_authorization": "all_v2_implementation_and_geometry_preflight_permissions_false"
+  },
   "research_artifacts": [
     {
       "path": "docs/superpowers/evidence/tumtraf_r2_official_hd_map_axial_interpolation_v2/literature_review.md",
@@ -37,7 +42,8 @@
   ],
   "trigger": {
     "command": "UV_PYTHON=3.11 PYTHONPATH=backend rtk uv run --locked pytest -q",
-    "test_node": "backend/tests/unit/ops/evidence/utfpr/test_locked_interval_pipeline.py::_fixture",
+    "test_node": "backend/tests/unit/ops/evidence/utfpr/test_locked_interval_pipeline.py::test_prepare_locked_set_artifacts_round_trips_frozen_chain[Set02]",
+    "helper": "backend/tests/unit/ops/evidence/utfpr/test_locked_interval_pipeline.py::_fixture (definition line 98; read attempt lines 131-135)",
     "path_string": "data/cache/evidence/raw/utfpr/Set03/lanes.xml",
     "open_attempt": true,
     "path_existed": false,

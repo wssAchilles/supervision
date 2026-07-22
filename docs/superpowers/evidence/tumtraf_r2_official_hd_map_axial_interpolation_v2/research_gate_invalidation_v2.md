@@ -14,7 +14,8 @@
 
 - `source_commit`: `3e46c066053eb10d3f9e192439c8e6f4033bd511`
 - `command`: `UV_PYTHON=3.11 PYTHONPATH=backend rtk uv run --locked pytest -q`
-- `test_node`: `backend/tests/unit/ops/evidence/utfpr/test_locked_interval_pipeline.py::_fixture`
+- `test_node`: `backend/tests/unit/ops/evidence/utfpr/test_locked_interval_pipeline.py::test_prepare_locked_set_artifacts_round_trips_frozen_chain[Set02]`
+- `helper`: `_fixture`（定义于第 98 行，读取尝试位于第 131--135 行）
 - `path_string`: `data/cache/evidence/raw/utfpr/Set03/lanes.xml`
 - `open_attempt`: `true`
 - `path_existed`: `false`
@@ -31,7 +32,8 @@ winner 仍为 `interval_ols_stage_isolated`，外部数据不能改变该选择�
 
 ## 处置
 
-机器可读凭据为
+该失效凭据明确取代 v2 research-gate receipt 和其预注册中原有的
+`implementation_authorized=true`；新的有效授权集合全部为 `false`。机器可读凭据为
 `data/tests/tumtraf_r2_official_hd_map_axial_interpolation_research_gate_invalidation_v2.json`。
 不得修改 v2 的三项科研产物来掩盖事件，不得在同一 namespace 重跑，也不得生成
 `tumtraf_r2_official_hd_map_axial_geometry_inventory_v2.json`。

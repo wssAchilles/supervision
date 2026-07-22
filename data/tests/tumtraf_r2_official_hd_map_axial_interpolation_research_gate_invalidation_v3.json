@@ -1,0 +1,140 @@
+{
+  "schema_version": 1,
+  "artifact_kind": "tumtraf_algorithm_stage_research_gate_invalidation",
+  "receipt_id": "tumtraf_r2_official_hd_map_axial_interpolation_v3_research_gate_invalidation_v3",
+  "stage_id": "tumtraf_r2_official_hd_map_axial_interpolation_v3",
+  "adjudicated_at": "2026-07-22",
+  "source_commit": "8f3df6eccb076d3247e2489ed13002f8c33514e6",
+  "review_status": "failed_after_static_execution_contract_rereview",
+  "stage_status": "invalidated_before_static_candidate_run",
+  "authorization_override": {
+    "supersedes": "data/tests/tumtraf_r2_official_hd_map_axial_interpolation_research_gate_receipt_v3.json",
+    "revokes_prior_implementation_authorization": true,
+    "revokes_geometry_preflight_authorization": true,
+    "effective_authorization": "all_v3_implementation_static_and_dynamic_permissions_false"
+  },
+  "research_artifacts": [
+    {
+      "path": "docs/superpowers/evidence/tumtraf_r2_official_hd_map_axial_interpolation_v3/literature_review.md",
+      "sha256": "a2e673b45f60883043d72e81c152c954a83857b27196dbf83502967a557bcc31"
+    },
+    {
+      "path": "docs/superpowers/evidence/tumtraf_r2_official_hd_map_axial_interpolation_v3/idea_to_code_matrix.md",
+      "sha256": "a9c95b84e08d72c101c256454aca423949ce6949d9e1732e54498707568765f3"
+    },
+    {
+      "path": "docs/superpowers/evidence/tumtraf_r2_official_hd_map_axial_interpolation_v3/preregistration.yaml",
+      "sha256": "75c4d11cf6051c74c760a7c0d97f64381e6d52a9fa7e3e18d11cfc12685f0717"
+    },
+    {
+      "path": "data/tests/tumtraf_r2_official_hd_map_axial_interpolation_v3.yaml",
+      "sha256": "026a126ae23308f06e5e2f929f32829c764264b39feaebfa4de93e5a9ae5763b"
+    }
+  ],
+  "prior_receipts": {
+    "research_gate": {
+      "path": "data/tests/tumtraf_r2_official_hd_map_axial_interpolation_research_gate_receipt_v3.json",
+      "sha256": "68fe940e8a404460ceb1824b3cfbffb56067ba56d6a94cb2e176caa8b6298227"
+    },
+    "geometry_inventory": {
+      "path": "data/tests/tumtraf_r2_official_hd_map_axial_geometry_inventory_v3.json",
+      "sha256": "861257a9c2a3370cf4defaf19fba0297818ae625fa367d35397ccf69ba7ed773",
+      "historical_evidence_only": true
+    }
+  },
+  "implementation_artifacts": [
+    {
+      "path": "backend/ops/evidence/tumtraf_external_validation/axial_heading.py",
+      "sha256": "86719023cc29592dac149ef4be297bc6204ceac4c5e4c80abb4e4e56b0dd3b7a"
+    },
+    {
+      "path": "backend/ops/evidence/tumtraf_external_validation/axial_heading_static_audit.py",
+      "sha256": "042d448ea12918a0c484d4c8625bf83a27ed6cb138c0e7cc47789b584ab26ac2"
+    },
+    {
+      "path": "backend/tests/unit/ops/evidence/test_tumtraf_axial_heading.py",
+      "sha256": "aa4ac523ebbaf822be6d4ba63f0f9acfca6738165aa9473ea54deb96dc04407a"
+    }
+  ],
+  "trigger": {
+    "reviewed_draft_path": "data/tests/tumtraf_r2_official_hd_map_axial_interpolation_static_run_v3.yaml",
+    "reviewed_draft_sha256": "a4f0cf984bd465cc32531e5da4442beef7a280e6df700195675e7a5b42a9833d",
+    "reviewed_draft_committed": false,
+    "reviewed_draft_disposition": "discarded_without_candidate_execution",
+    "independent_reviews": [
+      {
+        "review_kind": "specification_and_contract",
+        "result": "failed",
+        "critical_findings": 3,
+        "important_findings": 2
+      },
+      {
+        "review_kind": "statistical_and_mathematical",
+        "result": "failed",
+        "critical_findings": 2,
+        "important_findings": 5
+      },
+      {
+        "review_kind": "source_and_license",
+        "result": "failed",
+        "critical_findings": 0,
+        "important_findings": 2
+      },
+      {
+        "review_kind": "data_boundary_and_provenance",
+        "result": "not_run_after_prior_blocking_failure",
+        "critical_findings": 0,
+        "important_findings": 0
+      }
+    ]
+  },
+  "contract_inconsistency": {
+    "kind": "frozen_source_semantics_conflict",
+    "literature_review_claim": "official heading overrides are reused",
+    "idea_to_code_matrix_claim": "official transform/FOV/triangle/override/lookup are reused",
+    "frozen_axial_config_claim": "source_axis is the unoriented lane segment unit vector",
+    "official_implementation_semantics": "heading overrides produce directed scalar headings",
+    "project_intended_semantics": "RP1 axes are derived from local-frame lane point differences",
+    "adjudication": "the frozen claims cannot all describe one implementation",
+    "same_namespace_patch_allowed": false
+  },
+  "additional_blocking_findings": [
+    "The future authorization receipt had a Git self-reference and incomplete exact-value bindings.",
+    "Axis attachment provenance was not independently frozen before admission.",
+    "The proposed runtime tensor oracle was outside the frozen v3 metric and admission protocol.",
+    "Canonical repeated-output hashes omitted row-level terminal and valid-output identities.",
+    "The macOS atomic publication recovery contract was not yet implemented or reviewed."
+  ],
+  "research_gate_basis": {
+    "mathematical_hypothesis_status": "not_evaluated",
+    "geometry_inventory_status": "completed_before_invalidation_historical_only",
+    "static_candidate_status": "not_run",
+    "phase_a_status": "not_run",
+    "phase_b_status": "not_run",
+    "dynamic_reference_status": "not_accessed",
+    "utfpr_or_external_feedback_status": "none"
+  },
+  "disposition": {
+    "implementation_authorized": false,
+    "geometry_receipt_authorized": false,
+    "axis_attachment_preflight_authorized": false,
+    "static_candidate_run_authorized": false,
+    "phase_a_authorized": false,
+    "phase_b_authorized": false,
+    "dynamic_reference_access_authorized": false,
+    "same_namespace_rerun_authorized": false,
+    "retained_winner": "interval_ols_stage_isolated",
+    "required_next_step": "Create a new versioned stage with corrected literature_review.md, idea_to_code_matrix.md and preregistration.yaml before any implementation or static run."
+  },
+  "data_boundary": {
+    "read": [
+      "repository source, tests, YAML, receipts and path strings",
+      "pinned official static dev-kit source, map and South1/South2 calibration under the approved geometry-only preflight"
+    ],
+    "tumtraf_dynamic_or_reference_access": false,
+    "utfpr_set03_or_locked_test_access": false,
+    "infra_3drc_access": false,
+    "original_assets_modified": false,
+    "official_source_or_map_redistributed": false
+  }
+}

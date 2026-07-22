@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -9,6 +10,7 @@ from typing import Any
 import pytest
 from infrastructure.benchmarks.utfpr_geometry import load_utfpr_geometry
 from ops.evidence.core import (
+    canonical_hash,
     load_ground_truth_associations_csv,
     load_truth_events_csv,
     sha256_file,
@@ -16,6 +18,7 @@ from ops.evidence.core import (
 )
 from ops.evidence.fetch_drive_asset import FetchedAsset
 from ops.evidence.utfpr.locked_test.execution_contract import (
+    LockedGeometryBinding,
     LockedIntervalExecutionContract,
 )
 from ops.evidence.utfpr.metric_observation_cache.io import (
@@ -95,12 +98,76 @@ def _observations() -> list[dict[str, object]]:
     ]
 
 
+def _synthetic_geometry_contract(
+    contract: LockedIntervalExecutionContract,
+) -> LockedIntervalExecutionContract:
+    from ops.evidence.utfpr.locked_test.pipeline import _projection_config
+    from ops.evidence.utfpr.metric_observation_cache.contracts import projection_contract
+
+    lanes_sha256 = _sha256(_LANES)
+    matrix_sha256 = _sha256(_MATRIX)
+    geometry = {
+        set_id: LockedGeometryBinding(
+            verified_partitions=binding.verified_partitions,
+            projection_partition=binding.projection_partition,
+            selection_rule=binding.selection_rule,
+            partitions={
+                partition: {
+                    "lanes_sha256": lanes_sha256,
+                    "matrix_sha256": matrix_sha256,
+                }
+                for partition in binding.verified_partitions
+            },
+        )
+        for set_id, binding in contract.geometry.items()
+    }
+    projection = projection_contract(_projection_config(contract.metric_projection))
+    projection_hashes = {
+        set_id: canonical_hash(
+            {
+                "projection_contract": projection,
+                "geometry_asset_group": (
+                    f"utfpr_official_{binding.projection_partition.lower()}_geometry"
+                ),
+                "lanes_sha256": lanes_sha256,
+                "matrix_sha256": matrix_sha256,
+            }
+        )
+        for set_id, binding in contract.geometry.items()
+    }
+    metric_projection = dict(contract.metric_projection)
+    metric_projection["metric_observation_projection_hashes"] = projection_hashes
+    return replace(contract, geometry=geometry, metric_projection=metric_projection)
+
+
+def _install_synthetic_contract_validator(
+    pipeline: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def validate(value: LockedIntervalExecutionContract) -> LockedIntervalExecutionContract:
+        canonical = LockedIntervalExecutionContract.from_yaml(
+            value.source_path,
+            expected_source_hash=value.source_hash,
+        )
+        assert canonical.source_path == Path(os.path.abspath(value.source_path))
+        assert canonical.source_hash == value.source_hash
+        expected = _synthetic_geometry_contract(canonical)
+        assert value == expected
+        return expected
+
+    # Synthetic geometry is the only intentionally resealed part; all other
+    # canonical/source provenance checks remain active in this test harness.
+    monkeypatch.setattr(pipeline, "validate_locked_execution_contract", validate)
+
+
 def _fixture(
     repo_root: Path,
     set_id: str,
     *,
     mismatched_set02_matrix: bool = False,
     mismatched_test_file_id: bool = False,
+    monkeypatch: pytest.MonkeyPatch | None = None,
+    synthetic_contract: bool = False,
 ) -> tuple[LockedIntervalExecutionContract, Path, Any, list[dict[str, object]]]:
     source_root = Path(__file__).resolve().parents[6]
     config_dir = repo_root / "data/tests"
@@ -115,6 +182,11 @@ def _fixture(
         (config_dir / name).write_bytes((source_root / "data/tests" / name).read_bytes())
     contract_source_path = config_dir / "utfpr_locked_interval_execution_v1.yaml"
     contract = LockedIntervalExecutionContract.from_yaml(contract_source_path)
+    if synthetic_contract:
+        if monkeypatch is None:
+            raise TypeError("monkeypatch is required for synthetic_contract")
+        contract = _synthetic_geometry_contract(contract)
+        _install_synthetic_contract_validator(_pipeline(), monkeypatch)
     model_path = source_root / "yolo11n.pt"
     if not model_path.is_file() and source_root.parent.name == ".worktrees":
         model_path = source_root.parents[1] / "yolo11n.pt"
@@ -128,11 +200,10 @@ def _fixture(
     xml_bytes = _truth_xml()
     test_assets = {"video": video_binding, "xml": xml_binding}
     partitions = contract.geometry[set_id].verified_partitions
-    geometry_root = source_root / "data/cache/evidence/raw/utfpr/Set03"
     geometry_payloads: dict[str, bytes] = {}
     for partition in partitions:
-        geometry_payloads[f"{partition}_lanes.xml"] = (geometry_root / "lanes.xml").read_bytes()
-        matrix = (geometry_root / "matrix.txt").read_bytes()
+        geometry_payloads[f"{partition}_lanes.xml"] = _LANES
+        matrix = _MATRIX
         if mismatched_set02_matrix and partition == "Set02b":
             matrix += b"\n0"
         geometry_payloads[f"{partition}_matrix.txt"] = matrix
@@ -231,7 +302,12 @@ def test_prepare_locked_set_artifacts_round_trips_frozen_chain(
     set_id: str,
 ) -> None:
     pipeline = _pipeline()
-    contract, model_path, fetcher, calls = _fixture(tmp_path, set_id)
+    contract, model_path, fetcher, calls = _fixture(
+        tmp_path,
+        set_id,
+        monkeypatch=monkeypatch,
+        synthetic_contract=True,
+    )
     prepared: list[dict[str, object]] = []
 
     synthetic_lanes = tmp_path / "synthetic_lanes.xml"
@@ -405,6 +481,8 @@ def test_prepare_locked_set_artifacts_rejects_nonidentical_set02_geometry(
         tmp_path,
         "Set02",
         mismatched_set02_matrix=True,
+        monkeypatch=monkeypatch,
+        synthetic_contract=True,
     )
     monkeypatch.setattr(
         pipeline,
@@ -506,7 +584,12 @@ def test_prepare_locked_set_artifacts_rejects_v1_pixel_proxy_semantic_drift(
     value: object,
 ) -> None:
     pipeline = _pipeline()
-    contract, model_path, fetcher, _ = _fixture(tmp_path, "Set04")
+    contract, model_path, fetcher, _ = _fixture(
+        tmp_path,
+        "Set04",
+        monkeypatch=monkeypatch,
+        synthetic_contract=True,
+    )
     monkeypatch.setattr(
         pipeline,
         "prepare_observation_cache",

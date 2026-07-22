@@ -1,0 +1,107 @@
+{
+  "schema_version": 1,
+  "artifact_kind": "tumtraf_algorithm_stage_research_gate_receipt",
+  "receipt_id": "tumtraf_r2_official_hd_map_axial_interpolation_research_gate_receipt_v3",
+  "stage_id": "tumtraf_r2_official_hd_map_axial_interpolation_v3",
+  "adjudicated_at": "2026-07-22",
+  "reviewed_artifact_commit": "bf9307080869ee586e874a089b3cc5c89b20759f",
+  "implementation_base_commit": "4167d73eb577834a0950779915033d395678116b",
+  "official_dev_kit_commit": "efa1963dd64277ac9de9251e449bdc1f47e765b1",
+  "review_status": "approved_after_targeted_rereview",
+  "reviewed_artifacts": [
+    {
+      "path": "data/tests/tumtraf_r2_official_hd_map_axial_interpolation_v3.yaml",
+      "sha256": "026a126ae23308f06e5e2f929f32829c764264b39feaebfa4de93e5a9ae5763b"
+    },
+    {
+      "path": "docs/superpowers/evidence/tumtraf_r2_official_hd_map_axial_interpolation_v3/literature_review.md",
+      "sha256": "a2e673b45f60883043d72e81c152c954a83857b27196dbf83502967a557bcc31"
+    },
+    {
+      "path": "docs/superpowers/evidence/tumtraf_r2_official_hd_map_axial_interpolation_v3/idea_to_code_matrix.md",
+      "sha256": "a9c95b84e08d72c101c256454aca423949ce6949d9e1732e54498707568765f3"
+    },
+    {
+      "path": "docs/superpowers/evidence/tumtraf_r2_official_hd_map_axial_interpolation_v3/preregistration.yaml",
+      "sha256": "75c4d11cf6051c74c760a7c0d97f64381e6d52a9fa7e3e18d11cfc12685f0717"
+    }
+  ],
+  "v2_invalidation": {
+    "path": "data/tests/tumtraf_r2_official_hd_map_axial_interpolation_research_gate_invalidation_v2.json",
+    "sha256": "628f11da245c3d1524b34ace1b245f8cb5890b30162ab4f86a14bf65cef5df11",
+    "stage_id": "tumtraf_r2_official_hd_map_axial_interpolation_v2",
+    "stage_status": "invalidated_before_geometry_preflight",
+    "review_status": "failed_after_forbidden_path_open_attempt",
+    "revokes_prior_implementation_authorization": true,
+    "all_v2_permissions_false": true
+  },
+  "independent_reviews": [
+    {
+      "review_kind": "specification_and_contract",
+      "result": "passed_after_targeted_rereview",
+      "critical_findings": 0,
+      "important_findings": 0
+    },
+    {
+      "review_kind": "statistical_and_mathematical",
+      "result": "passed_after_targeted_rereview",
+      "critical_findings": 0,
+      "important_findings": 0
+    },
+    {
+      "review_kind": "source_and_license",
+      "result": "passed_after_targeted_rereview",
+      "critical_findings": 0,
+      "important_findings": 0
+    },
+    {
+      "review_kind": "data_boundary_and_provenance",
+      "result": "passed_after_targeted_rereview",
+      "critical_findings": 0,
+      "important_findings": 0
+    }
+  ],
+  "approved_status_update": {
+    "path": "docs/superpowers/evidence/tumtraf_r2_official_hd_map_axial_interpolation_v3/preregistration.yaml",
+    "sha256": "75c4d11cf6051c74c760a7c0d97f64381e6d52a9fa7e3e18d11cfc12685f0717",
+    "allowed_changes": [
+      "status",
+      "implementation_authorized",
+      "geometry_only_inventory_preflight_authorized",
+      "research_artifacts.frozen",
+      "research_artifacts.review_status",
+      "research_gate.review_status",
+      "research_gate.approved_artifact_commit",
+      "research_gate.approved_at",
+      "research_gate.reviews",
+      "research_gate.authorization_scope"
+    ]
+  },
+  "authorization": {
+    "implementation_authorized": true,
+    "geometry_only_inventory_preflight_authorized": true,
+    "static_candidate_run_authorized": false,
+    "phase_a_authorized": false,
+    "phase_b_authorized": false,
+    "dynamic_reference_access_authorized": false
+  },
+  "next_gate": {
+    "required_receipt_path": "data/tests/tumtraf_r2_official_hd_map_axial_geometry_inventory_v3.json",
+    "static_candidate_run_authorized": false,
+    "dynamic_reference_access_authorized": false
+  },
+  "data_boundary": {
+    "dynamic_or_reference_access": false,
+    "forbidden_dataset_access": [
+      "TUMTraf image/video/OpenLABEL/LiDAR/reference/association/result bytes",
+      "UTFPR Set03/Set02/Set04/Set05 files, caches or results",
+      "INFRA-3DRC assets or results"
+    ],
+    "original_assets_modified": false
+  },
+  "retained_winner": {
+    "candidate_id": "interval_ols_stage_isolated",
+    "selection_scope": "frozen_utfpr_set01_ledger",
+    "external_feedback_into_utfpr": false
+  }
+}

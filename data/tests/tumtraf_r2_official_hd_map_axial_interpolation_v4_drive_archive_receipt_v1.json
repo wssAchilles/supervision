@@ -1,0 +1,103 @@
+{
+  "schema_version": 1,
+  "artifact_kind": "tumtraf_r2_axial_v4_invalidated_drive_archive_receipt",
+  "receipt_id": "tumtraf_r2_official_hd_map_axial_interpolation_v4_drive_archive_receipt_v1",
+  "stage_id": "tumtraf_r2_official_hd_map_axial_interpolation_v4",
+  "source_commit": "20f06bd7767af0be0582c622ffed52cb6b8f7586",
+  "stage_lifecycle_status": "invalidated",
+  "scientific_result_status": "provenance_contract_failure_before_algorithm_execution",
+  "algorithm_performance_result_available": false,
+  "invalidation_receipt": {
+    "path": "data/tests/tumtraf_r2_official_hd_map_axial_interpolation_research_gate_invalidation_v4.json",
+    "sha256": "459767bf75df148967a6ed42e5f59a3d37365b9cb4fbab1f7a8fa99732170b56"
+  },
+  "invalidation_receipt_sidecar": {
+    "path": "data/tests/tumtraf_r2_official_hd_map_axial_interpolation_research_gate_invalidation_v4.json.sha256",
+    "sha256": "7a98cb34aa616c7a83f15bfd2fc34de5933202ad57995e1e3bd627b7c56c203b"
+  },
+  "retained_winner_candidate_id": "interval_ols_stage_isolated",
+  "same_namespace_rerun_authorized": false,
+  "static_candidate_run_authorized": false,
+  "dynamic_reference_access_authorized": false,
+  "speed_validation_authorized": false,
+  "drive_folder_id": "1tUGV7SerUYJ-KKW5r0InVOC7vMNfGh-P",
+  "pre_upload_remote_name_counts": {
+    "tumtraf-r2-axial-v4-invalidated-20f06bd-sha256-0bfcd550ad06f5ec7a92fd53daf3c12d4267dd8bb4e88c211d6d338f7a1943d7.zip": 0,
+    "tumtraf-r2-axial-v4-invalidated-20f06bd-sha256-0bfcd550ad06f5ec7a92fd53daf3c12d4267dd8bb4e88c211d6d338f7a1943d7.zip.sha256": 0
+  },
+  "archive": {
+    "name": "tumtraf-r2-axial-v4-invalidated-20f06bd-sha256-0bfcd550ad06f5ec7a92fd53daf3c12d4267dd8bb4e88c211d6d338f7a1943d7.zip",
+    "file_id": "1_APGD695HH0H1BN5TEM8neqR61fW-_kF",
+    "size_bytes": 75598,
+    "drive_md5": "336a5c4daaa718ccf62c0fef2ee03a75",
+    "sha256": "0bfcd550ad06f5ec7a92fd53daf3c12d4267dd8bb4e88c211d6d338f7a1943d7",
+    "mime_type": "application/zip",
+    "created_time": "2026-07-22T14:35:35.003Z",
+    "modified_time": "2026-07-22T14:35:35.003Z",
+    "trashed": false,
+    "downloaded_size_bytes": 75598,
+    "downloaded_md5": "336a5c4daaa718ccf62c0fef2ee03a75",
+    "downloaded_sha256": "0bfcd550ad06f5ec7a92fd53daf3c12d4267dd8bb4e88c211d6d338f7a1943d7"
+  },
+  "sha256_sidecar": {
+    "name": "tumtraf-r2-axial-v4-invalidated-20f06bd-sha256-0bfcd550ad06f5ec7a92fd53daf3c12d4267dd8bb4e88c211d6d338f7a1943d7.zip.sha256",
+    "file_id": "1pC14DJvAKjpzx7v65OlvYbdg43tOVNGd",
+    "size_bytes": 182,
+    "drive_md5": "3d0ee3413f79eaff4264f195375712ac",
+    "sha256": "66b338848c3be7c7aca6fc5a20cb056fba49f44eef85d0a01393dc08e73cd03e",
+    "mime_type": "application/octet-stream",
+    "created_time": "2026-07-22T14:35:47.305Z",
+    "modified_time": "2026-07-22T14:35:47.305Z",
+    "trashed": false,
+    "downloaded_size_bytes": 182,
+    "downloaded_md5": "3d0ee3413f79eaff4264f195375712ac",
+    "downloaded_sha256": "66b338848c3be7c7aca6fc5a20cb056fba49f44eef85d0a01393dc08e73cd03e",
+    "expected_content": "0bfcd550ad06f5ec7a92fd53daf3c12d4267dd8bb4e88c211d6d338f7a1943d7  tumtraf-r2-axial-v4-invalidated-20f06bd-sha256-0bfcd550ad06f5ec7a92fd53daf3c12d4267dd8bb4e88c211d6d338f7a1943d7.zip\n",
+    "downloaded_content_exact_match": true
+  },
+  "archive_commit": "20f06bd7767af0be0582c622ffed52cb6b8f7586",
+  "archive_format": "zip",
+  "member_file_count": 12,
+  "members": [
+    ".superpowers/sdd/v4-provenance-preflight-report.md",
+    "backend/ops/evidence/tumtraf_external_validation/axial_heading_provenance_preflight.py",
+    "backend/tests/unit/ops/evidence/test_tumtraf_axial_provenance_preflight.py",
+    "data/tests/tumtraf_r2_official_hd_map_axial_interpolation_access_audit_log_v4.jsonl",
+    "data/tests/tumtraf_r2_official_hd_map_axial_interpolation_access_audit_profile_v4.sb",
+    "data/tests/tumtraf_r2_official_hd_map_axial_interpolation_research_gate_invalidation_v4.json",
+    "data/tests/tumtraf_r2_official_hd_map_axial_interpolation_research_gate_invalidation_v4.json.sha256",
+    "data/tests/tumtraf_r2_official_hd_map_axial_interpolation_research_gate_receipt_v4.json",
+    "data/tests/tumtraf_r2_official_hd_map_axial_interpolation_v4.yaml",
+    "docs/superpowers/evidence/tumtraf_r2_official_hd_map_axial_interpolation_v4/idea_to_code_matrix.md",
+    "docs/superpowers/evidence/tumtraf_r2_official_hd_map_axial_interpolation_v4/literature_review.md",
+    "docs/superpowers/evidence/tumtraf_r2_official_hd_map_axial_interpolation_v4/preregistration.yaml"
+  ],
+  "archive_verification": {
+    "members_match_explicit_whitelist": true,
+    "zip_integrity_passed_before_upload": true,
+    "zip_integrity_passed_after_download": true,
+    "forbidden_member_match_count": 0,
+    "download_directory_mode": "0700",
+    "downloaded_archive_byte_identical": true,
+    "downloaded_sidecar_byte_identical": true
+  },
+  "excluded_assets": [
+    "official dev-kit source",
+    "map.zip",
+    "lane_samples.json",
+    "calibration files",
+    "original images or videos",
+    "OpenLABEL or LiDAR/reference data",
+    "derived caches and experiment outputs",
+    "UTFPR Set01/Set03/Set02/Set04/Set05 assets"
+  ],
+  "drive_operation": "create_new_content_addressed_files_only",
+  "existing_drive_files_modified": false,
+  "drive_files_overwritten": false,
+  "drive_files_deleted": false,
+  "drive_files_moved": false,
+  "remote_verification_status": "passed_by_returned_file_id",
+  "download_verification": "size_drive_md5_sha256_and_exact_bytes_passed",
+  "original_assets_modified": false,
+  "verified_at": "2026-07-22T22:38:16+08:00"
+}

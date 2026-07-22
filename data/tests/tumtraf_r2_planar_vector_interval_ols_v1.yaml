@@ -1,0 +1,129 @@
+schema_version: 1
+config_kind: tumtraf_r2_planar_vector_interval_ols
+stage_id: tumtraf_r2_planar_vector_interval_ols_v1
+candidate_namespace: tumtraf_r2_planar_vector_interval_ols_v1
+dataset_id: tumtraf
+subset: R2_S1
+split: external_validation
+
+candidate:
+  candidate_id: tumtraf_r2_planar_vector_interval_ols_v1
+  candidate_count: 1
+  sensitivity_control: null
+  parameter_grid: []
+  method: componentwise_equal_weight_ols
+  timestamp_policy: actual_camera_filename_timestamp_ns
+  time_origin: first_selected_timestamp
+  velocity_expression: [ols_slope_x_mps, ols_slope_y_mps]
+  speed_expression: 3.6 * hypot(ols_slope_x_mps, ols_slope_y_mps)
+  affine_policy: identity
+  formal_uncertainty: unavailable
+  interval_claim: unavailable
+
+structural_conditions:
+  min_samples: 8
+  min_span_s: 0.4
+  min_frame_coverage: 0.5
+  max_source_frame_gap: 20
+  frame_window: inclusive
+  common_xy_sample_mask: true
+  strictly_increasing_timestamp: true
+  fixed_fps_permitted: false
+  gap_fill_permitted: false
+
+upstream_runtime:
+  model_path: yolo11n.pt
+  model_sha256: 0ebbc80d4a7680d14987a577cd21342b65ecfd94632bd9a8da63ae6417644ee1
+  device: mps
+  detector_confidence: 0.25
+  detector_iou: 0.45
+  allowed_class_ids: [2, 3, 5, 7]
+  tracker: ByteTrack
+  tracker_parameter_policy: supervision_bytetrack_defaults
+  tracker_parameter_overrides: {}
+  ground_contact_rule: frozen_gt_blind_bottom_center
+
+official_source_contract:
+  dev_kit_repository: https://github.com/tum-traffic-dataset/tum-traffic-dataset-dev-kit
+  dev_kit_commit: efa1963dd64277ac9de9251e449bdc1f47e765b1
+  software_license: MIT
+  dataset_asset_license: CC-BY-NC-ND-4.0
+  road_plane_required: true
+  longitudinal_axis_required: false
+  hd_map_required: false
+  reference_derived_geometry_permitted: false
+  source_identity_reverification_required: true
+  expected_calibration_git_blobs_from_historical_text:
+    s110_camera_basler_south1_8mm: 08fe0ec9e8303c3510f3b232f3b91765a7a143f6
+    s110_camera_basler_south2_8mm: 0eb86ee9e1d7bc5aaecad7a5f39506046f2051dc
+
+projection_gates:
+  intrinsic_condition_number_max: 1000000.0
+  ray_plane_incidence_cosine_min: 0.01
+  road_intersection_distance_m_max: 300.0
+
+camera_protocol:
+  streams: [s110_camera_basler_south1_8mm, s110_camera_basler_south2_8mm]
+  execution: independent_per_camera
+  cross_camera_track_fusion_permitted: false
+  phase_a_seal_required: true
+  output_publish_policy: no_replace
+
+reference_protocol:
+  access_before_phase_a_seal_permitted: false
+  association_features: [time_overlap, spatial_compatibility, class_compatibility]
+  reference_speed_for_association_permitted: false
+  reference_speed_for_eligibility_permitted: false
+  estimand: same_window_componentwise_ols_then_3.6_hypot
+  role: lidar_annotation_trajectory_derived_reference
+  direct_ground_truth: false
+
+evaluation_protocol:
+  fixed_reference_denominator: true
+  primary_metric: mae_kmh
+  secondary_metrics: [rmse_kmh, median_ae_kmh, p95_ae_kmh, signed_bias_kmh]
+  per_camera_min_point_success: 30
+  bootstrap_cluster: complete_sixty_second_time_block
+  bootstrap_iterations: 10000
+  bootstrap_seed: 0
+  minimum_nonempty_blocks_for_ci: 4
+  duration_strata_s: [1.0, 2.0]
+  formal_interval_metrics_permitted: false
+  external_results_may_select_parameters: false
+  external_results_may_change_utfpr_retained_winner: false
+  cross_dataset_mae_pooling_permitted: false
+
+access_policy:
+  current_authorization: rejected_before_implementation
+  implementation_authorized: false
+  synthetic_tests_authorized: false
+  provenance_static_preflight_authorized: false
+  phase_a_camera_access_authorized: false
+  phase_b_reference_access_authorized: false
+  speed_evaluation_authorized: false
+  allowed_tumtraf_subset_after_separate_authorization: R2_S1
+  r0_r1_access_permitted: false
+  r2_s2_s3_s4_access_permitted: false
+  utfpr_set03_access_permitted: false
+  utfpr_set02_set04_set05_access_permitted: false
+  infra_3drc_access_permitted: false
+
+drive_policy:
+  existing_original_objects_modifiable: false
+  original_assets_read_only: true
+  derived_archive_create_upload_download_permitted: true
+  versioned_derived_archive_overwrite_permitted: true
+  delete_move_or_rename_permitted: false
+
+output_path: data/outputs/evidence/tumtraf/r2_s1_planar_vector_interval_ols_v1
+output_publish_policy: no_replace
+
+stop_protocol:
+  external_dataset_role_conflict: triggered
+  same_namespace_rework: forbidden
+  unknown_field_or_hash_mismatch: fail_closed
+  provenance_failure: freeze_invalidated_stage
+  synthetic_math_failure: freeze_negative_before_data_access
+  performance_failure: freeze_external_negative_result
+  change_method_or_add_grid_after_result: forbidden
+  modify_utfpr_after_external_result: forbidden

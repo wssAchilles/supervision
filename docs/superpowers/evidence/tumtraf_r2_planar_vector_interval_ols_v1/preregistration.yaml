@@ -1,0 +1,388 @@
+schema_version: 1
+artifact_kind: tumtraf_algorithm_stage_preregistration
+stage_id: tumtraf_r2_planar_vector_interval_ols_v1
+candidate_namespace: tumtraf_r2_planar_vector_interval_ols_v1
+review_date: '2026-07-22'
+status: rejected_before_implementation_due_to_external_dataset_role_conflict
+
+research_question: >-
+  Can a camera-only, true-timestamp, component-wise planar OLS velocity norm avoid the
+  unidentifiable road-axis requirement while producing reproducible TUMTraf R2_S1 interval-speed
+  estimates without reference-assisted tuning?
+
+candidate_protocol:
+  candidate_count: 1
+  primary_hypothesis:
+    candidate_id: tumtraf_r2_planar_vector_interval_ols_v1
+    promotion_eligible_within_stage: false
+    role: new_external_only_hypothesis
+  sensitivity_control: null
+  tunable_parameters: {}
+  parameter_grid: []
+  result_selected_parameters_permitted: false
+  robust_variant_permitted: false
+  covariance_variant_permitted: false
+  map_heading_variant_permitted: false
+
+mathematical_contract:
+  input_position: camera_ground_plane_world_point_m_xy
+  input_timestamp: actual_camera_filename_timestamp_ns
+  common_sample_mask_for_x_and_y: true
+  common_time_origin_for_x_and_y: first_selected_timestamp
+  normalized_time_expression: (timestamp_ns_i - timestamp_ns_0) / 1e9
+  x_model: x_i = alpha_x + beta_x * t_i + epsilon_x_i
+  y_model: y_i = alpha_y + beta_y * t_i + epsilon_y_i
+  fit_method: equal_weight_ordinary_least_squares
+  signed_velocity_mps: [beta_x, beta_y]
+  raw_speed_expression: 3.6 * hypot(beta_x, beta_y)
+  final_speed_expression: raw_speed_kmh
+  affine_policy: identity_exactly_once
+  affine_slope: 1.0
+  affine_offset_kmh: 0.0
+  formal_speed_uncertainty: unavailable
+  formal_interval_claim: unavailable
+  coordinate_translation_invariant: true
+  coordinate_orthogonal_rotation_invariant: true
+  reflection_invariant_scalar_speed: true
+  reference_or_truth_used_by_estimator: false
+  reference_or_truth_used_by_weights: false
+  reference_or_truth_used_by_eligibility: false
+
+estimand_contract:
+  name: frozen_window_best_fit_constant_planar_velocity_magnitude
+  camera_estimand: planar_vector_ols_speed_norm
+  reference_estimand: same_window_planar_vector_ols_speed_norm
+  mean_path_speed_claim_permitted: false
+  instantaneous_speed_claim_permitted: false
+  direct_lidar_truth_wording_permitted: false
+  reference_wording_en: reference speed derived from TUMTraf R2 LiDAR-annotated 3-D trajectories
+  reference_wording_zh: TUMTraf R2 LiDAR annotated 3-D trajectory derived reference speed
+  curvature_interpretation: >-
+    On a curved path the estimand is a best-fit chord-velocity magnitude and may be lower than mean
+    path speed.
+
+structural_conditions:
+  min_samples: 8
+  min_span_s: 0.4
+  min_frame_coverage: 0.5
+  max_source_frame_gap: 20
+  frame_window: inclusive
+  source_frame_indices_required: true
+  strictly_increasing_timestamps_required: true
+  duplicate_frame_policy: reject
+  duplicate_timestamp_policy: reject
+  nonfinite_policy: reject
+  fixed_fps_permitted: false
+  fps_override_permitted: false
+  lane_affine_permitted: false
+  gap_fill_permitted: false
+  sample_deletion_after_selection_permitted: false
+
+historical_boundary:
+  predecessor_stage: tumtraf_r2_official_hd_map_axial_interpolation_v4
+  predecessor_status: provenance_contract_failure_before_algorithm_execution
+  predecessor_mathematical_hypothesis_evaluated: false
+  predecessor_authorization_inherited: false
+  predecessor_source_identity_constants_inherited: false
+  independent_theory: planar_vector_norm_without_axis_or_heading
+  retained_utfpr_candidate_id: interval_ols_stage_isolated
+  retained_winner_contract_hash: 6fac6d9cf7d076dbc974c458c553693a15d1dc2c0b9f8a1d979b98cab2a83710
+  external_result_may_change_retained_winner: false
+  external_result_may_readmit_h5: false
+  external_result_may_trigger_set03: false
+
+source_review:
+  naver_cctv:
+    repository: https://github.com/naver/cctv
+    commit: 80b8bc4964eddfda32c40e6d1c8fe8b62f777f55
+    license: CC-BY-NC-SA-3.0
+    code_copy_permitted_by_this_stage: false
+    license_sha256: f2b23d6a5a6c83e6e99a76b752f992f4d7db0aa46cbc500c35a7b5bea15f6ccd
+    speed_py_sha256: ffd2345c9f976a6f6c024738819d3338c42cbb399a20fdf157c4cdd8e4f8cb49
+  tum_dev_kit:
+    repository: https://github.com/tum-traffic-dataset/tum-traffic-dataset-dev-kit
+    commit: efa1963dd64277ac9de9251e449bdc1f47e765b1
+    software_license: MIT
+    dataset_asset_license: CC-BY-NC-ND-4.0
+    software_source_identity_reverification_required: true
+    static_asset_identity_reverification_required: true
+    map_zip_required_by_candidate: false
+    longitudinal_axis_required_by_candidate: false
+    hd_map_heading_required_by_candidate: false
+    expected_camera_calibration_git_blobs_from_historical_text:
+      s110_camera_basler_south1_8mm: 08fe0ec9e8303c3510f3b232f3b91765a7a143f6
+      s110_camera_basler_south2_8mm: 0eb86ee9e1d7bc5aaecad7a5f39506046f2051dc
+
+data_roles:
+  tumtraf_r2_s1: forbidden_for_new_candidate_development
+  tumtraf_r0_r1: forbidden
+  tumtraf_r2_s2_s3_s4: forbidden
+  utfpr_set01: frozen_historical_evidence_only
+  utfpr_set03: forbidden
+  utfpr_set02_set04_set05: forbidden
+  infra_3drc: forbidden
+  cross_dataset_parameter_feedback: forbidden
+
+upstream_runtime:
+  detector_model_path: yolo11n.pt
+  detector_model_sha256: 0ebbc80d4a7680d14987a577cd21342b65ecfd94632bd9a8da63ae6417644ee1
+  device: mps
+  detector_confidence: 0.25
+  detector_iou: 0.45
+  allowed_class_ids: [2, 3, 5, 7]
+  tracker: ByteTrack
+  tracker_parameter_policy: supervision_bytetrack_defaults
+  tracker_parameter_overrides: {}
+  ground_contact_rule: frozen_gt_blind_bottom_center
+  detector_tuning_permitted: false
+  tracker_tuning_permitted: false
+
+geometry_protocol:
+  source: official_static_camera_to_road_metric_geometry
+  road_plane_required: true
+  longitudinal_axis_required: false
+  lane_or_route_selection_required: false
+  reference_derived_geometry_permitted: false
+  intrinsic_condition_number_max: 1000000.0
+  ray_plane_incidence_cosine_min: 0.01
+  road_intersection_distance_m_max: 300.0
+  geometry_failure_policy: reject_before_observation_publication
+  provenance_receipt_required_before_phase_a: true
+
+phase_authorization:
+  implementation_authorized: false
+  synthetic_tests_authorized: false
+  provenance_static_preflight_authorized: false
+  phase_a_camera_access_authorized: false
+  phase_b_reference_access_authorized: false
+  speed_evaluation_authorized: false
+  authorization_source: future_hash_bound_research_gate_receipt
+
+implementation_protocol:
+  candidate_module: backend/ops/evidence/tumtraf_external_validation/planar_vector_interval_ols.py
+  candidate_test: backend/tests/unit/ops/evidence/test_tumtraf_planar_vector_interval_ols.py
+  required_reuse:
+    - backend.domain.speed.interval_estimation.MetricObservationV2
+    - backend.domain.speed.interval_estimation.estimate_interval_speed
+  forbidden_modifications:
+    - backend/domain/speed/interval_estimation.py production semantics
+    - backend/ops/evidence/utfpr candidate enums or grids
+    - backend/domain/speed production profiles
+    - FastAPI
+    - WebSocket
+    - frontend
+  kernel_sha256: null
+  kernel_status: not_implemented
+
+research_gate_adjudication:
+  reviewed_at: '2026-07-22'
+  decision: rejected_before_implementation
+  implementation_or_data_access_authorized: false
+  primary_blocker: >-
+    TUMTraf is reserved for validation of a method frozen through the UTFPR development protocol;
+    this candidate changes the point estimator and therefore cannot be developed or promoted on
+    TUMTraf R2_S1.
+  additional_blockers:
+    - external_success_and_promotion_thresholds_not_frozen
+    - r2_s1_duration_incompatible_with_four_sixty_second_block_bootstrap
+    - reference_estimand_and_fixed_denominator_not_fully_frozen
+    - association_and_runtime_provenance_not_fully_frozen
+  independent_review_counts:
+    specification_and_contract: {critical: 1, important: 4}
+    mathematical_and_statistical: {critical: 0, important: 7}
+    source_license_and_data_boundary: {critical: 0, important: 5}
+  disposition:
+    same_namespace_rework_permitted: false
+    code_implementation_permitted: false
+    synthetic_test_implementation_permitted: false
+    provenance_static_preflight_permitted: false
+    phase_a_permitted: false
+    phase_b_permitted: false
+    speed_evaluation_permitted: false
+    successor_requirement: new_utfpr_set01_stage_with_independent_research_gate
+
+phase_a_protocol:
+  subset: R2_S1
+  camera_streams:
+    - s110_camera_basler_south1_8mm
+    - s110_camera_basler_south2_8mm
+  execution: independent_per_camera
+  allowed_inputs:
+    - camera_images
+    - camera_filename_timestamp_ns
+    - official_static_camera_to_road_geometry
+    - frozen_detector_and_tracker
+  forbidden_inputs:
+    - lidar_points
+    - dynamic_openlabel
+    - reference_trajectory
+    - reference_speed
+    - association
+    - speed_error
+  output_publish_policy: atomic_no_replace
+  full_track_diagnostic_may_select_events: false
+  current_status: not_authorized
+
+phase_a_seal:
+  required_before_any_reference_access: true
+  required_hashes:
+    - camera_manifest_hash
+    - geometry_hash
+    - observation_cache_hash
+    - track_hash
+    - prediction_kernel_hash
+    - candidate_config_hash
+    - provenance_receipt_hash
+  required_per_track_lineage:
+    - camera_id
+    - tracker_id
+    - signed_velocity_mps
+    - full_track_speed_kmh
+    - actual_timestamp_start_ns
+    - actual_timestamp_end_ns
+    - sample_count
+    - frame_coverage
+    - maximum_source_frame_gap
+    - terminal_state
+  forbidden_field_tokens:
+    - truth
+    - gt_speed
+    - reference_speed
+    - lidar_uuid
+    - association_error
+  mutable_or_replaceable_seal_policy: reject
+
+phase_b_protocol:
+  current_status: not_authorized
+  phase_a_seal_reverification_required: true
+  b1_association_and_window_freeze:
+    reference_speed_available_to_association: false
+    error_available_to_association: false
+    allowed_association_features: [time_overlap, spatial_compatibility, class_compatibility]
+    clock_conversion_contract_required: true
+    association_audit_count: 10
+    association_and_window_hash_required: true
+  b2_camera_prediction_freeze:
+    allowed_inputs:
+      - immutable_phase_a_observation_rows
+      - measurement_id
+      - camera_id
+      - tracker_id
+      - frozen_frame_and_timestamp_window
+    forbidden_inputs:
+      - reference_position
+      - reference_speed
+      - speed_error
+    detector_or_tracker_rerun_permitted: false
+    output_publish_policy: atomic_no_replace
+  b3_reference_and_evaluation:
+    reference_input: lidar_annotated_3d_trajectory
+    reference_projection: official_road_plane_xy
+    reference_formula: same_window_componentwise_ols_then_3.6_hypot
+    camera_prediction_replacement_permitted: false
+
+denominator_contract:
+  fixed_reference_denominator: true
+  equations:
+    - N_ref = N_associated + N_unmatched + N_ambiguous
+    - N_associated = N_point_success + N_rejected + N_failed
+  failure_removal_from_denominator_permitted: false
+  per_camera_reporting_required: true
+  cross_camera_duplicate_pooling_permitted: false
+
+evaluation_protocol:
+  primary_metric: mae_kmh
+  secondary_metrics:
+    - rmse_kmh
+    - median_ae_kmh
+    - p95_ae_kmh
+    - signed_bias_kmh
+    - association_coverage
+    - fixed_denominator_point_coverage
+  vector_component_accuracy_claim: false
+  interval_metrics_permitted: false
+  uncertainty_metrics_permitted: false
+  descriptive_diagnostics:
+    - component_residual_rms_x_m
+    - component_residual_rms_y_m
+    - planar_residual_rms_m
+    - support_duration_s
+    - frame_coverage
+    - maximum_source_frame_gap
+  diagnostic_thresholds: {}
+  diagnostics_may_filter_or_select: false
+  duration_strata_s: [1.0, 2.0]
+  class_strata_required: true
+  per_camera_min_point_success_for_external_point_claim: 30
+
+bootstrap_protocol:
+  cluster_unit: complete_sixty_second_time_block
+  iterations: 10000
+  seed: 0
+  confidence_level: 0.95
+  minimum_nonempty_blocks: 4
+  insufficient_blocks_status: ci_unavailable
+
+interpretation_protocol:
+  phase_a_only_success_claim: camera_metric_prediction_feasibility_only
+  phase_b_success_claim: external_support_for_new_planar_vector_hypothesis_only
+  retained_winner_validation_claim_permitted: false
+  direct_lidar_ground_truth_claim_permitted: false
+  cross_dataset_mae_pooling_permitted: false
+  poor_performance_status: frozen_external_negative_result
+
+output_protocol:
+  root: data/outputs/evidence/tumtraf/r2_s1_planar_vector_interval_ols_v1
+  publish_policy: no_replace
+  research_gate_receipt: data/tests/tumtraf_r2_planar_vector_interval_ols_research_gate_receipt_v1.json
+  provenance_receipt: data/tests/tumtraf_r2_planar_vector_interval_ols_provenance_receipt_v1.json
+  phase_a_seal: data/outputs/evidence/tumtraf/r2_s1_planar_vector_interval_ols_v1/phase_a_seal.json
+  association_receipt: data/outputs/evidence/tumtraf/r2_s1_planar_vector_interval_ols_v1/association_receipt.json
+  prediction_seal: data/outputs/evidence/tumtraf/r2_s1_planar_vector_interval_ols_v1/prediction_seal.json
+  manifest: data/outputs/evidence/tumtraf/r2_s1_planar_vector_interval_ols_v1/manifest.json
+  ledger: data/outputs/evidence/tumtraf/r2_s1_planar_vector_interval_ols_v1/ledger.json
+
+drive_policy:
+  existing_original_objects_modifiable: false
+  original_assets_read_only: true
+  derived_archive_create_upload_download_permitted: true
+  delete_move_or_rename_permitted: false
+  derived_archive_create_upload_download_permitted: true
+  versioned_derived_archive_overwrite_permitted: true
+  delete_move_or_rename_permitted: false
+
+stop_protocol:
+  unknown_field_or_contract_mismatch: fail_closed
+  source_or_provenance_mismatch: freeze_invalidated_stage
+  synthetic_math_failure: freeze_negative_before_data_access
+  phase_a_failure: freeze_feasibility_negative_result
+  phase_b_gate_failure: freeze_without_speed_result
+  numerical_performance_failure: freeze_external_negative_result
+  change_candidate_after_result: forbidden
+  add_parameter_grid_after_result: forbidden
+  add_curvature_filter_after_result: forbidden
+  promote_sensitivity_after_failure: not_applicable_no_sensitivity
+  modify_utfpr_after_external_result: forbidden
+  require_new_independent_theory_for_successor: true
+
+research_gate_requirements:
+  artifacts:
+    - docs/superpowers/evidence/tumtraf_r2_planar_vector_interval_ols_v1/literature_review.md
+    - docs/superpowers/evidence/tumtraf_r2_planar_vector_interval_ols_v1/idea_to_code_matrix.md
+    - docs/superpowers/evidence/tumtraf_r2_planar_vector_interval_ols_v1/preregistration.yaml
+    - data/tests/tumtraf_r2_planar_vector_interval_ols_v1.yaml
+  independent_reviews:
+    - specification_and_contract
+    - mathematical_and_statistical
+    - source_license_and_data_boundary
+    - code_quality_and_minimality
+  critical_findings_allowed: 0
+  important_findings_allowed: 0
+  first_receipt_may_authorize:
+    - implementation
+    - synthetic_tests
+    - provenance_static_preflight
+  first_receipt_must_not_authorize:
+    - phase_a_camera_access
+    - phase_b_reference_access
+    - speed_evaluation

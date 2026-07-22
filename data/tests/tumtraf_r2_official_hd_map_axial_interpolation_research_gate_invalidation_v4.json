@@ -1,0 +1,194 @@
+{
+  "schema_version": 1,
+  "artifact_kind": "tumtraf_algorithm_stage_research_gate_invalidation",
+  "receipt_id": "tumtraf_r2_official_hd_map_axial_interpolation_v4_research_gate_invalidation_v4",
+  "stage_id": "tumtraf_r2_official_hd_map_axial_interpolation_v4",
+  "adjudicated_at": "2026-07-22",
+  "source_commit": "94b66e569ace326a6dafdde7ab27f752d96929d4",
+  "official_dev_kit_commit": "efa1963dd64277ac9de9251e449bdc1f47e765b1",
+  "review_status": "failed_during_authorized_provenance_preflight",
+  "stage_status": "invalidated_before_static_candidate_run",
+  "authorization_override": {
+    "supersedes": "data/tests/tumtraf_r2_official_hd_map_axial_interpolation_research_gate_receipt_v4.json",
+    "revokes_prior_implementation_authorization": true,
+    "revokes_provenance_preflight_authorization": true,
+    "revokes_static_candidate_authorization": true,
+    "effective_authorization": "all_v4_implementation_preflight_static_dynamic_and_speed_permissions_false"
+  },
+  "research_artifacts": [
+    {
+      "path": "data/tests/tumtraf_r2_official_hd_map_axial_interpolation_v4.yaml",
+      "sha256": "e77fe8e5ed1c05ff6d09b66e62367a033fa78b1cf526278f72a257e04dcd938f"
+    },
+    {
+      "path": "docs/superpowers/evidence/tumtraf_r2_official_hd_map_axial_interpolation_v4/literature_review.md",
+      "sha256": "6fe5924dab50ce909e0a45959d3cbb71ec3343ac9a12abcd90c95b27ab3a2c02"
+    },
+    {
+      "path": "docs/superpowers/evidence/tumtraf_r2_official_hd_map_axial_interpolation_v4/idea_to_code_matrix.md",
+      "sha256": "3491c886a99c2e6c5ccddd282a7707030455851965b0ec4f86876fe6e90e49ea"
+    },
+    {
+      "path": "docs/superpowers/evidence/tumtraf_r2_official_hd_map_axial_interpolation_v4/preregistration.yaml",
+      "sha256": "815a1fee3876dce8673c98dd1c1fc2402e43310d134aa494a23711500fe16286"
+    }
+  ],
+  "prior_receipts": {
+    "predecessor_invalidation": {
+      "path": "data/tests/tumtraf_r2_official_hd_map_axial_interpolation_research_gate_invalidation_v3.json",
+      "sha256": "040d1591f85668bdc94f0a2507deac506c557d73f165235ba8f509b95d7af9c0"
+    },
+    "research_gate": {
+      "path": "data/tests/tumtraf_r2_official_hd_map_axial_interpolation_research_gate_receipt_v4.json",
+      "sha256": "47abc60c442a492fdee2cd382dc9ebaea4262d8ec22c6cdcebc33e88c32e1211"
+    },
+    "access_audit_profile": {
+      "path": "data/tests/tumtraf_r2_official_hd_map_axial_interpolation_access_audit_profile_v4.sb",
+      "sha256": "5a356131a2193ac49718f207e69bd8050cf385973dbba11d331c4460d048be3e"
+    },
+    "access_audit_log": {
+      "path": "data/tests/tumtraf_r2_official_hd_map_axial_interpolation_access_audit_log_v4.jsonl",
+      "sha256": "ac7c4d6f6289830f968e4e9e3ca8b3ca8082a6043f12cab06a7f48b4a5ff830e"
+    },
+    "successful_provenance_preflight": {
+      "path": "data/tests/tumtraf_r2_official_hd_map_axial_interpolation_provenance_preflight_v4.json",
+      "status": "not_created"
+    }
+  },
+  "implementation_artifacts": [
+    {
+      "path": "backend/ops/evidence/tumtraf_external_validation/axial_heading_provenance_preflight.py",
+      "sha256": "f3e7d403b5b4690395e615a973c3ec447634c94dbbe8aa92a7227a8ed4838437"
+    },
+    {
+      "path": "backend/tests/unit/ops/evidence/test_tumtraf_axial_provenance_preflight.py",
+      "sha256": "cbead601fe48935a3d4f2295d436b8577cbdbd385862b12aab24aab13a347f42"
+    },
+    {
+      "path": ".superpowers/sdd/v4-provenance-preflight-report.md",
+      "sha256": "62e6d0dc6dd269dee806e4dfeb2f6c657ce469a7444a7d04ffbf0f92feae3495"
+    }
+  ],
+  "preflight_attempts": [
+    {
+      "attempt": 1,
+      "checkout_role": "fresh_clean_detached_official_commit",
+      "path_role": "macos_tmp_symlink_spelling",
+      "result": "rejected_before_dev_kit_open",
+      "failure": "dev-kit root must be a real no-symlink directory path",
+      "official_parser_started": false,
+      "receipt_written": false
+    },
+    {
+      "attempt": 2,
+      "checkout_role": "same_fresh_clean_detached_official_commit",
+      "path_role": "physical_absolute_path",
+      "result": "failed_closed_at_source_identity_gate",
+      "failure": "official calibration identity differs for south2",
+      "official_parser_started": false,
+      "receipt_written": false
+    }
+  ],
+  "source_identity_mismatch": {
+    "path": "calib/s110_camera_basler_south2_8mm.json",
+    "frozen_expected": {
+      "size_bytes": 2862,
+      "git_blob_sha1": "0eb86ee1e9d7bc5aaecad7a5f39506046f2051dc",
+      "sha256": "2de9d5f7a859e71448a05693a1666275206a04bdfe81eb6cc81dc3f3ddb0bab5"
+    },
+    "observed_at_pinned_commit": {
+      "git_tree_mode": "100755",
+      "object_type": "blob",
+      "size_bytes": 2862,
+      "git_blob_sha1": "0eb86ee9e1d7bc5aaecad7a5f39506046f2051dc",
+      "sha256": "2de9d5f7a859e71448a05693a1666275206a04bdfe81eb6cc81dc3f3ddb0bab5"
+    },
+    "independent_historical_evidence": [
+      {
+        "path": "data/tests/tumtraf_r2_s1_static_geometry_feasibility_v1.json",
+        "sha256": "9b50bb0dde0d3214fe9c87bbce3f7c914edd40c88a1567c2f12c140f0df086d3",
+        "records_observed_git_blob_sha1": true
+      },
+      {
+        "path": "docs/superpowers/evidence/2026-07-18-tumtraf-r2-s1-static-geometry-feasibility.md",
+        "sha256": "a7a6107b732195924b2d0f68f9dc9e9019e38c2765250b5bea24e508337dabe2",
+        "records_observed_git_blob_sha1": true
+      }
+    ],
+    "adjudication": "frozen_git_blob_sha1_transcription_error",
+    "same_bytes_by_size_and_sha256": true,
+    "same_namespace_patch_or_rerun_allowed": false
+  },
+  "verification_method": {
+    "checkout": "fresh clean detached checkout of the pinned official commit",
+    "commands": [
+      "git rev-parse HEAD",
+      "git status --porcelain=v1",
+      "git ls-tree HEAD calib/s110_camera_basler_south2_8mm.json",
+      "git hash-object calib/s110_camera_basler_south2_8mm.json",
+      "git cat-file -t 0eb86ee9e1d7bc5aaecad7a5f39506046f2051dc",
+      "git cat-file -s 0eb86ee9e1d7bc5aaecad7a5f39506046f2051dc",
+      "shasum -a 256 calib/s110_camera_basler_south2_8mm.json"
+    ],
+    "checkout_head_matched_pinned_commit": true,
+    "checkout_status_clean": true
+  },
+  "triggered_stop_rules": [
+    "any_source_input_contract_or_hash_mismatch",
+    "failure_freezes_complete_negative_v4_result",
+    "no_similar_variant_search_after_failure_without_new_independent_theory_and_new_stage",
+    "no_method_candidate_parameter_metric_or_threshold_expansion"
+  ],
+  "preflight_outcome": {
+    "candidate_executed": false,
+    "metrics_produced": false,
+    "validation_results_read": false,
+    "restricted_dataset_assets_read": false,
+    "failure_recorded_before_static_candidate_run": true
+  },
+  "research_gate_basis": {
+    "mathematical_hypothesis_status": "not_evaluated",
+    "provenance_preflight_status": "failed",
+    "static_candidate_status": "not_run",
+    "phase_a_status": "not_run",
+    "phase_b_status": "not_run",
+    "dynamic_reference_status": "not_accessed",
+    "speed_validation_status": "not_run",
+    "utfpr_or_external_feedback_status": "none"
+  },
+  "disposition": {
+    "implementation_authorized": false,
+    "provenance_preflight_authorized": false,
+    "static_candidate_run_authorized": false,
+    "phase_a_authorized": false,
+    "phase_b_authorized": false,
+    "dynamic_reference_access_authorized": false,
+    "speed_validation_authorized": false,
+    "same_namespace_rerun_authorized": false,
+    "retained_winner": "interval_ols_stage_isolated",
+    "required_next_step": "Do not repair or rerun v4. A similar axial variant requires new independent theory and a new versioned research gate; otherwise continue only separately preregistered validation of the frozen retained winner."
+  },
+  "interpretation_boundary": {
+    "algorithm_performance_conclusion": "not_available",
+    "failure_scope": "frozen_provenance_contract",
+    "may_be_reported_as_static_algorithm_negative_result": false,
+    "may_be_deleted_or_reinterpreted": false
+  },
+  "receipt_freeze": {
+    "status": "frozen_by_git_commit_and_sha256_sidecar",
+    "sidecar_path": "data/tests/tumtraf_r2_official_hd_map_axial_interpolation_research_gate_invalidation_v4.json.sha256",
+    "same_namespace_mutation_forbidden": true
+  },
+  "data_boundary": {
+    "read": [
+      "repository source, tests, YAML, receipts and path strings",
+      "fresh clean pinned official static dev-kit software, map and South1/South2 calibration under the authorized provenance preflight"
+    ],
+    "tumtraf_dynamic_or_reference_access": false,
+    "utfpr_set03_or_locked_test_access": false,
+    "infra_3drc_access": false,
+    "original_assets_modified": false,
+    "official_source_map_or_calibration_redistributed": false,
+    "drive_existing_objects_modified": false
+  }
+}

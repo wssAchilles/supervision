@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "receipt_kind": "utfpr_h9_research_gate_receipt_v1",
+  "stage_id": "utfpr_h9_planar_vector_interval_ols_v1",
+  "from_state": "research_draft",
+  "to_state": "preregistration_frozen",
+  "candidate_namespace": "utfpr_h9_planar_vector_interval_ols_v1",
+  "primary_hypothesis": "h9_planar_vector_interval_ols_oof_affine_v1",
+  "source_commit": "fbf623edcb7a9f46fbab39da4f29381845c47eff",
+  "literature_review_sha256": "cacaa24536d4510dd8c80103fe1ea5d443ff2edcae8e285acb1c27764b51bf2c",
+  "idea_to_code_matrix_sha256": "9bd97878673f82ce0eeb8450faee6f159b1819766e040b48190fe02d08453d4a",
+  "preregistration_sha256": "f50a2581038841435cdbdb5dc04cad75ea155abbf51054b77e833a9a31c1385e",
+  "strict_config_sha256": "0dc4fcb032e4ad55c8895a7535e9ec97f7de7570473537ccaaa181e89bc967a6",
+  "review_ids": [
+    "h9_revised_gate_review",
+    "h9_revised_contract_check",
+    "h9_revised_science_review"
+  ],
+  "review_outcomes": [
+    {
+      "review_id": "h9_revised_gate_review",
+      "scope": "full_gate_and_data_boundary",
+      "outcome": "passed_zero_critical_zero_important"
+    },
+    {
+      "review_id": "h9_revised_contract_check",
+      "scope": "revised_transition_and_schema_findings",
+      "outcome": "resolved_zero_remaining_critical_or_important"
+    },
+    {
+      "review_id": "h9_revised_science_review",
+      "scope": "revised_window_semantics_and_scientific_contract",
+      "outcome": "resolved_zero_remaining_critical_or_important"
+    }
+  ],
+  "implementation_and_synthetic_tests_allowed": true,
+  "issued_at": "2026-07-23T22:23:42+08:00",
+  "receipt_sha256": "55c424bd6effdf85f8844e890fc2f323a6f4e3b0e2666d5b0ce96f5ec2684e70"
+}

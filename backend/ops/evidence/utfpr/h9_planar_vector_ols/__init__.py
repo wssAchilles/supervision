@@ -13,6 +13,18 @@ from ops.evidence.utfpr.h9_planar_vector_ols.contracts import (
     H9SelectionMetadataV1,
 )
 from ops.evidence.utfpr.h9_planar_vector_ols.estimation import estimate_h9_raw
+from ops.evidence.utfpr.h9_planar_vector_ols.folds import (
+    H9_BLOCK_CONTRACT_HASH,
+    H9_COMMON_COHORT_COUNT,
+    H9_FOLD_IDS,
+    H9_PURGE_CONTRACT_HASH,
+    H9FoldContractError,
+    H9FoldRecord,
+    H9StructureWindow,
+    build_h9_fold_records,
+    parse_h9_structure_windows,
+    verify_h9_fold_records,
+)
 from ops.evidence.utfpr.h9_planar_vector_ols.receipts import (
     H9ReceiptError,
     verify_implementation_receipt,
@@ -27,11 +39,21 @@ __all__ = [
     "H9ReceiptError",
     "H9SelectionError",
     "H9SelectionMetadataV1",
+    "H9FoldContractError",
+    "H9FoldRecord",
+    "H9StructureWindow",
+    "H9_BLOCK_CONTRACT_HASH",
+    "H9_COMMON_COHORT_COUNT",
+    "H9_FOLD_IDS",
+    "H9_PURGE_CONTRACT_HASH",
     "H9_STRUCTURAL_CONDITIONS",
     "H9_STRUCTURAL_CONDITIONS_HASH",
     "adapt_h9_raw_window",
     "adapt_metric_observation_v2",
+    "build_h9_fold_records",
     "estimate_h9_raw",
+    "parse_h9_structure_windows",
+    "verify_h9_fold_records",
     "verify_implementation_receipt",
     "verify_research_gate_receipt",
 ]

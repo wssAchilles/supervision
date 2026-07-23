@@ -25,6 +25,12 @@ from ops.evidence.utfpr.h9_planar_vector_ols.folds import (
     parse_h9_structure_windows,
     verify_h9_fold_records,
 )
+from ops.evidence.utfpr.h9_planar_vector_ols.raw_artifacts import (
+    H9RawArtifactError,
+    H9RawArtifacts,
+    build_h9_raw_artifacts,
+    verify_h9_raw_artifacts,
+)
 from ops.evidence.utfpr.h9_planar_vector_ols.receipts import (
     H9ReceiptError,
     verify_implementation_receipt,
@@ -36,6 +42,8 @@ __all__ = [
     "H9RawObservation",
     "H9RawPrediction",
     "H9RawWindow",
+    "H9RawArtifactError",
+    "H9RawArtifacts",
     "H9ReceiptError",
     "H9SelectionError",
     "H9SelectionMetadataV1",
@@ -51,9 +59,11 @@ __all__ = [
     "adapt_h9_raw_window",
     "adapt_metric_observation_v2",
     "build_h9_fold_records",
+    "build_h9_raw_artifacts",
     "estimate_h9_raw",
     "parse_h9_structure_windows",
     "verify_h9_fold_records",
+    "verify_h9_raw_artifacts",
     "verify_implementation_receipt",
     "verify_research_gate_receipt",
 ]

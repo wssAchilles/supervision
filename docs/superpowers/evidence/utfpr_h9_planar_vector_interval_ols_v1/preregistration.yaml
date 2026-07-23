@@ -1,0 +1,486 @@
+schema_version: 1
+stage_id: utfpr_h9_planar_vector_interval_ols_v1
+candidate_namespace: utfpr_h9_planar_vector_interval_ols_v1
+primary_hypothesis: h9_planar_vector_interval_ols_oof_affine_v1
+status: research_draft_until_valid_research_gate_receipt
+
+scientific_question: >-
+  在冻结 UTFPR Set01 视觉支持窗口内，以同一组 GT-blind V2 观测分别拟合平面 x/y
+  速度分量并取其欧氏模，能否在保持固定 72/72 覆盖率的同时改善冻结轴向 interval OLS
+  的点速度误差？
+
+research_gate:
+  initial_state: research_draft
+  effective_state_source: validated_receipt_chain
+  pre_gate_code_draft_disposition: discarded_untracked_without_data_execution_before_freeze
+  research_artifacts:
+    literature_review: docs/superpowers/evidence/utfpr_h9_planar_vector_interval_ols_v1/literature_review.md
+    idea_to_code_matrix: docs/superpowers/evidence/utfpr_h9_planar_vector_interval_ols_v1/idea_to_code_matrix.md
+    preregistration: docs/superpowers/evidence/utfpr_h9_planar_vector_interval_ols_v1/preregistration.yaml
+  strict_config: data/tests/utfpr_h9_planar_vector_interval_ols_v1.yaml
+  research_gate_receipt: data/tests/utfpr_h9_research_gate_receipt_v1.json
+  implementation_receipt: data/tests/utfpr_h9_implementation_receipt_v1.json
+  set01_evaluation_receipt: data/tests/utfpr_h9_set01_evaluation_receipt_v1.json
+  deterministic_result_receipt: data/tests/utfpr_h9_set01_deterministic_receipt_v1.json
+  publish_receipt: data/tests/utfpr_h9_set01_publish_receipt_v1.json
+  fold_membership_receipt: data/tests/utfpr_h9_fold_membership_receipt_v1.json
+  raw_seal_receipt: data/tests/utfpr_h9_raw_seal_receipt_v1.json
+  evaluation_unseal_receipt: data/tests/utfpr_h9_evaluation_unseal_receipt_v1.json
+  required_review_outcome:
+    unresolved_critical: 0
+    important: resolved_or_explicitly_accepted_with_rationale
+  research_gate_allows: [implementation, synthetic_tests]
+  implementation_receipt_allows: [set01_gt_blind_execution]
+  evaluation_unseal_rule: deterministic_raw_and_fold_seal_verification_not_external_user_authorization
+  state_machine:
+    - from: research_draft
+      to: preregistration_frozen
+      receipt: data/tests/utfpr_h9_research_gate_receipt_v1.json
+    - from: preregistration_frozen
+      to: implementation_verified
+      receipt: data/tests/utfpr_h9_implementation_receipt_v1.json
+    - from: implementation_verified
+      to: fold_membership_frozen
+      receipt: data/tests/utfpr_h9_fold_membership_receipt_v1.json
+    - from: fold_membership_frozen
+      to: set01_gt_blind_sealed
+      receipt: data/tests/utfpr_h9_raw_seal_receipt_v1.json
+    - from: set01_gt_blind_sealed
+      to: evaluation_unsealed
+      receipt: data/tests/utfpr_h9_evaluation_unseal_receipt_v1.json
+    - from: evaluation_unsealed
+      to: set01_evaluated
+      receipt: data/tests/utfpr_h9_set01_evaluation_receipt_v1.json
+    - from: set01_evaluated
+      to: result_frozen
+      receipt: data/tests/utfpr_h9_set01_deterministic_receipt_v1.json
+    - from: result_frozen
+      to: published
+      receipt: data/tests/utfpr_h9_set01_publish_receipt_v1.json
+
+candidate_roles:
+  primary:
+    id: h9_planar_vector_interval_ols_oof_affine_v1
+    role: sole_formal_primary_hypothesis
+  comparator:
+    id: interval_ols_stage_isolated
+    role: frozen_control_not_a_candidate
+    source: frozen_H5_Set01_artifact
+  sensitivity_control: null
+  parameter_grid: null
+
+literature_and_practice:
+  review_date: 2026-07-22
+  primary_sources:
+    - title: Robust Automatic Monocular Vehicle Speed Estimation for Traffic Surveillance
+      authors: Jerome Revaud and Martin Humenberger
+      year: 2021
+      venue: ICCV
+      classification: peer_reviewed_paper
+      url: https://openaccess.thecvf.com/content/ICCV2021/papers/Revaud_Robust_Automatic_Monocular_Vehicle_Speed_Estimation_for_Traffic_Surveillance_ICCV_2021_paper.pdf
+      access: accepted_full_text
+      use: metric_road_plane_speed_as_euclidean_motion_norm
+      compatibility: different_camera_calibration_tracker_and_benchmark; no_parameter_transfer
+    - title: A Video-Based System for Vehicle Speed Measurement in Urban Roadways
+      authors: Diogo C. Luvizon, Bogdan T. Nassu and Rodrigo Minetto
+      year: 2017
+      venue: IEEE T-ITS
+      classification: peer_reviewed_paper
+      url: https://pessoal.dainf.ct.utfpr.edu.br/rminetto/projects/vehicle-speed/Paper_ITS_final.pdf
+      access: author_hosted_full_text
+      use: UTFPR_fixed_camera_metric_roadway_and_physical_speed_reference_context
+      compatibility: 30.15_fps_and_fixed_geometry_context; no_threshold_transfer
+    - title: Comprehensive Data Set for Automatic Single Camera Visual Speed Measurement
+      authors: Jakub Sochor et al.
+      year: 2019
+      venue: IEEE T-ITS
+      classification: peer_reviewed_paper
+      doi: https://doi.org/10.1109/TITS.2018.2825609
+      url: https://www.fit.vut.cz/research/result-file/c147193/279880/2016-ITS-BrnoCompSpeed.pdf
+      access: institution_hosted_full_text
+      use: explicit_calibration_and_reference_protocol
+      compatibility: different_50_fps_and_LiDAR_optical_gate_truth
+  official_implementations:
+    - name: naver/cctv
+      classification: official_implementation
+      commit: 80b8bc4964eddfda32c40e6d1c8fe8b62f777f55
+      url: https://github.com/naver/cctv
+      license: CC_BY_NC_SA_3.0
+      reuse: behavioral_reference_only; no_source_copy
+      risk: non_commercial_share_alike_and_unshared_3d_models
+  public_benchmarks:
+    - name: JakubSochor/BrnoCompSpeed
+      classification: public_benchmark
+      commit: 3e142eff6469ef0fdbea7d1c4677b8d0448f11ac
+      url: https://github.com/JakubSochor/BrnoCompSpeed
+      license: root_license_not_verified
+      reuse: protocol_reference_only; no_source_copy
+  engineering_practice:
+    - classification: mature_engineering_practice
+      source: Python_3.11_math_hypot_and_canonical_serialization
+      reuse: standard_library_only
+  non_formal_sources: []
+  no_abstract_only_algorithm_claims: true
+
+mathematical_contract:
+  observation_model:
+    x_i: alpha_x + beta_x * t_i + epsilon_xi
+    y_i: alpha_y + beta_y * t_i + epsilon_yi
+  beta_fit: equal_weight_OLS_with_intercept_on_true_timestamp_s
+  raw_speed_kmh: 3.6 * hypot(beta_x, beta_y)
+  final_speed_kmh: a_lane * raw_speed_kmh + b_lane
+  covariance_weighting: false
+  covariance_usage: metadata_only_not_estimation
+  uncertainty_claim: none
+  robust_loss: none
+  smoothing: none
+  interpolation: none
+  clipping: none
+  projection: none
+  axis_or_heading_selection: none
+
+metric_coordinate_contract:
+  required: true
+  source: frozen_UTFPR_V2_projection
+  epistemic_status: working_assumption_not_independent_calibration_accuracy_validation
+  code_commit: 21027b477e1b5bcc3c0a6e66a9eed48e22222172
+  code_bindings:
+    - path: backend/infrastructure/benchmarks/utfpr_geometry.py
+      symbol: load_utfpr_geometry
+      git_blob: cbcc3c9be6f5c74228ad2085a6216eb4d5a094ff
+    - path: backend/infrastructure/benchmarks/utfpr_metric_candidate.py
+      symbol: _project_point
+      git_blob: b999f7fe0a63a948fc0463417faab74aaee5df1d
+    - path: backend/infrastructure/benchmarks/utfpr_metric_observations.py
+      symbol: project_utfpr_metric_observations_v2
+      git_blob: bbea88c2b574aa20de643391b77319cc59771744
+  field: world_point_m
+  units: metre
+  axes: x_y
+  equal_scale: frozen_working_assumption
+  orthogonal: frozen_working_assumption
+  scale_transform: diag([1/60, 1/60, 1])
+  transform_direction: homogeneous_image_xy1_left_multiplied_by_lane_image_to_ipm_metric_then_divide_by_w
+  frozen_asset_lineage:
+    geometry_asset_group: utfpr_official_set03_geometry
+    lanes_sha256: e7e6703458a154ce4f0d6aa89f9ea981e64ee881432aa71b5a5bdf3048046e0b
+    matrix_sha256: ed184dc3c3cf13586e1f8bd17cdc2ee7b427f2e466c5d2c69e0f334127728986
+    projection_hash: 6c01161f5e1006d5d99c1bbb8ee88e3cedb089ae65468a2d12e795263d2a9f75
+    projection_contract_hash: 2d16860a2ccb7ad50a092f5d00dd0d3c3fd01e0b387eb298f5338eaddf5d32bc
+    h9_direct_geometry_asset_access: forbidden
+    h9_input: frozen_Set01_V2_derived_cache_only
+  synthetic_numeric_fixture:
+    homography: [[0.0166666666666667, 0.0, 0.0], [0.0, 0.0166666666666667, 0.0], [0.0, 0.0, 1.0]]
+    image_point: [120.0, 180.0]
+    expected_world_point_m: [2.0, 3.0]
+    second_image_point: [180.0, 240.0]
+    expected_distance_m: 1.4142135623730951
+  verify_before_raw_seal: true
+  recalibration: forbidden
+
+selection_and_reuse:
+  source_type_at_trusted_adapter_boundary: MetricObservationV2
+  raw_window_type: H9RawWindow
+  raw_observation_type: H9RawObservation
+  raw_window_exact_fields: [measurement_id, tracker_id, component_id, frame_start, frame_end, observations]
+  raw_observation_exact_fields: [tracker_id, component_id, frame_index, timestamp_s, world_x_m, world_y_m, projection_chart_id]
+  excluded_from_raw_kernel: [dataset_id, clip, camera_id, class_id, lane_id, bbox_xyxy, contact_point_source, detection_confidence, measurement_confidence, calibration_quality, world_covariance_m2, auxiliary_velocity_kmh, profile, lane_speed_scale, axis, heading, truth_speed]
+  projection_chart_rule: exactly_one_nonempty_known_chart_per_event
+  projection_chart_registry: {"1": utfpr_v2_chart_1, "2": utfpr_v2_chart_2, "3": utfpr_v2_chart_3}
+  projection_chart_registry_source: frozen_V2_geometry_lane_id_at_trusted_adapter_boundary
+  projection_chart_use: compatibility_check_only_not_numeric_fit
+  selector: H9_narrow_structural_selector_with_frozen_conditions
+  selector_semantics:
+    input_window_validation: frame_start_frame_end_tracker_id_component_id_are_non_boolean_nonnegative_integers_and_frame_end_gte_frame_start
+    observation_validation: exact_H9RawObservation_type_and_all_numeric_fields_finite
+    inclusion_predicate: observation.component_id == window.component_id and observation.tracker_id == window.tracker_id and frame_start <= observation.frame_index <= frame_end
+    sort_key: [frame_index, timestamp_s, tracker_id, component_id]
+    no_observations: raw_failure_no_observations
+    duplicate_frame_index: raw_failure_duplicate_frame
+    duplicate_timestamp_s: raw_failure_duplicate_timestamp
+    timestamp_order: strictly_increasing_after_sort_else_raw_failure_non_monotonic_timestamps
+    projection_chart_validation: exactly_one_nonempty_known_projection_chart_id_else_raw_failure_projection_chart
+    expected_frame_count: frame_end - frame_start + 1
+    frame_coverage: count_unique_selected_frame_indices / expected_frame_count
+    missing_frame_count: expected_frame_count - count_unique_selected_frame_indices
+    selected_span_s: max(selected_timestamp_s) - min(selected_timestamp_s)
+    maximum_source_frame_gap: max(first_frame - frame_start, frame_end - last_frame, each_successive_frame_difference - 1)
+    threshold_order: [min_samples, min_span_s, max_source_frame_gap, min_frame_coverage]
+    threshold_failures: [raw_failure_insufficient_samples, raw_failure_insufficient_span, raw_failure_frame_gap_exceeded, raw_failure_insufficient_frame_coverage]
+    duplicate_policy: reject_without_deduplication
+    failure_policy: fail_closed_without_partial_prediction
+  fit_kernel: backend/domain/speed/interval_estimation.py::_linear_fit
+  fit_kernel_git_blob: 0db01324d4abe59bf0a5cfe130004893fd5be443
+  raw_selection_count: 1
+  fit_calls_after_selection: 2
+  beta_x: _linear_fit(selected_timestamp_s, selected_world_x_m).slope
+  beta_y: _linear_fit(selected_timestamp_s, selected_world_y_m).slope
+  interval_estimation_module_change: forbidden
+  selection_metadata_schema: H9SelectionMetadataV1
+  selection_metadata_exact_fields: [measurement_id, tracker_id, component_id, frame_start, frame_end, selected_frame_indices, selected_timestamps_s, selected_observation_count, selected_span_s, maximum_source_frame_gap, projection_chart_id, selected_observations_hash, structural_conditions_hash]
+  forbidden_selection_metadata_fields: [axis, velocity_mps, predicted_speed_kmh, residuals, uncertainty, covariance, truth_speed, lane_id, profile]
+  excluded_field_permutation_invariance: required_after_trusted_adapter_with_raw_DTO_bytes_held_fixed
+  selector_test_contract: [no_observations, duplicate_frame, duplicate_timestamp, non_monotonic_timestamp, non_finite_input, mixed_chart, unknown_chart, min_samples, min_span, boundary_gap, internal_gap, coverage, inclusive_window, deterministic_sort, excluded_field_permutation]
+  truth_speed_before_raw_seal: forbidden
+  comparator_artifact_before_raw_seal: forbidden
+  truth_window_rebuild: forbidden
+  world_covariance_for_weights: forbidden
+
+data_split_and_access:
+  development: UTFPR_Set01_only
+  verification: UTFPR_Set03_only_after_admission_and_freeze
+  locked: [UTFPR_Set02, UTFPR_Set04, UTFPR_Set05]
+  external: [TUMTraf, INFRA-3DRC]
+  external_role: no_feedback_into_H9
+  pre_raw_structure_artifact:
+    path: data/outputs/evidence/utfpr/set01_h5_interval_regression_v1/structure_queue.json
+    sha256: d508086fb629e54c9b703a0b28faf671b9858b7765652d7bc1c07677333f99aa
+    exact_fields: [dataset_id, clip, camera_id, measurement_id, frame_start, frame_end, tracker_id, component_id]
+  pre_raw_v2_adapter_allowlist: [tracker_id, component_id, frame_index, timestamp_s, world_point_m, lane_id]
+  pre_raw_lane_id_use: derive_and_validate_opaque_projection_chart_id_only
+  post_raw_seal_artifacts:
+    truth: gt_speed_for_oof_affine_and_evaluation
+    lane_and_scope_metadata: [lane_id, block_id, distance_stratum, track_age_stratum]
+    comparator: frozen_H5_predictions_after_identity_verification
+  opening_order: raw_structure_identity_then_fold_receipt_then_two_raw_runs_then_aggregate_raw_seal_then_evaluation_unseal
+  forbidden_operations_on_locked_or_verification_assets: [stat, open, hash, extract, parse, directory_traverse, symlink_resolve]
+  historical_set03_exists: true
+  historical_set03_claim: controlled_non_blind_validation_only
+  prior_disqualified_reviewer_event:
+    opened_historical_result_field_config: true
+    numeric_result_read: false
+    used_for_H9_selection: false
+    event_makes_future_H9_set03_non_blind: true
+  comparator_identity_chronology:
+    historical_controller_actual_blob_sha256_access_before_H9_contract_freeze: true
+    historical_access_class: file_bytes_read_for_identity_hash_without_JSON_parse
+    historical_access_disclosed_as_protocol_incident: true
+    comparator_content_parsed_before_H9_raw: false
+    predictions_sha256: 1826c27e99a949328a8ee209c593f0dc4d1f70127f56a0f772d050502878bf27
+    manifest_sha256: cf3daf71b27c4bfadf30b970eb22290411196450be676e88c83ef767f204831e
+    used_for_H9_method_or_threshold_selection: false
+    future_pre_raw_behavior: expected_hash_constants_only; no_actual_comparator_blob_open_or_hash
+    future_actual_blob_identity_verification_phase: after_aggregate_raw_seal_and_evaluation_unseal
+
+frozen_inputs:
+  eligible_truth_count: 101
+  frozen_associated_count: 78
+  common_cohort_count: 72
+  fixed_denominator: 72
+  measurement_ids_hash: fccfcf7e8b89e84058336968d60e45e4d6e1ae13a37f208d216dd0592648b214
+  observation_cache_hash: 052a7d129531ce3d4d04c6e9a630f926021d69d8a1bfb7a13577349f03ff362a
+  association_hash: 30b86d13f900c8c8c5c40c8a499263d417523877dc6071dc8a3357c3253fc0eb
+  truth_window_hash: c451c1afb00d333bfcc8fb856fd70b0e5322608aaa5eb890d7056d126427d2a9
+  point_calibration_hash: dcdb1f8aa4248c4d8149db8d075c027505d543cfc609a82f6d08f9f6bd749576
+  h5_grid_hash: d99af01740d9cd127a2175689c9d59b8a4ba33febc06152acbe0614d697b07bf
+  h5_retained_contract_hash: 6fac6d9cf7d076dbc974c458c553693a15d1dc2c0b9f8a1d979b98cab2a83710
+  gt_blind_structure_queue_path: data/outputs/evidence/utfpr/set01_h5_interval_regression_v1/structure_queue.json
+  gt_blind_structure_queue_sha256: d508086fb629e54c9b703a0b28faf671b9858b7765652d7bc1c07677333f99aa
+  gt_blind_structure_queue_fields: [dataset_id, clip, camera_id, measurement_id, frame_start, frame_end, tracker_id, component_id]
+
+raw_seal:
+  input_structure: frozen_GT_blind_structure_queue_only
+  row_count: 72
+  run_outputs: [run-1/raw_predictions.jsonl, run-2/raw_predictions.jsonl]
+  run_write_policy: isolated_create_new_no_replace
+  canonical_sort: measurement_id
+  code_commit_and_input_hashes_required: true
+  selection_metadata_hash_required: true
+  per_run_receipts:
+    run-1: data/outputs/evidence/utfpr/set01_h9_planar_vector_interval_ols_v1/.staging/run-1/raw_run_receipt.json
+    run-2: data/outputs/evidence/utfpr/set01_h9_planar_vector_interval_ols_v1/.staging/run-2/raw_run_receipt.json
+    exact_fields: [schema_version, receipt_kind, stage_id, run_id, code_commit, config_sha256, research_gate_receipt_sha256, implementation_receipt_sha256, structure_queue_sha256, observation_cache_hash, fold_membership_receipt_sha256, raw_predictions_sha256, selection_audit_sha256, row_count, measurement_ids_hash, created_at, receipt_sha256]
+  aggregate_raw_seal_receipt:
+    path: data/tests/utfpr_h9_raw_seal_receipt_v1.json
+    required_before_truth_or_comparator_open: true
+    exact_fields: [schema_version, receipt_kind, stage_id, from_state, to_state, implementation_receipt_sha256, fold_membership_receipt_sha256, run_1_receipt_sha256, run_2_receipt_sha256, run_1_raw_predictions_sha256, run_2_raw_predictions_sha256, run_1_selection_audit_sha256, run_2_selection_audit_sha256, raw_predictions_byte_identical, selection_audit_byte_identical, row_count, measurement_ids_hash, created_at, receipt_sha256]
+    equality_required: [raw_predictions_byte_identical, selection_audit_byte_identical]
+
+structural_conditions:
+  min_samples: 8
+  min_span_s: 0.4
+  min_frame_coverage: 0.5
+  max_source_frame_gap: 20
+  fps: 30.15
+  block_contract:
+    D0: {start_s: 0.0, end_s: 60.0, interval: left_closed_right_open}
+    D1: {start_s: 60.0, end_s: 120.0, interval: left_closed_right_open}
+    D2: {start_s: 120.0, end_s: 180.0, interval: left_closed_right_open}
+    D3: {start_s: 180.0, end_s: 229.45, interval: closed}
+  midpoint_formula: (frame_start + frame_end) / (2 * 30.15)
+  purge_seconds: 5.0
+  purge_before_formula: held_out_start_s - 5.0 <= event_midpoint_s < held_out_start_s
+  purge_after_formula: held_out_end_s <= event_midpoint_s < held_out_end_s + 5.0
+  helper_bindings:
+    path: backend/ops/evidence/utfpr/tuning.py
+    git_blob: 158b23aff54f72f2d3537f7e52cc1cb75e69e96b
+    symbols: [measurement_midpoint_s, assign_set01_block, should_purge_training_event]
+
+oof_protocol:
+  outer: leave_one_frozen_block_out
+  affine_fit: per_lane_signed_OLS_with_intercept
+  lane_universe: ["1", "2", "3"]
+  min_samples_per_lane: 2
+  distinct_raw_x_required_per_lane: 2
+  held_out_truth_in_fit: forbidden
+  fallback: forbidden
+  clip: forbidden
+  shrinkage: forbidden
+  affine_exactly_once: true
+  fold_membership_freeze_phase: before_truth_open
+  fold_membership_receipt:
+    path: data/tests/utfpr_h9_fold_membership_receipt_v1.json
+    exact_fields: [schema_version, receipt_kind, stage_id, from_state, to_state, implementation_receipt_sha256, structure_queue_sha256, fps, block_contract_hash, purge_contract_hash, folds, all_validation_ids_hash, created_at, receipt_sha256]
+    fold_exact_fields: [validation_block, training_measurement_ids, training_measurement_ids_hash, validation_measurement_ids, validation_measurement_ids_hash, purged_measurement_ids, purged_measurement_ids_hash, train_validation_intersection_count, train_purged_intersection_count]
+    zero_intersection_required: true
+    exact_fold_ids: [D0, D1, D2, D3]
+    each_measurement_is_validation_exactly_once: true
+    validation_union_hash_equals_frozen_measurement_ids_hash: fccfcf7e8b89e84058336968d60e45e4d6e1ae13a37f208d216dd0592648b214
+    training_set_identity: frozen_queue_minus_validation_minus_purged
+    purged_set_identity: queue_minus_validation_ids_satisfying_frozen_purge_predicate
+    purged_ids_recomputed_from_frozen_midpoint_and_purge_contract: true
+    purged_subset_of_queue_required: true
+    validation_purged_disjoint_required: true
+    training_validation_purged_pairwise_disjoint_required: true
+    training_validation_purged_union_equals_frozen_queue: true
+  affine_fit_wrapper:
+    reused_function: backend/ops/evidence/utfpr/h7_nonnegative_projection_oof/calibration.py::fit_signed_lane_affine
+    reused_git_blob: 526e55b8716fb8d2a582e3d50cfb9eb6903db1c1
+    verifies_exact_membership_against_fold_receipt: true
+    held_out_or_purged_id_in_training: fail_closed
+  fold_membership_hashes: required
+  affine_parameter_hashes: required
+  per_fold_record_exact_fields: [candidate_id, validation_block, training_measurement_ids_hash, validation_measurement_ids_hash, purged_measurement_ids_hash, oof_affine_parameters_hash, oof_affine_fit_source, lane_parameters]
+
+evaluation_protocol:
+  scopes: [pooled, D0, D1, D2, D3, lane_1, mature]
+  metrics: [mae_kmh, rmse_kmh, median_ae_kmh, p95_ae_kmh, signed_bias_kmh]
+  raw_and_final: required
+  point_denominator: 72
+  point_success_required: 72
+  tolerance: 1.0e-9
+  candidate_stage_fields:
+    raw: raw_speed_kmh
+    final: final_speed_kmh
+  comparator_stage_fields:
+    raw: raw_speed_kmh
+    final: final_speed_kmh
+  cohort_alignment: exact_same_measurement_id_set_within_each_scope_and_stage
+  non_degradation_formula: candidate_value <= comparator_value + 1.0e-9
+  strict_improvement_formula: candidate_value < comparator_value - 1.0e-9
+  raw_pooled_strict_improvement: at_least_one_of_mae_kmh_or_rmse_kmh
+  final_pooled_strict_improvement: at_least_one_of_mae_kmh_or_rmse_kmh
+  non_degradation_rule: candidate_value <= comparator_value + 1.0e-9
+  raw_and_final_scope_non_degradation:
+    raw:
+      pooled: [mae_kmh, rmse_kmh]
+      D0: [mae_kmh, rmse_kmh]
+      D1: [mae_kmh, rmse_kmh]
+      D2: [mae_kmh, rmse_kmh]
+      D3: [mae_kmh, rmse_kmh]
+      lane_1: [mae_kmh, rmse_kmh]
+      mature: [mae_kmh, rmse_kmh]
+    final:
+      pooled: [mae_kmh, rmse_kmh]
+      D0: [mae_kmh, rmse_kmh]
+      D1: [mae_kmh, rmse_kmh]
+      D2: [mae_kmh, rmse_kmh]
+      D3: [mae_kmh, rmse_kmh]
+      lane_1: [mae_kmh, rmse_kmh]
+      mature: [mae_kmh, rmse_kmh]
+  no_interval_evaluation: true
+
+determinism:
+  clean_reruns: 2
+  run_roots:
+    - data/outputs/evidence/utfpr/set01_h9_planar_vector_interval_ols_v1/.staging/run-1
+    - data/outputs/evidence/utfpr/set01_h9_planar_vector_interval_ols_v1/.staging/run-2
+  run_root_policy: each_missing_and_created_once
+  compare_before_publish: byte_for_byte_all_required_artifacts
+  final_publish_root: data/outputs/evidence/utfpr/set01_h9_planar_vector_interval_ols_v1/published
+  final_publish_policy: create_new_no_replace_after_identical_reruns
+  per_run_evaluation_receipts:
+    run-1: data/outputs/evidence/utfpr/set01_h9_planar_vector_interval_ols_v1/.staging/run-1/evaluation_receipt.json
+    run-2: data/outputs/evidence/utfpr/set01_h9_planar_vector_interval_ols_v1/.staging/run-2/evaluation_receipt.json
+    exact_fields: [schema_version, receipt_kind, stage_id, run_id, evaluation_unseal_receipt_sha256, comparator_blob_sha256, truth_input_hash, fold_affines_sha256, predictions_sha256, candidate_metrics_sha256, stratified_metrics_sha256, lineage_audit_sha256, manifest_sha256, ledger_sha256, admission_inputs_hash, issued_at, receipt_sha256]
+  deterministic_receipt:
+    path: data/tests/utfpr_h9_set01_deterministic_receipt_v1.json
+    exact_fields: [schema_version, receipt_kind, stage_id, from_state, to_state, evaluation_receipt_sha256, required_artifact_names, run_1_artifact_hashes, run_2_artifact_hashes, byte_identity_by_artifact, all_required_artifacts_identical, admission_predicates, promotion_status, stop_reason, issued_at, receipt_sha256]
+  publish_receipt:
+    path: data/tests/utfpr_h9_set01_publish_receipt_v1.json
+    exact_fields: [schema_version, receipt_kind, stage_id, from_state, to_state, deterministic_result_receipt_sha256, canonical_source_run_id, published_root, published_artifact_hashes, no_replace_publish, issued_at, receipt_sha256]
+  required_byte_identity: [raw_predictions, selection_audit, predictions, fold_affines, candidate_metrics, stratified_metrics, lineage_audit, manifest, ledger]
+  artifact_name_mapping:
+    raw_predictions: raw_predictions.jsonl
+    selection_audit: selection_audit.json
+    predictions: predictions.jsonl
+    fold_affines: fold_affines.json
+    candidate_metrics: candidate_metrics.json
+    stratified_metrics: stratified_metrics.json
+    lineage_audit: lineage_audit.json
+    manifest: manifest.json
+    ledger: ledger.json
+  canonical_json: true
+  sorted_iteration: true
+
+promotion_and_stop:
+  admission_predicate_exact_keys: [raw_success_72_of_72, final_success_72_of_72, all_28_scope_mae_rmse_non_degraded, pooled_raw_mae_or_rmse_strict_improvement, pooled_final_mae_or_rmse_strict_improvement, required_artifacts_byte_identical, complete_hash_and_receipt_lineage]
+  on_failure: freeze_complete_negative_result
+  any_failed_admission_predicate_is_stop_trigger: true
+  admission_truth_table:
+    raw_success_72_of_72: required_true
+    final_success_72_of_72: required_true
+    all_28_scope_mae_rmse_non_degraded: required_true
+    pooled_raw_mae_or_rmse_strict_improvement: required_true
+    pooled_final_mae_or_rmse_strict_improvement: required_true
+    required_artifacts_byte_identical: required_true
+    complete_hash_and_receipt_lineage: required_true
+  on_failure_run_set03: false
+  expand_grid_after_result: forbidden
+  promote_comparator_or_sensitivity_after_failure: forbidden
+  new_variant_requires: new_independent_theory_and_new_stage
+
+external_handoff:
+  if_admitted: Set03_once_as_controlled_non_blind_then_TUMTraf_R2_as_derived_reference_validation
+  if_not_admitted: no_H9_Set03; use_retained_winner_only_for_future_external_protocol
+  external_data_repromotion: forbidden
+
+drive_policy:
+  allowed: [query, create, upload, download, verify, versioned_derived_archive_overwrite]
+  existing_raw_video_zip_xml_or_openlabel: immutable
+  forbidden_on_existing_raw_assets: [modify, move, rename, delete]
+  h9_drive_raw_root_ids: []
+  h9_drive_raw_asset_access: forbidden
+  raw_root_acceptance_predicate: receipt_fails_if_any_raw_root_id_or_raw_capability_is_present
+  derived_archive_root: one_separate_write_allowlisted_folder_only
+  derived_root_required_capabilities: [canListChildren, canAddChildren]
+  derived_root_forbidden_operations_by_controller: [modify_existing_raw, move_existing_raw, rename_existing_raw, delete_existing_raw]
+  local_canonical_path_allowlist_required: true
+  symlink_in_source_or_destination: fail_closed
+  storage_access_receipt:
+    path: data/tests/utfpr_h9_storage_access_receipt_v1.json
+    exact_fields: [schema_version, receipt_kind, stage_id, principal_fingerprint, drive_raw_root_ids, drive_derived_root_id, drive_capabilities_snapshot, raw_root_acceptance_status, derived_root_acceptance_status, effective_agent_policy, local_raw_roots, local_derived_roots, canonical_path_allowlist_hash, symlink_check_status, checked_at, receipt_sha256]
+    required_before_any_drive_archive: true
+
+gate_receipts:
+  issuer: repository_evidence_controller
+  digital_signature_claim: none
+  user_authorization_basis: explicit_current_thread_instruction_to_continue_the_frozen_research_plan
+  drive_authorization_is_separate: true
+  parser: duplicate_key_rejecting_safe_yaml
+  every_mapping_exact_keys: required
+  unknown_keys: fail_closed
+  missing_keys: fail_closed
+  duplicate_keys: fail_closed
+  wrong_types: fail_closed
+  receipt_hash_rule: receipt_sha256_is_canonical_hash_of_all_other_exact_fields
+  receipt_specific_schemas_are_complete_replacements: true
+  receipt_exact_schemas:
+    research_gate: [schema_version, receipt_kind, stage_id, from_state, to_state, candidate_namespace, primary_hypothesis, source_commit, literature_review_sha256, idea_to_code_matrix_sha256, preregistration_sha256, strict_config_sha256, review_ids, review_outcomes, implementation_and_synthetic_tests_allowed, issued_at, receipt_sha256]
+    implementation_verified: [schema_version, receipt_kind, stage_id, from_state, to_state, research_gate_receipt_sha256, code_commit, red_test_ids, green_test_ids, relevant_regression_ids, review_ids, review_outcomes, artifact_hashes, set01_gt_blind_execution_allowed, issued_at, receipt_sha256]
+    fold_membership: [schema_version, receipt_kind, stage_id, from_state, to_state, implementation_receipt_sha256, structure_queue_sha256, fps, block_contract_hash, purge_contract_hash, folds, all_validation_ids_hash, created_at, receipt_sha256]
+    raw_seal: [schema_version, receipt_kind, stage_id, from_state, to_state, implementation_receipt_sha256, fold_membership_receipt_sha256, run_1_receipt_sha256, run_2_receipt_sha256, run_1_raw_predictions_sha256, run_2_raw_predictions_sha256, run_1_selection_audit_sha256, run_2_selection_audit_sha256, raw_predictions_byte_identical, selection_audit_byte_identical, row_count, measurement_ids_hash, created_at, receipt_sha256]
+    evaluation_unseal: [schema_version, receipt_kind, stage_id, from_state, to_state, raw_seal_receipt_sha256, fold_membership_receipt_sha256, allowed_truth_fields, allowed_scope_fields, expected_comparator_hashes, verification_outcomes, issued_at, receipt_sha256]
+    set01_evaluation: [schema_version, receipt_kind, stage_id, from_state, to_state, evaluation_unseal_receipt_sha256, run_1_evaluation_receipt_sha256, run_2_evaluation_receipt_sha256, run_1_artifact_hashes, run_2_artifact_hashes, admission_inputs_hash, issued_at, receipt_sha256]
+    deterministic_result: [schema_version, receipt_kind, stage_id, from_state, to_state, evaluation_receipt_sha256, required_artifact_names, run_1_artifact_hashes, run_2_artifact_hashes, byte_identity_by_artifact, all_required_artifacts_identical, admission_predicates, promotion_status, stop_reason, issued_at, receipt_sha256]
+    publish: [schema_version, receipt_kind, stage_id, from_state, to_state, deterministic_result_receipt_sha256, canonical_source_run_id, published_root, published_artifact_hashes, no_replace_publish, issued_at, receipt_sha256]

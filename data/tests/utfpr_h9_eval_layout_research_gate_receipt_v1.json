@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "receipt_kind": "utfpr_h9_eval_layout_research_gate_receipt_v1",
+  "stage_id": "utfpr_h9_planar_vector_interval_ols_v1_eval_layout_amendment_v1",
+  "base_stage_id": "utfpr_h9_planar_vector_interval_ols_v1",
+  "from_state": "research_draft",
+  "to_state": "amendment_preregistered",
+  "candidate_namespace": "utfpr_h9_planar_vector_interval_ols_v1",
+  "primary_hypothesis": "h9_planar_vector_interval_ols_oof_affine_v1",
+  "source_commit": "77f284e651051b16e77c7001adcab8c326c94efc",
+  "literature_review_sha256": "f3fc7521b2fae387657cce787394abd172aa3c8ca8a458366a4101f073681880",
+  "idea_to_code_matrix_sha256": "a3575ac9560db2a99a0cd8abbaa3d6b9698b9ed767997fb4e13a7ca44ab7fb26",
+  "preregistration_sha256": "707322d1684218c6a243a0336c06b819c2f28d75f347cb0b8a68ee2a36f6b3cb",
+  "strict_config_sha256": "9d0ee878b9d49391fd7081ffd2309b4912cfc9835bd376e4c06fe25b6fbcb476",
+  "base_research_gate_receipt_sha256": "cd2f9c6d605d1e2dbb1954026b0eaf1d6e2939fcb5b655b7abb3029fab3d7fb5",
+  "review_ids": [
+    "h9_eval_layout_gate_spec_review_initial",
+    "h9_eval_layout_gate_spec_review_recheck",
+    "h9_eval_layout_gate_state_machine_contract_check"
+  ],
+  "review_outcomes": [
+    {
+      "review_id": "h9_eval_layout_gate_spec_review_initial",
+      "scope": "full_gate_and_data_boundary",
+      "outcome": "resolved_2_critical_3_important_1_minor"
+    },
+    {
+      "review_id": "h9_eval_layout_gate_spec_review_recheck",
+      "scope": "revised_full_gate",
+      "outcome": "resolved_prior_findings_and_identified_1_state_machine_important"
+    },
+    {
+      "review_id": "h9_eval_layout_gate_state_machine_contract_check",
+      "scope": "final_state_transition_and_canonical_hash_reproduction",
+      "outcome": "passed_zero_remaining_critical_or_important"
+    }
+  ],
+  "implementation_and_synthetic_tests_allowed": true,
+  "post_seal_inputs_authorized": false,
+  "issued_at": "2026-07-26T08:44:26-07:00",
+  "receipt_sha256": "750082d1bb6531fad314c643e4123be31bc84dc12a4886c0f24cddd6595b97b5"
+}

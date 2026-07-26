@@ -54,6 +54,12 @@ from ops.evidence.utfpr.h9_planar_vector_ols.receipts import (
     verify_implementation_receipt,
     verify_research_gate_receipt,
 )
+from ops.evidence.utfpr.h9_planar_vector_ols.runner import (
+    H9FilePublishDurabilityError,
+    H9GTBlindRunConfig,
+    H9GTBlindRunResult,
+    run_h9_gt_blind_raw_seal,
+)
 
 __all__ = [
     "H9ContractError",
@@ -74,6 +80,9 @@ __all__ = [
     "H9_AFFINE_SOURCE",
     "H9FoldContractError",
     "H9FoldRecord",
+    "H9FilePublishDurabilityError",
+    "H9GTBlindRunConfig",
+    "H9GTBlindRunResult",
     "H9StructureWindow",
     "H9_BLOCK_CONTRACT_HASH",
     "H9_COMPARATOR_CANDIDATE_ID",
@@ -93,6 +102,7 @@ __all__ = [
     "estimate_h9_raw",
     "evaluate_h9_oof",
     "parse_h9_structure_windows",
+    "run_h9_gt_blind_raw_seal",
     "verify_h9_fold_records",
     "verify_h9_fold_membership_receipt",
     "verify_h9_raw_run_receipt",

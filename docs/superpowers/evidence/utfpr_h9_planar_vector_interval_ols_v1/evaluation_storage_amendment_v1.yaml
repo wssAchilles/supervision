@@ -1,0 +1,87 @@
+schema_version: 1
+amendment_id: utfpr_h9_evaluation_storage_amendment_v1
+stage_id: utfpr_h9_planar_vector_interval_ols_v1
+status: frozen_before_evaluation_unseal
+issued_at: 2026-07-26T07:55:53-07:00
+
+reason: >-
+  The two raw run directories are already sealed three-file checkpoints. The frozen
+  preregistration also names those directories as evaluation destinations, which
+  would append files after the raw seal. This amendment resolves only that storage
+  conflict and preserves every scientific and numerical contract.
+
+scope:
+  change_class: storage_paths_only
+  unchanged:
+    - primary_hypothesis
+    - candidate_namespace
+    - mathematical_contract
+    - parameter_grid
+    - fixed_72_event_cohort
+    - fold_membership
+    - truth_and_scope_allowlists
+    - comparator_identity_hashes
+    - metrics
+    - admission_predicates
+    - stop_rules
+    - dataset_access_boundaries
+
+raw_checkpoints:
+  root: data/outputs/evidence/utfpr/set01_h9_planar_vector_interval_ols_v1/.staging
+  mutation_policy: immutable_no_append_no_replace
+  runs:
+    run-1:
+      - raw_predictions.jsonl
+      - raw_run_receipt.json
+      - selection_audit.json
+    run-2:
+      - raw_predictions.jsonl
+      - raw_run_receipt.json
+      - selection_audit.json
+
+evaluation_staging:
+  root: data/outputs/evidence/utfpr/set01_h9_planar_vector_interval_ols_v1/.evaluation-staging
+  run_policy: each_run_directory_must_be_missing_then_created_once
+  runs: [run-1, run-2]
+  files:
+    - predictions.jsonl
+    - fold_affines.json
+    - candidate_metrics.json
+    - stratified_metrics.json
+    - lineage_audit.json
+    - manifest.json
+    - ledger.json
+    - evaluation_receipt.json
+  raw_artifact_policy: reference_sealed_raw_bytes_by_sha256_without_copy_or_append
+
+determinism:
+  raw_predictions:
+    run-1: .staging/run-1/raw_predictions.jsonl
+    run-2: .staging/run-2/raw_predictions.jsonl
+  selection_audit:
+    run-1: .staging/run-1/selection_audit.json
+    run-2: .staging/run-2/selection_audit.json
+  evaluation_artifacts:
+    run-1: .evaluation-staging/run-1
+    run-2: .evaluation-staging/run-2
+  comparison: byte_for_byte_all_frozen_required_artifacts
+
+publish:
+  root: data/outputs/evidence/utfpr/set01_h9_planar_vector_interval_ols_v1/published
+  policy: create_new_no_replace_after_identical_reruns
+  canonical_source_run_id: run-1
+
+lineage:
+  research_gate_receipt_sha256: cd2f9c6d605d1e2dbb1954026b0eaf1d6e2939fcb5b655b7abb3029fab3d7fb5
+  implementation_receipt_sha256: 630ae3455683788f58cda8171e967b649ec73c6e4988ea6b438dd05f187bdcc6
+  fold_membership_receipt_sha256: b7ec104cccef567ebe319e996459383219c79e80786dca90d788d1042f32be2e
+  raw_seal_receipt_sha256: bea9eebb0fa0857c11f9c546041db1f0a30ccf11ed3bc8046e43c5f0fcd7a6ef
+  raw_predictions_sha256: abc6bb6bc6edd2970afe70a6ae0f6c06040ef037d03d9ea3a0c206ed4595859f
+  selection_audit_sha256: 6b779bd4ce2cfd6e976964f50e9773215ded85add579b7a89a42803ca9969b18
+  measurement_ids_hash: fccfcf7e8b89e84058336968d60e45e4d6e1ae13a37f208d216dd0592648b214
+  observation_cache_hash: 052a7d129531ce3d4d04c6e9a630f926021d69d8a1bfb7a13577349f03ff362a
+
+binding_rule: >-
+  The evaluation-unseal receipt verification_outcomes must bind the SHA256 of this
+  exact file before any Set01 truth, scope metadata, comparator bytes, or comparator
+  manifest are opened.

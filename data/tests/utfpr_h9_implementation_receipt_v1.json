@@ -1,0 +1,72 @@
+{
+  "schema_version": 1,
+  "receipt_kind": "utfpr_h9_implementation_receipt_v1",
+  "stage_id": "utfpr_h9_planar_vector_interval_ols_v1",
+  "from_state": "preregistration_frozen",
+  "to_state": "implementation_verified",
+  "research_gate_receipt_sha256": "cd2f9c6d605d1e2dbb1954026b0eaf1d6e2939fcb5b655b7abb3029fab3d7fb5",
+  "code_commit": "cbad7bcef844b497caf747235cb27c63a0f29885",
+  "red_test_ids": [
+    "backend/tests/unit/ops/evidence/utfpr/test_h9_gt_blind_runner.py::test_output_target_macos_alias_fails_before_any_input_read"
+  ],
+  "green_test_ids": [
+    "backend/tests/unit/ops/evidence/utfpr/test_h9_planar_vector_ols.py::test_planar_345_motion_is_18_kmh_and_fits_share_one_selection",
+    "backend/tests/unit/ops/evidence/utfpr/test_h9_adapter_receipts.py::test_adapter_to_kernel_yields_18_kmh_and_mixed_chart_fails",
+    "backend/tests/unit/ops/evidence/utfpr/test_h9_adapter_receipts.py::test_implementation_receipt_verifies_exact_synthetic_bytes",
+    "backend/tests/unit/ops/evidence/utfpr/test_h9_folds.py::test_fold_builder_uses_frozen_order_hashes_and_complete_partitions",
+    "backend/tests/unit/ops/evidence/utfpr/test_h9_raw_artifacts.py::test_raw_artifacts_are_canonical_sorted_and_permutation_invariant",
+    "backend/tests/unit/ops/evidence/utfpr/test_h9_evaluation.py::test_oof_evaluation_recovers_lane_affines_and_passes_all_numerical_gates",
+    "backend/tests/unit/ops/evidence/utfpr/test_h9_runtime_receipts.py::test_raw_seal_requires_two_byte_identical_verified_runs",
+    "backend/tests/unit/ops/evidence/utfpr/test_h9_gt_blind_runner.py::test_gt_blind_double_run_seals_identical_raw_bytes",
+    "backend/tests/unit/ops/evidence/utfpr/test_h9_gt_blind_runner.py::test_output_target_macos_alias_fails_before_any_input_read"
+  ],
+  "relevant_regression_ids": [
+    "backend/tests/unit/ops/evidence/utfpr/test_h9_adapter_receipts.py::test_adapter_reads_only_allowlisted_fields_and_filters_before_late_reads",
+    "backend/tests/unit/ops/evidence/utfpr/test_h9_adapter_receipts.py::test_implementation_receipt_rejects_chain_allowlist_or_review_drift",
+    "backend/tests/unit/ops/evidence/utfpr/test_h9_folds.py::test_fold_verifier_rejects_overlap_even_with_self_consistent_hashes",
+    "backend/tests/unit/ops/evidence/utfpr/test_h9_raw_artifacts.py::test_raw_parser_rejects_duplicate_nonfinite_and_noncanonical_bytes",
+    "backend/tests/unit/ops/evidence/utfpr/test_h9_evaluation.py::test_held_out_truth_does_not_change_its_fold_affine_parameters",
+    "backend/tests/unit/ops/evidence/utfpr/test_h9_runtime_receipts.py::test_raw_run_receipt_binds_actual_artifact_bytes_and_full_chain",
+    "backend/tests/unit/ops/evidence/utfpr/test_h9_gt_blind_runner.py::test_gate_failure_precedes_queue_and_cache_access",
+    "backend/tests/unit/ops/evidence/utfpr/test_h9_gt_blind_runner.py::test_receipt_chain_uses_actual_bytes_not_only_self_hash",
+    "backend/tests/unit/ops/evidence/utfpr/test_h9_gt_blind_runner.py::test_checkout_provenance_binds_commit_and_actual_artifact_bytes",
+    "backend/tests/unit/ops/evidence/utfpr/test_h9_gt_blind_runner.py::test_raw_failure_publishes_no_partial_run_or_aggregate",
+    "backend/tests/unit/ops/evidence/utfpr/test_h9_gt_blind_runner.py::test_output_target_nested_in_run_checkpoint_fails_before_any_input_read"
+  ],
+  "review_ids": [
+    "h9_runner_boundary_review_592a03e",
+    "h9_runner_quality_review_cbad7bc_resolution",
+    "h9_gt_blind_raw_preflight_cbad7bc"
+  ],
+  "review_outcomes": [
+    {
+      "review_id": "h9_runner_boundary_review_592a03e",
+      "scope": "gt_blind_runner_specification_and_data_boundary",
+      "outcome": "passed_zero_critical_zero_important"
+    },
+    {
+      "review_id": "h9_runner_quality_review_cbad7bc_resolution",
+      "scope": "runner_code_quality_and_cbad7bc_targeted_resolution",
+      "outcome": "resolved_zero_remaining_critical_or_important"
+    },
+    {
+      "review_id": "h9_gt_blind_raw_preflight_cbad7bc",
+      "scope": "latest_checkout_receipt_and_pre_open_path_boundary",
+      "outcome": "passed_zero_critical_zero_important"
+    }
+  ],
+  "artifact_hashes": {
+    "backend/ops/evidence/utfpr/h9_planar_vector_ols/__init__.py": "15654c4b620b2c2ee04c94737e7bb03640eb3d494f98d1b14e48c991b0b8f9b7",
+    "backend/ops/evidence/utfpr/h9_planar_vector_ols/adapter.py": "0c803074e027976a9a5d40fa1dd3404613ce63a269648464ebad67c0ff4e496c",
+    "backend/ops/evidence/utfpr/h9_planar_vector_ols/contracts.py": "f23a1203db52051494923b5181b56b260570e5d7b372032ebcf2dc0c79558253",
+    "backend/ops/evidence/utfpr/h9_planar_vector_ols/estimation.py": "846cbf49d322e572ed80611766772f9546427d29fbcbf94c5964dfb171ef105e",
+    "backend/ops/evidence/utfpr/h9_planar_vector_ols/evaluation.py": "e79e40a977d6c344543ab3772c379b8a1ecd4248dc4413cdceb260e8919a56cc",
+    "backend/ops/evidence/utfpr/h9_planar_vector_ols/folds.py": "bea2ca8256ba4abae464da1e1ac35f01ded635d584e227eb971bbc3cd4fe1695",
+    "backend/ops/evidence/utfpr/h9_planar_vector_ols/raw_artifacts.py": "11c07a471f4ecb0add96e896f361d95cd4566cce1a478000df345c463e665c00",
+    "backend/ops/evidence/utfpr/h9_planar_vector_ols/receipts.py": "324d4b12e95b7a4c9d9c16f8d55962dbae14f4cf4126f0af0b78719f77c19698",
+    "backend/ops/evidence/utfpr/h9_planar_vector_ols/runner.py": "87820e006ec42e5cb942f594db0c9c824a0a84752e53934de8e74f53225db787"
+  },
+  "set01_gt_blind_execution_allowed": true,
+  "issued_at": "2026-07-26T22:27:25+08:00",
+  "receipt_sha256": "e7f719886f54453d5e25c362c882c4de85878244e8ceeafd47545dba9cf3a2b6"
+}

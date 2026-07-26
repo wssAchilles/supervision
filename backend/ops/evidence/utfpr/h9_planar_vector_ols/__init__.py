@@ -13,6 +13,18 @@ from ops.evidence.utfpr.h9_planar_vector_ols.contracts import (
     H9SelectionMetadataV1,
 )
 from ops.evidence.utfpr.h9_planar_vector_ols.estimation import estimate_h9_raw
+from ops.evidence.utfpr.h9_planar_vector_ols.evaluation import (
+    H9_AFFINE_SOURCE,
+    H9_COMPARATOR_CANDIDATE_ID,
+    H9_EVALUATION_SCOPES,
+    H9ComparatorPrediction,
+    H9EvaluationError,
+    H9EvaluationResult,
+    H9OOFPrediction,
+    H9Scope,
+    H9Truth,
+    evaluate_h9_oof,
+)
 from ops.evidence.utfpr.h9_planar_vector_ols.folds import (
     H9_BLOCK_CONTRACT_HASH,
     H9_COMMON_COHORT_COUNT,
@@ -39,6 +51,9 @@ from ops.evidence.utfpr.h9_planar_vector_ols.receipts import (
 
 __all__ = [
     "H9ContractError",
+    "H9ComparatorPrediction",
+    "H9EvaluationError",
+    "H9EvaluationResult",
     "H9RawObservation",
     "H9RawPrediction",
     "H9RawWindow",
@@ -47,12 +62,18 @@ __all__ = [
     "H9ReceiptError",
     "H9SelectionError",
     "H9SelectionMetadataV1",
+    "H9OOFPrediction",
+    "H9Scope",
+    "H9Truth",
+    "H9_AFFINE_SOURCE",
     "H9FoldContractError",
     "H9FoldRecord",
     "H9StructureWindow",
     "H9_BLOCK_CONTRACT_HASH",
+    "H9_COMPARATOR_CANDIDATE_ID",
     "H9_COMMON_COHORT_COUNT",
     "H9_FOLD_IDS",
+    "H9_EVALUATION_SCOPES",
     "H9_PURGE_CONTRACT_HASH",
     "H9_STRUCTURAL_CONDITIONS",
     "H9_STRUCTURAL_CONDITIONS_HASH",
@@ -61,6 +82,7 @@ __all__ = [
     "build_h9_fold_records",
     "build_h9_raw_artifacts",
     "estimate_h9_raw",
+    "evaluate_h9_oof",
     "parse_h9_structure_windows",
     "verify_h9_fold_records",
     "verify_h9_raw_artifacts",

@@ -234,6 +234,31 @@ def test_output_target_nested_in_run_checkpoint_fails_before_any_input_read(
         run_h9_gt_blind_raw_seal(overlapping_config)
 
 
+@pytest.mark.parametrize(
+    ("root_name", "alias_name"),
+    [("raw", "RAW"), ("r\u00e5w", "ra\u030aw")],
+)
+def test_output_target_macos_alias_fails_before_any_input_read(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    root_name: str,
+    alias_name: str,
+) -> None:
+    case = _make_case(tmp_path)
+    overlapping_config = replace(
+        case.config,
+        raw_output_root=tmp_path / root_name,
+        raw_seal_receipt_path=tmp_path / alias_name / "run-1" / "raw_seal_receipt.json",
+    )
+
+    def read_probe(path: Path) -> bytes:
+        raise AssertionError(f"runner opened input before output overlap gate: {path}")
+
+    monkeypatch.setattr(runner, "_read_regular_file", read_probe)
+    with pytest.raises(ValueError, match="overlap"):
+        run_h9_gt_blind_raw_seal(overlapping_config)
+
+
 def test_safe_named_symlink_is_rejected_without_following_target(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

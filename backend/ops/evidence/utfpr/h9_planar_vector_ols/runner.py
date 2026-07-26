@@ -7,6 +7,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -480,10 +481,10 @@ def _reject_forbidden_path_strings(config: H9GTBlindRunConfig) -> None:
 
 def _reject_output_path_overlaps(config: H9GTBlindRunConfig) -> None:
     targets = {
-        "fold_membership_receipt": Path(os.path.abspath(config.fold_membership_receipt_path)),
-        "run-1": Path(os.path.abspath(config.raw_output_root / "run-1")),
-        "run-2": Path(os.path.abspath(config.raw_output_root / "run-2")),
-        "raw_seal_receipt": Path(os.path.abspath(config.raw_seal_receipt_path)),
+        "fold_membership_receipt": _normalized_output_path(config.fold_membership_receipt_path),
+        "run-1": _normalized_output_path(config.raw_output_root / "run-1"),
+        "run-2": _normalized_output_path(config.raw_output_root / "run-2"),
+        "raw_seal_receipt": _normalized_output_path(config.raw_seal_receipt_path),
     }
     ordered = tuple(targets.items())
     for index, (left_label, left_path) in enumerate(ordered):
@@ -494,6 +495,11 @@ def _reject_output_path_overlaps(config: H9GTBlindRunConfig) -> None:
                 or right_path in left_path.parents
             ):
                 raise ValueError(f"H9 output targets overlap: {left_label} and {right_label}")
+
+
+def _normalized_output_path(path: Path) -> Path:
+    absolute = os.path.abspath(path)
+    return Path(unicodedata.normalize("NFD", absolute).casefold())
 
 
 def _reject_existing_targets(config: H9GTBlindRunConfig) -> None:

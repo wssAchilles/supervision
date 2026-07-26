@@ -1,0 +1,149 @@
+schema_version: 1
+config_kind: utfpr_h9_evaluation_layout_amendment
+stage_id: utfpr_h9_planar_vector_interval_ols_v1_eval_layout_amendment_v1
+base_stage_id: utfpr_h9_planar_vector_interval_ols_v1
+candidate_namespace: utfpr_h9_planar_vector_interval_ols_v1
+primary_hypothesis: h9_planar_vector_interval_ols_oof_affine_v1
+
+research_artifacts:
+  literature_review_path: docs/superpowers/evidence/utfpr_h9_planar_vector_interval_ols_v1_eval_layout_amendment_v1/literature_review.md
+  idea_to_code_matrix_path: docs/superpowers/evidence/utfpr_h9_planar_vector_interval_ols_v1_eval_layout_amendment_v1/idea_to_code_matrix.md
+  preregistration_path: docs/superpowers/evidence/utfpr_h9_planar_vector_interval_ols_v1_eval_layout_amendment_v1/preregistration.yaml
+  strict_config_path: data/tests/utfpr_h9_planar_vector_interval_ols_v1_eval_layout_amendment_v1.yaml
+  research_gate_receipt_path: data/tests/utfpr_h9_eval_layout_research_gate_receipt_v1.json
+  evaluation_unseal_receipt_path: data/tests/utfpr_h9_evaluation_unseal_receipt_v2.json
+
+base_lineage:
+  base_preregistration_sha256: f50a2581038841435cdbdb5dc04cad75ea155abbf51054b77e833a9a31c1385e
+  base_strict_config_sha256: 0dc4fcb032e4ad55c8895a7535e9ec97f7de7570473537ccaaa181e89bc967a6
+  base_research_gate_receipt_sha256: cd2f9c6d605d1e2dbb1954026b0eaf1d6e2939fcb5b655b7abb3029fab3d7fb5
+  base_implementation_receipt_sha256: 630ae3455683788f58cda8171e967b649ec73c6e4988ea6b438dd05f187bdcc6
+  fold_membership_receipt_path: data/tests/utfpr_h9_fold_membership_receipt_v1.json
+  fold_membership_receipt_sha256: b7ec104cccef567ebe319e996459383219c79e80786dca90d788d1042f32be2e
+  raw_seal_receipt_path: data/tests/utfpr_h9_raw_seal_receipt_v1.json
+  raw_seal_receipt_sha256: bea9eebb4b1f0585c0f84605a649894de774150e86d5962290b0d32cafaad6ef
+  measurement_ids_hash: fccfcf7e8b89e84058336968d60e45e4d6e1ae13a37f208d216dd0592648b214
+
+raw_checkpoints:
+  staging_parent: data/outputs/evidence/utfpr/set01_h9_planar_vector_interval_ols_v1/.staging
+  run_roots:
+    run-1: data/outputs/evidence/utfpr/set01_h9_planar_vector_interval_ols_v1/.staging/run-1
+    run-2: data/outputs/evidence/utfpr/set01_h9_planar_vector_interval_ols_v1/.staging/run-2
+  immutable_scope: run_roots_only
+  exact_names: [raw_predictions.jsonl, raw_run_receipt.json, selection_audit.json]
+  mutation_policy: immutable_no_append_no_replace
+  manifest_hash_rule: sha256_of_project_canonical_json_v1_over_run_id_and_files_sorted_by_name
+  manifests:
+    run-1: 3e8dd9324cf49688d66f773a48f239540579363ad6e8eaf69acee6a1f9d21720
+    run-2: 1770b809870185d7d7af4be1f34c19f3af85d222e2312fad28414ac503b60c45
+
+evaluation_layout:
+  layout_sha256: fc3da13598a70851b6d8e2a10d70e850015e0d02046fdb9b142b9e1670f25e67
+  layout_hash_rule: sha256_of_project_canonical_json_v1_over_hash_payload
+  hash_payload:
+    evaluation_run_roots:
+      run-1: data/outputs/evidence/utfpr/set01_h9_planar_vector_interval_ols_v1/.staging/evaluation-v1/run-1
+      run-2: data/outputs/evidence/utfpr/set01_h9_planar_vector_interval_ols_v1/.staging/evaluation-v1/run-2
+    evaluation_run_policy: each_missing_then_create_new_once
+    evaluation_exact_file_names: [predictions.jsonl, fold_affines.json, candidate_metrics.json, stratified_metrics.json, lineage_audit.json, manifest.json, ledger.json, evaluation_receipt.json]
+    raw_reference_policy: by_verified_actual_byte_sha256_without_append_or_replace
+    publish_root: data/outputs/evidence/utfpr/set01_h9_planar_vector_interval_ols_v1/published
+    publish_policy: create_new_no_replace_after_identical_runs
+    published_exact_file_names: [raw_predictions.jsonl, selection_audit.json, predictions.jsonl, fold_affines.json, candidate_metrics.json, stratified_metrics.json, lineage_audit.json, manifest.json, ledger.json]
+    published_source_mapping:
+      raw_predictions.jsonl: sealed_run-1/raw_predictions.jsonl
+      selection_audit.json: sealed_run-1/selection_audit.json
+      predictions.jsonl: evaluation-v1/run-1/predictions.jsonl
+      fold_affines.json: evaluation-v1/run-1/fold_affines.json
+      candidate_metrics.json: evaluation-v1/run-1/candidate_metrics.json
+      stratified_metrics.json: evaluation-v1/run-1/stratified_metrics.json
+      lineage_audit.json: evaluation-v1/run-1/lineage_audit.json
+      manifest.json: evaluation-v1/run-1/manifest.json
+      ledger.json: evaluation-v1/run-1/ledger.json
+  path_contract:
+    unicode_normalization: NFC
+    case_comparison: casefold
+    symlinks: forbidden
+    canonical_aliases: forbidden
+    raw_run_roots_disjoint_from_evaluation_run_roots: true
+    evaluation_roots_absent_before_unseal: true
+
+post_seal_inputs:
+  truth_path: data/cache/evidence/utfpr/Set01/pilot_bundle_protocol_v3_dev_v1/truth_events.csv
+  truth_source_sha256: 56923c408f78493d130bf8cc6b2bf48c766b0bdbc1a4e17821378863a78d5ade
+  truth_contract_sha256: 5367f7ece208c4f0d02c22ca5084274d4b8ddee9668f19991f4c5209d749059c
+  metric_cache_path: data/cache/evidence/utfpr/Set01/metric_observation_v2_v1
+  structure_queue_path: data/outputs/evidence/utfpr/set01_h5_interval_regression_v1/structure_queue.json
+  structure_queue_sha256: d508086fb629e54c9b703a0b28faf671b9858b7765652d7bc1c07677333f99aa
+  observation_cache_hash: 052a7d129531ce3d4d04c6e9a630f926021d69d8a1bfb7a13577349f03ff362a
+  comparator_predictions_path: data/outputs/evidence/utfpr/set01_h5_interval_regression_v1/predictions.jsonl
+  comparator_predictions_sha256: 1826c27e99a949328a8ee209c593f0dc4d1f70127f56a0f772d050502878bf27
+  comparator_manifest_path: data/outputs/evidence/utfpr/set01_h5_interval_regression_v1/manifest.json
+  comparator_manifest_sha256: cf3daf71b27c4bfadf30b970eb22290411196450be676e88c83ef767f204831e
+  comparator_contract_sha256: d1a02c1f0ccb219e80c6ac207d9efb42a9aa608df0f3d1ed3761289dac22feeb
+  h5_config_path: data/tests/utfpr_set01_h5_interval_regression_v1.yaml
+  h5_config_sha256: 894a66b5b2b8b8d5448aa196fa1e0e904ab5881f9b35b4dacd1108cbff7008f4
+  scope_expected_hashes:
+    structure_queue_sha256: d508086fb629e54c9b703a0b28faf671b9858b7765652d7bc1c07677333f99aa
+    observation_cache_hash: 052a7d129531ce3d4d04c6e9a630f926021d69d8a1bfb7a13577349f03ff362a
+    fold_membership_receipt_sha256: b7ec104cccef567ebe319e996459383219c79e80786dca90d788d1042f32be2e
+    h5_config_sha256: 894a66b5b2b8b8d5448aa196fa1e0e904ab5881f9b35b4dacd1108cbff7008f4
+  scope_contract_payload:
+    source: frozen_structure_plus_metric_observation_v2_plus_fold_receipt
+    allowed_fields: [measurement_id, lane_id, block_id, distance_stratum, track_age_stratum]
+    truth_lane_use: forbidden
+    expected_hashes:
+      structure_queue_sha256: d508086fb629e54c9b703a0b28faf671b9858b7765652d7bc1c07677333f99aa
+      observation_cache_hash: 052a7d129531ce3d4d04c6e9a630f926021d69d8a1bfb7a13577349f03ff362a
+      fold_membership_receipt_sha256: b7ec104cccef567ebe319e996459383219c79e80786dca90d788d1042f32be2e
+      h5_config_sha256: 894a66b5b2b8b8d5448aa196fa1e0e904ab5881f9b35b4dacd1108cbff7008f4
+    distance_thresholds_m: [8.424386653777736, 8.823666832684635]
+    track_age_thresholds_source_frames: [0.0, 4.0]
+  scope_contract_sha256: b9cc5c7089225a3f94846c5ed7d99e3cbe23b810fdcbeb6eaf81cca19a0f0210
+
+allowlists:
+  truth: [measurement_id, gt_speed_kmh]
+  scope: [measurement_id, lane_id, block_id, distance_stratum, track_age_stratum]
+  comparator: [measurement_id, candidate_id, raw_speed_kmh, final_speed_kmh]
+
+fixed_protocol:
+  fixed_denominator: 72
+  measurement_ids_hash: fccfcf7e8b89e84058336968d60e45e4d6e1ae13a37f208d216dd0592648b214
+  scopes: [pooled, D0, D1, D2, D3, lane_1, mature]
+  stages: [raw, final]
+  metrics: [mae_kmh, rmse_kmh, median_ae_kmh, p95_ae_kmh, signed_bias_kmh]
+  tolerance: 1.0e-9
+  admission_predicates: [raw_success_72_of_72, final_success_72_of_72, all_28_scope_mae_rmse_non_degraded, pooled_raw_mae_or_rmse_strict_improvement, pooled_final_mae_or_rmse_strict_improvement, required_artifacts_byte_identical, complete_hash_and_receipt_lineage]
+
+receipt_schemas:
+  amendment_research_gate:
+    exact_fields: [schema_version, receipt_kind, stage_id, base_stage_id, from_state, to_state, candidate_namespace, primary_hypothesis, source_commit, literature_review_sha256, idea_to_code_matrix_sha256, preregistration_sha256, strict_config_sha256, base_research_gate_receipt_sha256, review_ids, review_outcomes, implementation_and_synthetic_tests_allowed, post_seal_inputs_authorized, issued_at, receipt_sha256]
+  evaluation_unseal_v2:
+    exact_fields: [schema_version, receipt_kind, stage_id, base_stage_id, from_state, to_state, base_preregistration_sha256, base_strict_config_sha256, protocol_amendment_sha256, amendment_strict_config_sha256, amendment_research_gate_receipt_sha256, evaluation_layout_sha256, raw_seal_receipt_sha256, fold_membership_receipt_sha256, raw_run_manifests, evaluation_code_commit, evaluation_artifact_hashes, red_test_ids, green_test_ids, relevant_regression_ids, review_ids, review_outcomes, input_paths, allowed_truth_fields, allowed_scope_fields, allowed_comparator_fields, expected_truth_contract_hashes, expected_truth_contract_sha256, expected_scope_hashes, expected_scope_contract_sha256, post_unseal_observed_scope_hashes_required, expected_comparator_hashes, expected_comparator_contract_sha256, measurement_ids_hash, verification_outcomes, issued_at, receipt_sha256]
+    nested_exact_fields:
+      raw_run_manifests: [run-1, run-2]
+      evaluation_artifact_hashes: [receipts.py, evaluation_runtime.py, __init__.py]
+      input_paths: [raw_run_1, raw_run_2, evaluation_run_1, evaluation_run_2, truth, structure_queue, metric_cache, h5_config, comparator_predictions, comparator_manifest, published_output]
+      expected_truth_contract_hashes: [truth_source_sha256, measurement_ids_hash]
+      expected_scope_hashes: [structure_queue_sha256, observation_cache_hash, fold_membership_receipt_sha256, h5_config_sha256]
+      expected_comparator_hashes: [predictions_sha256, manifest_sha256, h5_config_sha256, measurement_ids_hash]
+      review_outcome: [review_id, scope, outcome]
+      verification_outcomes: [base_gate_chain_verified, amendment_gate_verified, evaluation_code_verified, raw_seal_verified, fold_membership_verified, raw_run_manifests_verified, canonical_paths_verified, evaluation_roots_absent, expected_input_contracts_frozen, post_seal_inputs_unopened, forbidden_dataset_access_absent]
+  post_unseal_evaluation:
+    exact_fields: [schema_version, receipt_kind, stage_id, base_stage_id, run_id, evaluation_unseal_receipt_sha256, raw_run_manifest_hash, truth_source_sha256, truth_contract_sha256, expected_scope_hashes, observed_scope_hashes, expected_scope_contract_sha256, observed_scope_contract_sha256, comparator_predictions_sha256, comparator_manifest_sha256, comparator_contract_sha256, fold_affines_sha256, predictions_sha256, candidate_metrics_sha256, stratified_metrics_sha256, lineage_audit_sha256, manifest_sha256, ledger_sha256, admission_inputs_hash, issued_at, receipt_sha256]
+  observed_scope_hashes_timing: after_valid_unseal_before_scope_parse
+
+data_boundary:
+  set01_post_seal_access_requires_valid_unseal_v2: true
+  set03_authorized: false
+  locked_sets_authorized: false
+  external_data_authorized: false
+  forbidden_paths: [UTFPR/Set02, UTFPR/Set03, UTFPR/Set04, UTFPR/Set05, TUMTraf, INFRA-3DRC]
+  forbidden_operations: [stat, open, hash, parse, traverse, symlink_resolve]
+
+stop_rules:
+  any_false_admission_predicate: not_admitted
+  any_hash_or_manifest_drift: fail_closed
+  any_forbidden_access: invalidated
+  set03_on_failure: forbidden
+  grid_expansion: forbidden

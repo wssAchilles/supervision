@@ -105,6 +105,7 @@ _NUMERICAL_ADMISSION_PREDICATES = frozenset(
 )
 _EVALUATION_ARTIFACT_NAMES = frozenset({"receipts.py", "evaluation_runtime.py", "__init__.py"})
 _EVALUATION_ARTIFACT_ROOT = Path("backend/ops/evidence/utfpr/h9_planar_vector_ols")
+_IGNORED_SOURCE_SUFFIXES = frozenset({".py", ".so", ".pyd", ".dylib"})
 _REPOSITORY_ROOT = Path(__file__).resolve().parents[5]
 
 
@@ -419,22 +420,56 @@ def _verify_evaluation_checkout_provenance(
     relative_paths = tuple(
         (_EVALUATION_ARTIFACT_ROOT / name).as_posix() for name in sorted(_EVALUATION_ARTIFACT_NAMES)
     )
-    diff = _git(root, "diff", "--quiet", required_commit, "--", *relative_paths)
+    index = _git(root, "ls-files", "--stage", "--", *relative_paths)
+    if index.returncode != 0 or _stage_zero_paths(index.stdout) != frozenset(relative_paths):
+        raise ValueError("H9 evaluation artifact paths are not tracked exactly in the index")
+    committed = _git(root, "ls-tree", "-r", "--name-only", required_commit, "--", *relative_paths)
+    if committed.returncode != 0 or frozenset(committed.stdout.splitlines()) != frozenset(
+        relative_paths
+    ):
+        raise ValueError("H9 evaluation artifact paths are not tracked exactly in the commit")
+
+    diff = _git(root, "diff", "--quiet", required_commit, "--", "backend")
     untracked = _git(
         root,
         "ls-files",
         "--others",
         "--exclude-standard",
         "--",
-        *relative_paths,
+        "backend",
     )
     if diff.returncode != 0 or untracked.returncode != 0 or untracked.stdout.strip():
         raise ValueError("H9 evaluation checkout source drifted from the required commit")
+    ignored = _git(
+        root,
+        "ls-files",
+        "--others",
+        "--ignored",
+        "--exclude-standard",
+        "--",
+        "backend",
+    )
+    if ignored.returncode != 0 or any(
+        Path(path).suffix.lower() in _IGNORED_SOURCE_SUFFIXES
+        and "__pycache__" not in Path(path).parts
+        for path in ignored.stdout.splitlines()
+    ):
+        raise ValueError("H9 evaluation checkout contains ignored executable source")
 
     for name in sorted(_EVALUATION_ARTIFACT_NAMES):
         source = _read_regular_file(root / _EVALUATION_ARTIFACT_ROOT / name)
         if _sha256(source) != artifact_hashes[name]:
             raise ValueError(f"H9 evaluation artifact hash drifted: {name}")
+
+
+def _stage_zero_paths(source: str) -> frozenset[str]:
+    paths: set[str] = set()
+    for line in source.splitlines():
+        metadata, separator, path = line.partition("\t")
+        if separator != "\t" or metadata.rsplit(" ", 1)[-1] != "0" or not path:
+            raise ValueError("H9 evaluation index entry is not an exact stage-0 path")
+        paths.add(path)
+    return frozenset(paths)
 
 
 def _load_post_seal_inputs(config: H9PostSealEvaluationConfig) -> _PostSealInputs:

@@ -514,6 +514,15 @@ def test_receipt_targets_reject_alias_ancestor_and_symlink_paths(
 def test_evaluation_checkout_provenance_binds_commit_and_actual_artifact_bytes(
     tmp_path: Path,
 ) -> None:
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ("git", *args),
+            cwd=tmp_path,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+
     relative_root = Path("backend/ops/evidence/utfpr/h9_planar_vector_ols")
     sources = {
         "receipts.py": b"receipts\n",
@@ -524,27 +533,16 @@ def test_evaluation_checkout_provenance_binds_commit_and_actual_artifact_bytes(
         path = tmp_path / relative_root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(source)
-    for args in (
-        ("init", "-q"),
-        ("config", "user.email", "h9@example.invalid"),
-        ("config", "user.name", "H9 Test"),
-        ("add", "backend"),
-        ("commit", "-q", "-m", "synthetic H9 runtime"),
-    ):
-        subprocess.run(
-            ("git", *args),
-            cwd=tmp_path,
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-    commit = subprocess.run(
-        ("git", "rev-parse", "HEAD"),
-        cwd=tmp_path,
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.strip()
+    dependency_path = tmp_path / relative_root / "evaluation.py"
+    dependency_path.write_bytes(b"evaluation\n")
+    ignored_relative = relative_root / "ignored_dependency.py"
+    (tmp_path / ".gitignore").write_text(f"/{ignored_relative.as_posix()}\n")
+    git("init", "-q")
+    git("config", "user.email", "h9@example.invalid")
+    git("config", "user.name", "H9 Test")
+    git("add", ".gitignore", "backend")
+    git("commit", "-q", "-m", "synthetic H9 runtime")
+    commit = git("rev-parse", "HEAD")
     hashes = {name: _sha256(source) for name, source in sources.items()}
 
     evaluation_runtime._verify_evaluation_checkout_provenance(tmp_path, commit, hashes)
@@ -561,45 +559,45 @@ def test_evaluation_checkout_provenance_binds_commit_and_actual_artifact_bytes(
             commit,
             hashes,
         )
-    unrelated_commit = subprocess.run(
-        ("git", "commit-tree", f"{commit}^{{tree}}", "-m", "unrelated"),
-        cwd=tmp_path,
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.strip()
+    unrelated_commit = git("commit-tree", f"{commit}^{{tree}}", "-m", "unrelated")
     with pytest.raises(ValueError, match="not an ancestor"):
         evaluation_runtime._verify_evaluation_checkout_provenance(
             tmp_path,
             unrelated_commit,
             hashes,
         )
+    dependency_path.write_bytes(b"drifted dependency\n")
+    with pytest.raises(ValueError, match="checkout source drifted"):
+        evaluation_runtime._verify_evaluation_checkout_provenance(tmp_path, commit, hashes)
+    dependency_path.write_bytes(b"evaluation\n")
     (tmp_path / relative_root / "receipts.py").write_bytes(b"drifted\n")
     with pytest.raises(ValueError, match="checkout source drifted"):
         evaluation_runtime._verify_evaluation_checkout_provenance(tmp_path, commit, hashes)
     (tmp_path / relative_root / "receipts.py").write_bytes(sources["receipts.py"])
-    subprocess.run(
-        ("git", "rm", "--cached", "-q", (relative_root / "__init__.py").as_posix()),
-        cwd=tmp_path,
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    subprocess.run(
-        ("git", "commit", "-q", "-m", "leave source untracked"),
-        cwd=tmp_path,
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    untracked_commit = subprocess.run(
-        ("git", "rev-parse", "HEAD"),
-        cwd=tmp_path,
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.strip()
-    with pytest.raises(ValueError, match="checkout source drifted"):
+
+    ignored_path = tmp_path / ignored_relative
+    ignored_path.write_bytes(b"ignored executable source\n")
+    with pytest.raises(ValueError, match="ignored executable source"):
+        evaluation_runtime._verify_evaluation_checkout_provenance(tmp_path, commit, hashes)
+    ignored_path.unlink()
+
+    lowercase = (relative_root / "receipts.py").as_posix()
+    temporary = (relative_root / "receipts.tmp").as_posix()
+    uppercase = (relative_root / "Receipts.py").as_posix()
+    git("mv", "-f", lowercase, temporary)
+    git("mv", "-f", temporary, uppercase)
+    git("commit", "-q", "-m", "change source path case")
+    case_commit = git("rev-parse", "HEAD")
+    with pytest.raises(ValueError, match="not tracked exactly"):
+        evaluation_runtime._verify_evaluation_checkout_provenance(tmp_path, case_commit, hashes)
+    git("mv", "-f", uppercase, temporary)
+    git("mv", "-f", temporary, lowercase)
+    git("commit", "-q", "-m", "restore source path case")
+
+    git("rm", "--cached", "-q", (relative_root / "__init__.py").as_posix())
+    git("commit", "-q", "-m", "leave source untracked")
+    untracked_commit = git("rev-parse", "HEAD")
+    with pytest.raises(ValueError, match="not tracked exactly"):
         evaluation_runtime._verify_evaluation_checkout_provenance(
             tmp_path,
             untracked_commit,

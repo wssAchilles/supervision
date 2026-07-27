@@ -429,6 +429,11 @@ def _verify_evaluation_checkout_provenance(
     ):
         raise ValueError("H9 evaluation artifact paths are not tracked exactly in the commit")
 
+    index_flags = _git(root, "ls-files", "-v", "--", "backend")
+    if index_flags.returncode != 0 or any(
+        not line.startswith("H ") for line in index_flags.stdout.splitlines()
+    ):
+        raise ValueError("H9 evaluation checkout has nonstandard backend index flags")
     diff = _git(root, "diff", "--quiet", required_commit, "--", "backend")
     untracked = _git(
         root,

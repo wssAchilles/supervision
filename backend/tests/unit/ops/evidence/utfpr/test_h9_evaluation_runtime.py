@@ -570,6 +570,14 @@ def test_evaluation_checkout_provenance_binds_commit_and_actual_artifact_bytes(
     with pytest.raises(ValueError, match="checkout source drifted"):
         evaluation_runtime._verify_evaluation_checkout_provenance(tmp_path, commit, hashes)
     dependency_path.write_bytes(b"evaluation\n")
+    dependency_relative = (relative_root / "evaluation.py").as_posix()
+    for flag in ("assume-unchanged", "skip-worktree"):
+        git("update-index", f"--{flag}", dependency_relative)
+        dependency_path.write_bytes(f"{flag} drift\n".encode())
+        with pytest.raises(ValueError, match="nonstandard backend index flags"):
+            evaluation_runtime._verify_evaluation_checkout_provenance(tmp_path, commit, hashes)
+        git("update-index", f"--no-{flag}", dependency_relative)
+        dependency_path.write_bytes(b"evaluation\n")
     (tmp_path / relative_root / "receipts.py").write_bytes(b"drifted\n")
     with pytest.raises(ValueError, match="checkout source drifted"):
         evaluation_runtime._verify_evaluation_checkout_provenance(tmp_path, commit, hashes)

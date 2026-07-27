@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import subprocess
 from dataclasses import replace
 from pathlib import Path
 from typing import cast
@@ -508,6 +509,102 @@ def test_receipt_targets_reject_alias_ancestor_and_symlink_paths(
 
     with pytest.raises(ValueError, match=expected_error):
         run_h9_post_seal_evaluation(config)
+
+
+def test_evaluation_checkout_provenance_binds_commit_and_actual_artifact_bytes(
+    tmp_path: Path,
+) -> None:
+    relative_root = Path("backend/ops/evidence/utfpr/h9_planar_vector_ols")
+    sources = {
+        "receipts.py": b"receipts\n",
+        "evaluation_runtime.py": b"runtime\n",
+        "__init__.py": b"init\n",
+    }
+    for name, source in sources.items():
+        path = tmp_path / relative_root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(source)
+    for args in (
+        ("init", "-q"),
+        ("config", "user.email", "h9@example.invalid"),
+        ("config", "user.name", "H9 Test"),
+        ("add", "backend"),
+        ("commit", "-q", "-m", "synthetic H9 runtime"),
+    ):
+        subprocess.run(
+            ("git", *args),
+            cwd=tmp_path,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    commit = subprocess.run(
+        ("git", "rev-parse", "HEAD"),
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    hashes = {name: _sha256(source) for name, source in sources.items()}
+
+    evaluation_runtime._verify_evaluation_checkout_provenance(tmp_path, commit, hashes)
+
+    with pytest.raises(ValueError, match="artifact hash drifted"):
+        evaluation_runtime._verify_evaluation_checkout_provenance(
+            tmp_path,
+            commit,
+            {**hashes, "receipts.py": "0" * 64},
+        )
+    with pytest.raises(ValueError, match="repository root drifted"):
+        evaluation_runtime._verify_evaluation_checkout_provenance(
+            tmp_path / "backend",
+            commit,
+            hashes,
+        )
+    unrelated_commit = subprocess.run(
+        ("git", "commit-tree", f"{commit}^{{tree}}", "-m", "unrelated"),
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    with pytest.raises(ValueError, match="not an ancestor"):
+        evaluation_runtime._verify_evaluation_checkout_provenance(
+            tmp_path,
+            unrelated_commit,
+            hashes,
+        )
+    (tmp_path / relative_root / "receipts.py").write_bytes(b"drifted\n")
+    with pytest.raises(ValueError, match="checkout source drifted"):
+        evaluation_runtime._verify_evaluation_checkout_provenance(tmp_path, commit, hashes)
+    (tmp_path / relative_root / "receipts.py").write_bytes(sources["receipts.py"])
+    subprocess.run(
+        ("git", "rm", "--cached", "-q", (relative_root / "__init__.py").as_posix()),
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    subprocess.run(
+        ("git", "commit", "-q", "-m", "leave source untracked"),
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    untracked_commit = subprocess.run(
+        ("git", "rev-parse", "HEAD"),
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    with pytest.raises(ValueError, match="checkout source drifted"):
+        evaluation_runtime._verify_evaluation_checkout_provenance(
+            tmp_path,
+            untracked_commit,
+            hashes,
+        )
 
 
 def _raw_manifest(run_id: str, root: Path) -> str:
@@ -1124,3 +1221,37 @@ def test_invalid_unseal_stops_before_post_seal_inputs(tmp_path: Path) -> None:
 
     with pytest.raises(H9ReceiptError, match="missing or extra"):
         run_h9_post_seal_evaluation(config)
+
+
+def test_checkout_provenance_failure_stops_before_post_seal_inputs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = _sealed_raw_case(tmp_path)
+    post_seal_loaded = False
+
+    monkeypatch.setattr(
+        evaluation_runtime,
+        "verify_h9_evaluation_unseal_receipt_v2",
+        lambda *args, **kwargs: {},
+    )
+
+    def reject_checkout(*args: object, **kwargs: object) -> None:
+        raise ValueError("synthetic evaluation checkout provenance failure")
+
+    def load_post_seal(*args: object, **kwargs: object) -> object:
+        nonlocal post_seal_loaded
+        post_seal_loaded = True
+        return object()
+
+    monkeypatch.setattr(
+        evaluation_runtime,
+        "_verify_evaluation_checkout_provenance",
+        reject_checkout,
+    )
+    monkeypatch.setattr(evaluation_runtime, "_load_post_seal_inputs", load_post_seal)
+
+    with pytest.raises(ValueError, match="checkout provenance failure"):
+        run_h9_post_seal_evaluation(config)
+
+    assert post_seal_loaded is False

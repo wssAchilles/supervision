@@ -56,6 +56,7 @@ from ops.evidence.utfpr.h9_planar_vector_ols.receipts import (
     verify_research_gate_receipt,
 )
 from ops.evidence.utfpr.h9_planar_vector_ols.runner import (
+    _git,
     _open_directory_chain,
     _parse_structure_queue,
     _publish_bytes_noreplace,
@@ -102,6 +103,9 @@ _NUMERICAL_ADMISSION_PREDICATES = frozenset(
         "pooled_final_mae_or_rmse_strict_improvement",
     }
 )
+_EVALUATION_ARTIFACT_NAMES = frozenset({"receipts.py", "evaluation_runtime.py", "__init__.py"})
+_EVALUATION_ARTIFACT_ROOT = Path("backend/ops/evidence/utfpr/h9_planar_vector_ols")
+_REPOSITORY_ROOT = Path(__file__).resolve().parents[5]
 
 
 @dataclass(frozen=True, slots=True)
@@ -383,7 +387,54 @@ def _preflight_and_unseal(
         expected_measurement_ids_hash=config.expected_measurement_ids_hash,
         **amendment_sources,
     )
+    _verify_evaluation_checkout_provenance(
+        _REPOSITORY_ROOT,
+        config.required_evaluation_code_commit,
+        config.required_evaluation_artifact_hashes,
+    )
     return unseal, cast(tuple[H9RawArtifacts, H9RawArtifacts], raw_artifacts)
+
+
+def _verify_evaluation_checkout_provenance(
+    repo_root: Path,
+    required_commit: str,
+    artifact_hashes: Mapping[str, str],
+) -> None:
+    if set(artifact_hashes) != _EVALUATION_ARTIFACT_NAMES:
+        raise ValueError("H9 evaluation artifact path set drifted")
+    root = Path(os.path.abspath(repo_root))
+    descriptor = _open_directory_chain(root, create=False)
+    os.close(descriptor)
+
+    top_level = _git(root, "rev-parse", "--show-toplevel")
+    if top_level.returncode != 0 or Path(top_level.stdout.strip()) != root:
+        raise ValueError("H9 evaluation checkout repository root drifted")
+    commit = _git(root, "rev-parse", "--verify", f"{required_commit}^{{commit}}")
+    if commit.returncode != 0 or commit.stdout.strip() != required_commit:
+        raise ValueError("H9 required evaluation commit is unavailable")
+    ancestor = _git(root, "merge-base", "--is-ancestor", required_commit, "HEAD")
+    if ancestor.returncode != 0:
+        raise ValueError("H9 required evaluation commit is not an ancestor of HEAD")
+
+    relative_paths = tuple(
+        (_EVALUATION_ARTIFACT_ROOT / name).as_posix() for name in sorted(_EVALUATION_ARTIFACT_NAMES)
+    )
+    diff = _git(root, "diff", "--quiet", required_commit, "--", *relative_paths)
+    untracked = _git(
+        root,
+        "ls-files",
+        "--others",
+        "--exclude-standard",
+        "--",
+        *relative_paths,
+    )
+    if diff.returncode != 0 or untracked.returncode != 0 or untracked.stdout.strip():
+        raise ValueError("H9 evaluation checkout source drifted from the required commit")
+
+    for name in sorted(_EVALUATION_ARTIFACT_NAMES):
+        source = _read_regular_file(root / _EVALUATION_ARTIFACT_ROOT / name)
+        if _sha256(source) != artifact_hashes[name]:
+            raise ValueError(f"H9 evaluation artifact hash drifted: {name}")
 
 
 def _load_post_seal_inputs(config: H9PostSealEvaluationConfig) -> _PostSealInputs:

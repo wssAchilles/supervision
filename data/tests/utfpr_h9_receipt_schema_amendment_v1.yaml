@@ -1,0 +1,81 @@
+schema_version: 1
+config_kind: utfpr_h9_receipt_schema_amendment
+stage_id: utfpr_h9_planar_vector_interval_ols_v1_receipt_schema_amendment_v1
+base_stage_id: utfpr_h9_planar_vector_interval_ols_v1_eval_layout_amendment_v1
+candidate_namespace: utfpr_h9_planar_vector_interval_ols_v1
+primary_hypothesis: h9_planar_vector_interval_ols_oof_affine_v1
+
+scientific_change:
+  candidate_changed: false
+  mathematics_changed: false
+  parameters_changed: false
+  data_split_changed: false
+  cohort_changed: false
+  metrics_changed: false
+  admission_changed: false
+  stop_rules_changed: false
+  storage_schema_changed: true
+
+research_artifacts:
+  literature_review_path: docs/superpowers/evidence/utfpr_h9_planar_vector_interval_ols_v1_receipt_schema_amendment_v1/literature_review.md
+  idea_to_code_matrix_path: docs/superpowers/evidence/utfpr_h9_planar_vector_interval_ols_v1_receipt_schema_amendment_v1/idea_to_code_matrix.md
+  preregistration_path: docs/superpowers/evidence/utfpr_h9_planar_vector_interval_ols_v1_receipt_schema_amendment_v1/preregistration.yaml
+  strict_config_path: data/tests/utfpr_h9_receipt_schema_amendment_v1.yaml
+  research_gate_receipt_path: data/tests/utfpr_h9_receipt_schema_research_gate_receipt_v1.json
+  literature_review_sha256: 8db225367d9d59c8bcf19ee256c8dfea2f97d5d8e0a438c9a84ced778faece3d
+  idea_to_code_matrix_sha256: aff8680207b266f5ea55686c5329a468adfbe203b5a393e2bbbe5559f1703602
+  preregistration_sha256: 9d7c6a60b6ecbc18db9a5884ecde91297af088024d35e3fa5bd4ecd91e98915f
+
+inherited_lineage:
+  base_stage_id: utfpr_h9_planar_vector_interval_ols_v1_eval_layout_amendment_v1
+  base_preregistration_sha256: 707322d1684218c6a243a0336c06b819c2f28d75f347cb0b8a68ee2a36f6b3cb
+  base_strict_config_sha256: 9d0ee878b9d49391fd7081ffd2309b4912cfc9835bd376e4c06fe25b6fbcb476
+  base_research_gate_receipt_sha256: 30ea3389e7faad3db8a8a6d1bc8abb6f35dd53b3d17bf4a94a72a63cb156dd9a
+  scientific_contract_hash_unchanged: true
+
+receipt_schemas:
+  deterministic_result:
+    exact_fields: [schema_version, receipt_kind, stage_id, base_stage_id, evaluation_unseal_receipt_sha256, raw_run_manifest_hashes, evaluation_run_manifest_hashes, deterministic_artifact_hashes, required_artifacts_byte_identical, raw_roots_unchanged, admission_inputs_hash, promotion_status, issued_at, receipt_sha256]
+    exact_values:
+      schema_version: 1
+      receipt_kind: utfpr_h9_deterministic_result_receipt_v1
+      required_artifacts_byte_identical: true
+      raw_roots_unchanged: true
+    nested_exact_fields:
+      raw_run_manifest_hashes: [run-1, run-2]
+      evaluation_run_manifest_hashes: [run-1, run-2]
+      deterministic_artifact_hashes: [predictions.jsonl, fold_affines.json, candidate_metrics.json, stratified_metrics.json, lineage_audit.json, manifest.json, ledger.json]
+  publish:
+    exact_fields: [schema_version, receipt_kind, stage_id, base_stage_id, evaluation_unseal_receipt_sha256, deterministic_result_receipt_sha256, published_output_path, published_file_hashes, published_source_mapping, raw_run_manifest_hashes, no_replace_publish, raw_roots_unchanged, promotion_status, issued_at, receipt_sha256]
+    exact_values:
+      schema_version: 1
+      receipt_kind: utfpr_h9_publish_receipt_v1
+      no_replace_publish: true
+      raw_roots_unchanged: true
+    nested_exact_fields:
+      published_file_hashes: [raw_predictions.jsonl, selection_audit.json, predictions.jsonl, fold_affines.json, candidate_metrics.json, stratified_metrics.json, lineage_audit.json, manifest.json, ledger.json]
+      published_source_mapping: [raw_predictions.jsonl, selection_audit.json, predictions.jsonl, fold_affines.json, candidate_metrics.json, stratified_metrics.json, lineage_audit.json, manifest.json, ledger.json]
+
+path_guard:
+  unicode_normalization: NFC
+  case_comparison: casefold
+  symlinks: forbidden
+  receipt_targets_included: true
+  raw_evaluation_publish_and_receipt_targets_pairwise_disjoint: true
+  raw_roots_unchanged_before_and_after_publish: true
+
+data_boundary:
+  post_seal_inputs_require_valid_unseal_v2: true
+  allowed_truth_fields: [measurement_id, gt_speed_kmh]
+  allowed_scope_fields: [measurement_id, lane_id, block_id, distance_stratum, track_age_stratum]
+  allowed_comparator_fields: [measurement_id, candidate_id, raw_speed_kmh, final_speed_kmh]
+  set03: forbidden
+  set02_set04_set05: forbidden
+  tumtraf: forbidden
+  infra_3drc: forbidden
+
+failure_policy:
+  unknown_missing_duplicate_or_wrong_type: fail_closed
+  hash_or_manifest_drift: fail_closed
+  non_identical_required_artifacts: not_admitted
+  raw_root_mutation: invalidated

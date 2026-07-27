@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "receipt_kind": "utfpr_h9_receipt_schema_research_gate_receipt_v1",
+  "stage_id": "utfpr_h9_planar_vector_interval_ols_v1_receipt_schema_amendment_v1",
+  "base_stage_id": "utfpr_h9_planar_vector_interval_ols_v1_eval_layout_amendment_v1",
+  "from_state": "research_draft",
+  "to_state": "amendment_preregistered",
+  "candidate_namespace": "utfpr_h9_planar_vector_interval_ols_v1",
+  "primary_hypothesis": "h9_planar_vector_interval_ols_oof_affine_v1",
+  "source_commit": "af1270ed33873ae386a7285672bacc79a6bc94a1",
+  "literature_review_sha256": "8db225367d9d59c8bcf19ee256c8dfea2f97d5d8e0a438c9a84ced778faece3d",
+  "idea_to_code_matrix_sha256": "aff8680207b266f5ea55686c5329a468adfbe203b5a393e2bbbe5559f1703602",
+  "preregistration_sha256": "9d7c6a60b6ecbc18db9a5884ecde91297af088024d35e3fa5bd4ecd91e98915f",
+  "strict_config_sha256": "39bd540d6370023162d1e290529b5e22ebc0421914c044a647e8d9e186d47c69",
+  "base_research_gate_receipt_sha256": "30ea3389e7faad3db8a8a6d1bc8abb6f35dd53b3d17bf4a94a72a63cb156dd9a",
+  "review_ids": [
+    "h9_receipt_schema_amendment_contract_review",
+    "h9_receipt_schema_amendment_path_review"
+  ],
+  "review_outcomes": [
+    {
+      "review_id": "h9_receipt_schema_amendment_contract_review",
+      "scope": "state_receipt_exact_schema_and_scientific_immutability",
+      "outcome": "resolved_prior_important_findings"
+    },
+    {
+      "review_id": "h9_receipt_schema_amendment_path_review",
+      "scope": "receipt_target_alias_overlap_and_no_replace_contract",
+      "outcome": "passed_zero_critical_zero_important"
+    }
+  ],
+  "implementation_and_synthetic_tests_allowed": true,
+  "post_seal_inputs_authorized": false,
+  "issued_at": "2026-07-27T09:45:00+08:00",
+  "receipt_sha256": "6879c41c8375e32195b84d2e59eaa0098492f5494d17bb542cafbf5520d21dff"
+}

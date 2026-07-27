@@ -1,0 +1,114 @@
+schema_version: 1
+stage_id: utfpr_h9_planar_vector_interval_ols_v1_receipt_schema_amendment_v1
+base_stage_id: utfpr_h9_planar_vector_interval_ols_v1_eval_layout_amendment_v1
+stage_role: receipt_schema_only
+candidate_namespace: utfpr_h9_planar_vector_interval_ols_v1
+primary_hypothesis: h9_planar_vector_interval_ols_oof_affine_v1
+status: research_draft_until_valid_gate_receipt
+
+scientific_change:
+  candidate_changed: false
+  mathematics_changed: false
+  parameters_changed: false
+  data_split_changed: false
+  cohort_changed: false
+  metrics_changed: false
+  admission_changed: false
+  stop_rules_changed: false
+  storage_schema_changed: true
+  provenance_extended: true
+
+inherited_contract:
+  source_stage: utfpr_h9_planar_vector_interval_ols_v1_eval_layout_amendment_v1
+  source_preregistration_sha256: 707322d1684218c6a243a0336c06b819c2f28d75f347cb0b8a68ee2a36f6b3cb
+  fixed_denominator: 72
+  set01_truth_access: after_valid_unseal_only
+  set03_access: forbidden
+  locked_sets_access: forbidden
+  candidate_grid_change: forbidden
+
+state_transitions:
+  - from_state: set01_gt_blind_sealed
+    to_state: evaluation_unsealed
+    receipt_kind: utfpr_h9_evaluation_unseal_receipt_v2
+    schema_source: inherited_and_unchanged
+  - from_state: evaluation_unsealed
+    to_state: set01_evaluated
+    receipt_kind: utfpr_h9_post_unseal_evaluation_receipt_v1
+    schema_source: inherited_and_unchanged
+  - from_state: set01_evaluated
+    to_state: result_frozen
+    receipt_kind: utfpr_h9_deterministic_result_receipt_v1
+    exact_fields:
+      - schema_version
+      - receipt_kind
+      - stage_id
+      - base_stage_id
+      - evaluation_unseal_receipt_sha256
+      - raw_run_manifest_hashes
+      - evaluation_run_manifest_hashes
+      - deterministic_artifact_hashes
+      - required_artifacts_byte_identical
+      - raw_roots_unchanged
+      - admission_inputs_hash
+      - promotion_status
+      - issued_at
+      - receipt_sha256
+    nested_exact_fields:
+      raw_run_manifest_hashes: [run-1, run-2]
+      evaluation_run_manifest_hashes: [run-1, run-2]
+      deterministic_artifact_hashes: [predictions.jsonl, fold_affines.json, candidate_metrics.json, stratified_metrics.json, lineage_audit.json, manifest.json, ledger.json]
+    exact_values:
+      schema_version: 1
+      required_artifacts_byte_identical: true
+      raw_roots_unchanged: true
+  - from_state: result_frozen
+    to_state: published
+    receipt_kind: utfpr_h9_publish_receipt_v1
+    exact_fields:
+      - schema_version
+      - receipt_kind
+      - stage_id
+      - base_stage_id
+      - evaluation_unseal_receipt_sha256
+      - deterministic_result_receipt_sha256
+      - published_output_path
+      - published_file_hashes
+      - published_source_mapping
+      - raw_run_manifest_hashes
+      - no_replace_publish
+      - raw_roots_unchanged
+      - promotion_status
+      - issued_at
+      - receipt_sha256
+    nested_exact_fields:
+      published_file_hashes: [raw_predictions.jsonl, selection_audit.json, predictions.jsonl, fold_affines.json, candidate_metrics.json, stratified_metrics.json, lineage_audit.json, manifest.json, ledger.json]
+      published_source_mapping: [raw_predictions.jsonl, selection_audit.json, predictions.jsonl, fold_affines.json, candidate_metrics.json, stratified_metrics.json, lineage_audit.json, manifest.json, ledger.json]
+    exact_values:
+      schema_version: 1
+      no_replace_publish: true
+      raw_roots_unchanged: true
+
+receipt_rules:
+  canonical_hash: sha256_of_project_canonical_json_v1_excluding_receipt_sha256
+  unknown_missing_duplicate_or_wrong_type: fail_closed
+  receipt_targets_in_path_guard: true
+  receipt_targets_must_not_overlap_raw_eval_or_publish_roots: true
+  source_hashes_must_match: true
+
+data_boundary:
+  no_post_seal_input_access_before_valid_unseal: true
+  set01_truth_allowed_fields: [measurement_id, gt_speed_kmh]
+  set01_scope_allowed_fields: [measurement_id, lane_id, block_id, distance_stratum, track_age_stratum]
+  set01_comparator_allowed_fields: [measurement_id, candidate_id, raw_speed_kmh, final_speed_kmh]
+  set03: forbidden
+  set02_set04_set05: forbidden
+  tumtraf: forbidden
+  infra_3drc: forbidden
+
+stop_rules:
+  schema_or_hash_drift: fail_closed
+  raw_root_mutation: invalidated
+  non_identical_required_artifacts: not_admitted
+  any_false_admission_predicate: not_admitted
+  no_external_data_retroactive_promotion: true

@@ -1,0 +1,131 @@
+{
+  "schema_version": 2,
+  "receipt_kind": "utfpr_h9_evaluation_unseal_receipt_v2",
+  "stage_id": "utfpr_h9_planar_vector_interval_ols_v1_eval_layout_amendment_v1",
+  "base_stage_id": "utfpr_h9_planar_vector_interval_ols_v1",
+  "from_state": "set01_gt_blind_sealed",
+  "to_state": "evaluation_unsealed",
+  "base_preregistration_sha256": "f50a2581038841435cdbdb5dc04cad75ea155abbf51054b77e833a9a31c1385e",
+  "base_strict_config_sha256": "0dc4fcb032e4ad55c8895a7535e9ec97f7de7570473537ccaaa181e89bc967a6",
+  "protocol_amendment_sha256": "707322d1684218c6a243a0336c06b819c2f28d75f347cb0b8a68ee2a36f6b3cb",
+  "amendment_strict_config_sha256": "9d0ee878b9d49391fd7081ffd2309b4912cfc9835bd376e4c06fe25b6fbcb476",
+  "amendment_research_gate_receipt_sha256": "30ea3389e7faad3db8a8a6d1bc8abb6f35dd53b3d17bf4a94a72a63cb156dd9a",
+  "evaluation_layout_sha256": "fc3da13598a70851b6d8e2a10d70e850015e0d02046fdb9b142b9e1670f25e67",
+  "raw_seal_receipt_sha256": "bea9eebb4b1f0585c0f84605a649894de774150e86d5962290b0d32cafaad6ef",
+  "fold_membership_receipt_sha256": "b7ec104cccef567ebe319e996459383219c79e80786dca90d788d1042f32be2e",
+  "raw_run_manifests": {
+    "run-1": "3e8dd9324cf49688d66f773a48f239540579363ad6e8eaf69acee6a1f9d21720",
+    "run-2": "1770b809870185d7d7af4be1f34c19f3af85d222e2312fad28414ac503b60c45"
+  },
+  "evaluation_code_commit": "4dd91e10834eaaf7f3e93f5a100267c719a29bf7",
+  "evaluation_artifact_hashes": {
+    "receipts.py": "86fd1e78386523c6039c28cf1da3b399dde25c4710b21ef46ebde524da4b5003",
+    "evaluation_runtime.py": "d1456de5797b139e9a551f8823c664d6c24d4203042b0ed388079d284b8035ec",
+    "__init__.py": "ebb3efff6913f28a93f59d51f83e8ed408873e4d69bffb4431090bec18d03294"
+  },
+  "red_test_ids": [
+    "backend/tests/unit/ops/evidence/utfpr/test_h9_evaluation_runtime.py::test_post_seal_comparator_parser_rejects_null_final_or_extra_fields",
+    "backend/tests/unit/ops/evidence/utfpr/test_h9_evaluation_runtime.py::test_receipt_targets_reject_alias_ancestor_and_symlink_paths",
+    "backend/tests/unit/ops/evidence/utfpr/test_h9_evaluation_runtime.py::test_raw_mutation_after_memory_evaluation_stops_before_any_publish",
+    "backend/tests/unit/ops/evidence/utfpr/test_h9_evaluation_runtime.py::test_evaluation_checkout_provenance_binds_commit_and_actual_artifact_bytes"
+  ],
+  "green_test_ids": [
+    "backend/tests/unit/ops/evidence/utfpr/test_h9_evaluation_runtime.py::test_evaluation_unseal_v2_accepts_exact_actual_byte_bound_receipt",
+    "backend/tests/unit/ops/evidence/utfpr/test_h9_evaluation_runtime.py::test_post_seal_runtime_publishes_deterministic_synthetic_evidence",
+    "backend/tests/unit/ops/evidence/utfpr/test_h9_evaluation_runtime.py::test_raw_mutation_after_memory_evaluation_stops_before_any_publish",
+    "backend/tests/unit/ops/evidence/utfpr/test_h9_evaluation_runtime.py::test_evaluation_checkout_provenance_binds_commit_and_actual_artifact_bytes",
+    "backend/tests/unit/ops/evidence/utfpr/test_h9_evaluation_runtime.py::test_checkout_provenance_failure_stops_before_post_seal_inputs"
+  ],
+  "relevant_regression_ids": [
+    "backend/tests/unit/ops/evidence/utfpr/test_h9_evaluation_runtime.py::test_invalid_unseal_stops_before_post_seal_inputs",
+    "backend/tests/unit/ops/evidence/utfpr/test_h9_evaluation_runtime.py::test_post_seal_truth_parser_rejects_non_allowlisted_columns",
+    "backend/tests/unit/ops/evidence/utfpr/test_h9_evaluation_runtime.py::test_post_seal_comparator_parser_rejects_null_final_or_extra_fields",
+    "backend/tests/unit/ops/evidence/utfpr/test_h9_evaluation_runtime.py::test_receipt_targets_reject_alias_ancestor_and_symlink_paths",
+    "backend/tests/unit/ops/evidence/utfpr/test_h9_evaluation.py::test_held_out_truth_does_not_change_its_fold_affine_parameters",
+    "backend/tests/unit/ops/evidence/utfpr/test_h9_runtime_receipts.py::test_raw_seal_requires_two_byte_identical_verified_runs",
+    "backend/tests/unit/ops/evidence/utfpr/test_h9_evaluation_runtime.py::test_evaluation_checkout_provenance_binds_commit_and_actual_artifact_bytes",
+    "backend/tests/unit/ops/evidence/utfpr/test_h9_evaluation_runtime.py::test_checkout_provenance_failure_stops_before_post_seal_inputs"
+  ],
+  "review_ids": [
+    "h9_checkout_provenance_spec_review_a5b4735_resolution",
+    "h9_checkout_provenance_quality_review_4dd91e1_resolution"
+  ],
+  "review_outcomes": [
+    {
+      "review_id": "h9_checkout_provenance_spec_review_a5b4735_resolution",
+      "scope": "checkout_provenance_authorization_order_and_data_boundary",
+      "outcome": "resolved_zero_remaining_critical_or_important"
+    },
+    {
+      "review_id": "h9_checkout_provenance_quality_review_4dd91e1_resolution",
+      "scope": "backend_dependency_closure_git_index_flags_and_macos_casefold",
+      "outcome": "resolved_zero_remaining_critical_or_important"
+    }
+  ],
+  "input_paths": {
+    "raw_run_1": "/Users/achilles/Documents/许子祺/supervision/.worktrees/utfpr-h8-hac/data/outputs/evidence/utfpr/set01_h9_planar_vector_interval_ols_v1/.staging/run-1",
+    "raw_run_2": "/Users/achilles/Documents/许子祺/supervision/.worktrees/utfpr-h8-hac/data/outputs/evidence/utfpr/set01_h9_planar_vector_interval_ols_v1/.staging/run-2",
+    "evaluation_run_1": "/Users/achilles/Documents/许子祺/supervision/.worktrees/utfpr-h8-hac/data/outputs/evidence/utfpr/set01_h9_planar_vector_interval_ols_v1/.staging/evaluation-v1/run-1",
+    "evaluation_run_2": "/Users/achilles/Documents/许子祺/supervision/.worktrees/utfpr-h8-hac/data/outputs/evidence/utfpr/set01_h9_planar_vector_interval_ols_v1/.staging/evaluation-v1/run-2",
+    "truth": "/Users/achilles/Documents/许子祺/supervision/.worktrees/utfpr-h8-hac/data/cache/evidence/utfpr/Set01/pilot_bundle_protocol_v3_dev_v1/truth_events.csv",
+    "structure_queue": "/Users/achilles/Documents/许子祺/supervision/.worktrees/utfpr-h8-hac/data/outputs/evidence/utfpr/set01_h5_interval_regression_v1/structure_queue.json",
+    "metric_cache": "/Users/achilles/Documents/许子祺/supervision/.worktrees/utfpr-h8-hac/data/cache/evidence/utfpr/Set01/metric_observation_v2_v1",
+    "h5_config": "/Users/achilles/Documents/许子祺/supervision/.worktrees/utfpr-h8-hac/data/tests/utfpr_set01_h5_interval_regression_v1.yaml",
+    "comparator_predictions": "/Users/achilles/Documents/许子祺/supervision/.worktrees/utfpr-h8-hac/data/outputs/evidence/utfpr/set01_h5_interval_regression_v1/predictions.jsonl",
+    "comparator_manifest": "/Users/achilles/Documents/许子祺/supervision/.worktrees/utfpr-h8-hac/data/outputs/evidence/utfpr/set01_h5_interval_regression_v1/manifest.json",
+    "published_output": "/Users/achilles/Documents/许子祺/supervision/.worktrees/utfpr-h8-hac/data/outputs/evidence/utfpr/set01_h9_planar_vector_interval_ols_v1/published"
+  },
+  "allowed_truth_fields": [
+    "measurement_id",
+    "gt_speed_kmh"
+  ],
+  "allowed_scope_fields": [
+    "measurement_id",
+    "lane_id",
+    "block_id",
+    "distance_stratum",
+    "track_age_stratum"
+  ],
+  "allowed_comparator_fields": [
+    "measurement_id",
+    "candidate_id",
+    "raw_speed_kmh",
+    "final_speed_kmh"
+  ],
+  "expected_truth_contract_hashes": {
+    "truth_source_sha256": "56923c408f78493d130bf8cc6b2bf48c766b0bdbc1a4e17821378863a78d5ade",
+    "measurement_ids_hash": "fccfcf7e8b89e84058336968d60e45e4d6e1ae13a37f208d216dd0592648b214"
+  },
+  "expected_truth_contract_sha256": "5367f7ece208c4f0d02c22ca5084274d4b8ddee9668f19991f4c5209d749059c",
+  "expected_scope_hashes": {
+    "structure_queue_sha256": "d508086fb629e54c9b703a0b28faf671b9858b7765652d7bc1c07677333f99aa",
+    "observation_cache_hash": "052a7d129531ce3d4d04c6e9a630f926021d69d8a1bfb7a13577349f03ff362a",
+    "fold_membership_receipt_sha256": "b7ec104cccef567ebe319e996459383219c79e80786dca90d788d1042f32be2e",
+    "h5_config_sha256": "894a66b5b2b8b8d5448aa196fa1e0e904ab5881f9b35b4dacd1108cbff7008f4"
+  },
+  "expected_scope_contract_sha256": "b9cc5c7089225a3f94846c5ed7d99e3cbe23b810fdcbeb6eaf81cca19a0f0210",
+  "post_unseal_observed_scope_hashes_required": true,
+  "expected_comparator_hashes": {
+    "predictions_sha256": "1826c27e99a949328a8ee209c593f0dc4d1f70127f56a0f772d050502878bf27",
+    "manifest_sha256": "cf3daf71b27c4bfadf30b970eb22290411196450be676e88c83ef767f204831e",
+    "h5_config_sha256": "894a66b5b2b8b8d5448aa196fa1e0e904ab5881f9b35b4dacd1108cbff7008f4",
+    "measurement_ids_hash": "fccfcf7e8b89e84058336968d60e45e4d6e1ae13a37f208d216dd0592648b214"
+  },
+  "expected_comparator_contract_sha256": "d1a02c1f0ccb219e80c6ac207d9efb42a9aa608df0f3d1ed3761289dac22feeb",
+  "measurement_ids_hash": "fccfcf7e8b89e84058336968d60e45e4d6e1ae13a37f208d216dd0592648b214",
+  "verification_outcomes": {
+    "base_gate_chain_verified": true,
+    "amendment_gate_verified": true,
+    "evaluation_code_verified": true,
+    "raw_seal_verified": true,
+    "fold_membership_verified": true,
+    "raw_run_manifests_verified": true,
+    "canonical_paths_verified": true,
+    "evaluation_roots_absent": true,
+    "expected_input_contracts_frozen": true,
+    "post_seal_inputs_unopened": true,
+    "forbidden_dataset_access_absent": true
+  },
+  "issued_at": "2026-07-27T11:38:30+08:00",
+  "receipt_sha256": "5f1c38ed66f13eda74f3dcfeb871a251023b94e82c7cee5e1199f1da827ec30d"
+}

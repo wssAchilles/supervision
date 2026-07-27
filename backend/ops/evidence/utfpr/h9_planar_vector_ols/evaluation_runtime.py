@@ -105,7 +105,7 @@ _NUMERICAL_ADMISSION_PREDICATES = frozenset(
 )
 _EVALUATION_ARTIFACT_NAMES = frozenset({"receipts.py", "evaluation_runtime.py", "__init__.py"})
 _EVALUATION_ARTIFACT_ROOT = Path("backend/ops/evidence/utfpr/h9_planar_vector_ols")
-_IGNORED_SOURCE_SUFFIXES = frozenset({".py", ".so", ".pyd", ".dylib"})
+_IGNORED_SOURCE_SUFFIXES = frozenset({".py", ".pyc", ".pyo", ".so", ".pyd", ".dylib"})
 _REPOSITORY_ROOT = Path(__file__).resolve().parents[5]
 
 
@@ -456,7 +456,6 @@ def _verify_evaluation_checkout_provenance(
     )
     if ignored.returncode != 0 or any(
         Path(path).suffix.lower() in _IGNORED_SOURCE_SUFFIXES
-        and "__pycache__" not in Path(path).parts
         for path in ignored.stdout.splitlines()
     ):
         raise ValueError("H9 evaluation checkout contains ignored executable source")

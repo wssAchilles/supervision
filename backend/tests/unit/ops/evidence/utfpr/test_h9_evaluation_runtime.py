@@ -1261,3 +1261,70 @@ def test_checkout_provenance_failure_stops_before_post_seal_inputs(
         run_h9_post_seal_evaluation(config)
 
     assert post_seal_loaded is False
+
+
+@pytest.mark.parametrize("suffix", (".pyc", ".pyo"))
+def test_ignored_backend_bytecode_fails_before_post_seal_inputs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    suffix: str,
+) -> None:
+    config = _sealed_raw_case(tmp_path)
+    relative_root = Path("backend/ops/evidence/utfpr/h9_planar_vector_ols")
+    sources = {
+        "receipts.py": b"receipts\n",
+        "evaluation_runtime.py": b"runtime\n",
+        "__init__.py": b"init\n",
+    }
+    for name, source in sources.items():
+        path = tmp_path / relative_root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(source)
+    ignored_relative = relative_root / "__pycache__" / f"ignored_cache{suffix}"
+    (tmp_path / ".gitignore").write_text(f"/{ignored_relative.as_posix()}\n")
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ("git", *args),
+            cwd=tmp_path,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+
+    git("init", "-q")
+    git("config", "user.email", "h9@example.invalid")
+    git("config", "user.name", "H9 Test")
+    git("add", ".gitignore", "backend")
+    git("commit", "-q", "-m", "synthetic H9 runtime")
+    commit = git("rev-parse", "HEAD")
+    config = replace(
+        config,
+        required_evaluation_code_commit=commit,
+        required_evaluation_artifact_hashes={
+            name: _sha256(source) for name, source in sources.items()
+        },
+    )
+    ignored_path = tmp_path / ignored_relative
+    ignored_path.parent.mkdir(parents=True)
+    ignored_path.write_bytes(b"synthetic ignored bytecode\n")
+    post_seal_loaded = False
+
+    monkeypatch.setattr(
+        evaluation_runtime,
+        "verify_h9_evaluation_unseal_receipt_v2",
+        lambda *args, **kwargs: {},
+    )
+    monkeypatch.setattr(evaluation_runtime, "_REPOSITORY_ROOT", tmp_path)
+
+    def load_post_seal(*args: object, **kwargs: object) -> object:
+        nonlocal post_seal_loaded
+        post_seal_loaded = True
+        raise AssertionError("post-seal loader must not run")
+
+    monkeypatch.setattr(evaluation_runtime, "_load_post_seal_inputs", load_post_seal)
+
+    with pytest.raises(ValueError, match="ignored executable source"):
+        run_h9_post_seal_evaluation(config)
+
+    assert post_seal_loaded is False

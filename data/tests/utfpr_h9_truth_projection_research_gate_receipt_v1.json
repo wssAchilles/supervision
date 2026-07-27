@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "receipt_kind": "utfpr_h9_truth_projection_research_gate_receipt_v1",
+  "stage_id": "utfpr_h9_planar_vector_interval_ols_v1_truth_projection_amendment_v1",
+  "base_stage_id": "utfpr_h9_planar_vector_interval_ols_v1",
+  "predecessor_amendment_stage_id": "utfpr_h9_planar_vector_interval_ols_v1_eval_layout_amendment_v1",
+  "from_state": "research_draft",
+  "to_state": "truth_projection_amendment_preregistered",
+  "candidate_namespace": "utfpr_h9_planar_vector_interval_ols_v1",
+  "primary_hypothesis": "h9_planar_vector_interval_ols_oof_affine_v1",
+  "source_commit": "79a382a20f830d232a3fa9b9fea08b548fa98311",
+  "literature_review_sha256": "2394c8bf2739c54cba8f7b70446ab7395920131a55499b36757e426648154665",
+  "idea_to_code_matrix_sha256": "9f769f8a6f1d1afb91974cfb11c2fc34820fe1688027d9848f15eaced9272d94",
+  "preregistration_sha256": "593c149a65a4e97f88792aafb25c2d69bcd755294a02b9b5d620fdf8ac387e09",
+  "strict_config_sha256": "49a52484e3b1027cf85220bcf9c515e5c413d9c5bd81ace28ec0f1763f12689b",
+  "evaluation_unseal_v2_sha256": "47cc21b5b46bd543d4dd025523ac1a17de3fba5b6d38cc718c2abff0d4f4e733",
+  "review_ids": [
+    "h9_truth_projection_gate_spec_review",
+    "h9_truth_projection_runtime_boundary_review"
+  ],
+  "review_outcomes": [
+    {
+      "review_id": "h9_truth_projection_gate_spec_review",
+      "scope": "full_gate_receipt_and_data_boundary",
+      "outcome": "resolved_zero_remaining_critical_or_important"
+    },
+    {
+      "review_id": "h9_truth_projection_runtime_boundary_review",
+      "scope": "v2_v3_separation_and_source_open_order",
+      "outcome": "resolved_zero_remaining_critical_or_important"
+    }
+  ],
+  "implementation_and_synthetic_tests_allowed": true,
+  "truth_projection_materialization_allowed": true,
+  "issued_at": "2026-07-27T12:42:47+08:00",
+  "receipt_sha256": "0780f3e7a10f0db6e36104bf43564c1f34c914d235e544fddd18ee10491f8257"
+}

@@ -1,0 +1,143 @@
+schema_version: 1
+config_kind: utfpr_h9_truth_projection_amendment
+stage_id: utfpr_h9_planar_vector_interval_ols_v1_truth_projection_amendment_v1
+base_stage_id: utfpr_h9_planar_vector_interval_ols_v1
+predecessor_amendment_stage_id: utfpr_h9_planar_vector_interval_ols_v1_eval_layout_amendment_v1
+candidate_namespace: utfpr_h9_planar_vector_interval_ols_v1
+primary_hypothesis: h9_planar_vector_interval_ols_oof_affine_v1
+
+research_artifacts:
+  literature_review_path: docs/superpowers/evidence/utfpr_h9_planar_vector_interval_ols_v1_truth_projection_amendment_v1/literature_review.md
+  idea_to_code_matrix_path: docs/superpowers/evidence/utfpr_h9_planar_vector_interval_ols_v1_truth_projection_amendment_v1/idea_to_code_matrix.md
+  preregistration_path: docs/superpowers/evidence/utfpr_h9_planar_vector_interval_ols_v1_truth_projection_amendment_v1/preregistration.yaml
+  strict_config_path: data/tests/utfpr_h9_planar_vector_interval_ols_v1_truth_projection_amendment_v1.yaml
+  research_gate_receipt_path: data/tests/utfpr_h9_truth_projection_research_gate_receipt_v1.json
+  projection_receipt_path: data/tests/utfpr_h9_truth_projection_receipt_v1.json
+  evaluation_unseal_v2_path: data/tests/utfpr_h9_evaluation_unseal_receipt_v2.json
+  evaluation_unseal_v3_path: data/tests/utfpr_h9_evaluation_unseal_receipt_v3.json
+
+predecessor:
+  evaluation_unseal_v2_sha256: 47cc21b5b46bd543d4dd025523ac1a17de3fba5b6d38cc718c2abff0d4f4e733
+  eval_layout_preregistration_sha256: 707322d1684218c6a243a0336c06b819c2f28d75f347cb0b8a68ee2a36f6b3cb
+  eval_layout_strict_config_sha256: 9d0ee878b9d49391fd7081ffd2309b4912cfc9835bd376e4c06fe25b6fbcb476
+  eval_layout_research_gate_receipt_sha256: 30ea3389e7faad3db8a8a6d1bc8abb6f35dd53b3d17bf4a94a72a63cb156dd9a
+  raw_seal_receipt_sha256: bea9eebb4b1f0585c0f84605a649894de774150e86d5962290b0d32cafaad6ef
+  fold_membership_receipt_sha256: b7ec104cccef567ebe319e996459383219c79e80786dca90d788d1042f32be2e
+
+incident:
+  valid_v2_before_truth_read: true
+  observed_source_fields: [dataset_id, clip, camera_id, measurement_id, measurement_line, gt_speed_kmh, source, confidence, timestamp_s, frame_index, lane_id, class_name, frame_start, frame_end, anchor_bbox_xyxy, eligible_group]
+  old_truth_contract_sha256: 5367f7ece208c4f0d02c22ca5084274d4b8ddee9668f19991f4c5209d749059c
+  corrected_truth_contract_sha256: c70960ddb03fd2de51c6271c4bfef05a3a21543177b81f008e5b03fb67baeba9
+  metrics_or_outputs_created: false
+
+projection:
+  source_path: data/cache/evidence/utfpr/Set01/pilot_bundle_protocol_v3_dev_v1/truth_events.csv
+  source_sha256: 56923c408f78493d130bf8cc6b2bf48c766b0bdbc1a4e17821378863a78d5ade
+  source_row_count: 101
+  source_exact_fields: [dataset_id, clip, camera_id, measurement_id, measurement_line, gt_speed_kmh, source, confidence, timestamp_s, frame_index, lane_id, class_name, frame_start, frame_end, anchor_bbox_xyxy, eligible_group]
+  output_path: data/cache/evidence/utfpr/Set01/h9_planar_vector_interval_ols_v1_truth_projection_v1/truth_events.csv
+  output_sha256: 4ada98a0ee4db6d7247699e6c9c0b1eaa1174294cd9b58f3512f357edc68e263
+  output_row_count: 101
+  output_exact_fields: [measurement_id, gt_speed_kmh]
+  serialization: utf8_csv_lf_measurement_id_ascending_original_trimmed_speed_token
+  all_eligible_measurement_ids_hash: e725bf57c6dc223d0a2eaa02fe497f953d2615f9c19247b9e998ea3a98607518
+  serialization_contract:
+    schema_version: 1
+    encoding: utf-8
+    line_ending: LF
+    header: [measurement_id, gt_speed_kmh]
+    delimiter: ","
+    quotechar: '"'
+    quoting: minimal
+    doublequote: true
+    ordering: measurement_id_ascending
+    measurement_id_rule: trim_then_require_nonempty
+    gt_speed_token_rule: trim_then_parse_finite_nonnegative_float_then_emit_original_trimmed_token
+    terminal_newline: true
+  serialization_contract_hash_rule: project_canonical_hash_of_exact_serialization_contract_mapping
+  serialization_contract_sha256: dfa8c849fe0e076fa99dcda5e1b940bb0f6b8fb749804ea412820c1844f007c2
+  canonical_truth_contract_sha256: c70960ddb03fd2de51c6271c4bfef05a3a21543177b81f008e5b03fb67baeba9
+  publication: atomic_create_new_no_replace
+  original_before_after_sha256_equal: true
+
+fixed_protocol:
+  eligible_truth_count: 101
+  fixed_denominator: 72
+  measurement_ids_hash: fccfcf7e8b89e84058336968d60e45e4d6e1ae13a37f208d216dd0592648b214
+  observation_cache_hash: 052a7d129531ce3d4d04c6e9a630f926021d69d8a1bfb7a13577349f03ff362a
+  candidate_and_comparator_unchanged: true
+  admission_rules_unchanged: true
+
+receipt_schemas:
+  research_gate:
+    exact_fields: [schema_version, receipt_kind, stage_id, base_stage_id, predecessor_amendment_stage_id, from_state, to_state, candidate_namespace, primary_hypothesis, source_commit, literature_review_sha256, idea_to_code_matrix_sha256, preregistration_sha256, strict_config_sha256, evaluation_unseal_v2_sha256, review_ids, review_outcomes, implementation_and_synthetic_tests_allowed, truth_projection_materialization_allowed, issued_at, receipt_sha256]
+    fixed_values:
+      schema_version: 1
+      receipt_kind: utfpr_h9_truth_projection_research_gate_receipt_v1
+      stage_id: utfpr_h9_planar_vector_interval_ols_v1_truth_projection_amendment_v1
+      base_stage_id: utfpr_h9_planar_vector_interval_ols_v1
+      predecessor_amendment_stage_id: utfpr_h9_planar_vector_interval_ols_v1_eval_layout_amendment_v1
+      from_state: research_draft
+      to_state: truth_projection_amendment_preregistered
+      candidate_namespace: utfpr_h9_planar_vector_interval_ols_v1
+      primary_hypothesis: h9_planar_vector_interval_ols_oof_affine_v1
+      implementation_and_synthetic_tests_allowed: true
+      truth_projection_materialization_allowed: true
+    nested_exact_fields:
+      review_outcomes: [review_id, scope, outcome]
+  projection:
+    exact_fields: [schema_version, receipt_kind, stage_id, base_stage_id, from_state, to_state, evaluation_unseal_v2_sha256, amendment_preregistration_sha256, amendment_strict_config_sha256, amendment_research_gate_receipt_sha256, generator_code_commit, generator_artifact_hashes, original_truth_path, original_truth_sha256_before, original_truth_sha256_after, original_row_count, projected_truth_path, projected_truth_sha256, projected_truth_fields, projected_row_count, all_eligible_measurement_ids_hash, fixed_measurement_ids_hash, truth_contract_sha256, serialization_contract_sha256, no_replace_publish, symlink_check_status, issued_at, receipt_sha256]
+    fixed_values:
+      schema_version: 1
+      receipt_kind: utfpr_h9_truth_projection_receipt_v1
+      stage_id: utfpr_h9_planar_vector_interval_ols_v1_truth_projection_amendment_v1
+      base_stage_id: utfpr_h9_planar_vector_interval_ols_v1
+      from_state: evaluation_unsealed_and_truth_projection_amendment_preregistered
+      to_state: truth_projection_frozen
+      original_row_count: 101
+      projected_truth_fields: [measurement_id, gt_speed_kmh]
+      projected_row_count: 101
+      no_replace_publish: true
+      symlink_check_status: passed_regular_distinct_paths
+    nested_exact_fields:
+      generator_artifact_hashes: [truth_projection.py, receipts.py, runner.py, __init__.py]
+  evaluation_unseal_v3:
+    exact_fields: [schema_version, receipt_kind, stage_id, base_stage_id, from_state, to_state, evaluation_unseal_v2_sha256, amendment_preregistration_sha256, amendment_strict_config_sha256, amendment_research_gate_receipt_sha256, projection_receipt_sha256, inherited_input_paths_hash, truth_path_override, truth_source_sha256, allowed_truth_fields, source_row_count, measurement_ids_hash, expected_truth_contract_sha256, evaluation_code_commit, evaluation_artifact_hashes, red_test_ids, green_test_ids, relevant_regression_ids, review_ids, review_outcomes, verification_outcomes, issued_at, receipt_sha256]
+    fixed_values:
+      schema_version: 3
+      receipt_kind: utfpr_h9_evaluation_unseal_receipt_v3
+      stage_id: utfpr_h9_planar_vector_interval_ols_v1_truth_projection_amendment_v1
+      base_stage_id: utfpr_h9_planar_vector_interval_ols_v1
+      from_state: truth_projection_frozen
+      to_state: evaluation_unsealed
+      truth_path_override: data/cache/evidence/utfpr/Set01/h9_planar_vector_interval_ols_v1_truth_projection_v1/truth_events.csv
+      truth_source_sha256: 4ada98a0ee4db6d7247699e6c9c0b1eaa1174294cd9b58f3512f357edc68e263
+      allowed_truth_fields: [measurement_id, gt_speed_kmh]
+      source_row_count: 101
+      measurement_ids_hash: fccfcf7e8b89e84058336968d60e45e4d6e1ae13a37f208d216dd0592648b214
+      expected_truth_contract_sha256: c70960ddb03fd2de51c6271c4bfef05a3a21543177b81f008e5b03fb67baeba9
+    nested_exact_fields:
+      evaluation_artifact_hashes: [receipts.py, evaluation_runtime.py, truth_projection.py, runner.py, __init__.py]
+      review_outcomes: [review_id, scope, outcome]
+      verification_outcomes: [evaluation_unseal_v2_verified, amendment_research_gate_verified, projection_receipt_verified, projection_actual_bytes_verified, projection_schema_verified, original_source_immutable_verified, non_truth_v2_inputs_inherited, evaluation_code_verified, checkout_provenance_verified, post_seal_inputs_unopened, forbidden_dataset_access_absent]
+
+source_open_preconditions:
+  exact_order: [evaluation_unseal_v2_actual_bytes_verified, amendment_research_gate_actual_bytes_verified, source_open]
+  failure_behavior: stop_before_source_stat_open_hash_parse_or_publish
+
+runtime_config_separation:
+  existing_v2_fields: [evaluation_unseal_receipt_path, truth_path, expected_truth_contract_hashes]
+  existing_v2_fields_must_remain_unchanged: true
+  new_v3_fields: [evaluation_unseal_v3_receipt_path, projected_truth_path, expected_projected_truth_source_sha256, expected_projected_truth_contract_sha256]
+  preflight_returns: verified_v3_receipt_bytes
+  downstream_receipts_bind: evaluation_unseal_v3_actual_bytes
+
+data_boundary:
+  set01_only: true
+  set03_authorized: false
+  locked_sets_authorized: false
+  external_data_authorized: false
+  original_truth_mutation: forbidden
+  truth_projection_extra_fields: forbidden
+  queue_rebuild: forbidden

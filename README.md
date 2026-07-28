@@ -1,102 +1,69 @@
-# Supervision: 基于物理信息增强的交通场景智能感知引擎与 LLM 认知决策层
+<h1 align="center">Supervision</h1>
 
-> **一套从单目监控视频中恢复物理世界真实量测的智能交通感知系统。系统构建了完整的不确定性感知估计管线——像素坐标 -> 单应性投影 -> 地面坐标系 -> 卡尔曼滤波速度 -> 带置信度校准的不确定性量化速度，并通过 LLM 认知推理层将结构化物理量测转化为自然语言安全分析报告。**
+<p align="center">
+  <strong>基于物理信息增强的交通场景智能感知引擎与 LLM 认知决策层</strong><br />
+  <code>TrafficPerceptionEngine</code> · 从像素观测到物理量测，再到可审计的语言解释
+</p>
 
----
+<p align="center">
+  <img src="docs/assets/supervision-logo-4k.png" alt="Supervision：单目交通感知、道路投影与不确定性量化 Logo" width="860" />
+</p>
 
-## 摘要
+<p align="center">
+  <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white" alt="Python 3.11+" />
+  <img src="https://img.shields.io/badge/FastAPI-0.100%2B-009688?logo=fastapi&logoColor=white" alt="FastAPI 0.100+" />
+  <img src="https://img.shields.io/badge/React-18-20232A?logo=react&logoColor=61DAFB" alt="React 18" />
+  <img src="https://img.shields.io/badge/status-research%20prototype-F5A623" alt="Research prototype" />
+</p>
 
-本文提出 **Supervision**，一种端到端智能交通感知引擎，可从非约束单目监控视频中恢复单车速度、人群密度、交通流状态和安全风险指标等物理量。区别于传统将测速视为像素位移回归问题的方法，本系统构建了一条数学严密的管线：**像素坐标 -> 单应性投影 -> 地面坐标 -> 卡尔曼滤波速度 -> 带不确定性量化的置信速度**。系统的核心创新包括：
+<p align="center">
+  <a href="#快速开始">快速开始</a> ·
+  <a href="#系统架构">系统架构</a> ·
+  <a href="#核心算法管线">算法管线</a> ·
+  <a href="docs/evidence/README.md">论文证据链</a>
+</p>
 
-1. **多源接触点融合机制**：融合边界框几何、光流和姿态估计锚点，采用马氏距离进行离群值剔除。
-2. **透视速度膨胀检测与行人尺度漂移分析**：识别并抑制远场速度系统性高估——单目测速中一个此前被忽视的失效模式。
-3. **五维乘性物理置信度模型**：将测量可靠性分解为标定、接触、跟踪、遮挡和动力学五个子维度。
-4. **交互多模型（IMM）估计器**：结合类别感知运动先验，自适应切换匀速、匀加速、停止和转弯运动模型。
-5. **原子化 Prompt 编排的 LLM 认知架构**：将结构化物理量测转化为人类可理解的安全报告，并通过"感知熔断器"机制对大语言模型施加认知边界约束。
+## 项目概览
 
-历史代理实验曾报告 MAE、RMSE 和交通流拟合结果，但这些数字尚未接入独立测速真值，**不得作为论文主结论**。当前论文级评估以 BrnoCompSpeed 独立真值证据链为准；只有由 `manifest.json`、数据哈希和锁定测试集共同追溯的结果才能进入主结果表，详见 [论文证据链](docs/evidence/README.md)。
+**Supervision** 是一个研究型全栈交通感知系统：它从单目交通视频中恢复可校准、带不确定性的物理量，并将结构化感知转化为可审计的安全报告。系统不会让 LLM 直接“猜测”速度；物理层先完成像素坐标、地面投影、状态估计与置信门控，认知层只解释通过合同校验的量测。
 
----
+| 层级 | 核心能力 | 主要输出 |
+|------|----------|----------|
+| **几何感知** | RANSAC / PnP 标定、单应性投影、多源接触点融合 | 地面坐标与标定可信状态 |
+| **状态估计** | 多目标跟踪、Kalman / IMM、透视伪影检测 | 速度、协方差、置信区间与拒绝原因 |
+| **场景理解** | 人群密度、区域流量、Greenshields 交通流与安全指标 | 结构化 `FrameReport` |
+| **认知报告** | 原子 Prompt、无效物理量熔断、本地规则降级 | 有证据边界的自然语言分析 |
 
-## 目录
+> [!IMPORTANT]
+> 本仓库是科研原型，不是生产级持续监控平台。历史代理实验中的 MAE、RMSE 与交通流拟合数字仅作研发记录，不得作为论文主结论；论文级结果必须由 `manifest.json`、数据哈希和锁定测试集共同追溯，详见 [论文证据链](docs/evidence/README.md)。
+
+## 导航
 
 - [系统架构](#系统架构)
 - [核心算法管线](#核心算法管线)
-  - [1. 相机标定](#1-相机标定)
-  - [2. 自动标定](#2-自动标定)
-  - [3. 基于单应性变换的视图映射](#3-基于单应性变换的视图映射)
-  - [4. 多目标跟踪](#4-多目标跟踪)
-  - [5. 运动感知类别路由](#5-运动感知类别路由)
-  - [6. 速度估计](#6-速度估计)
-  - [7. 卡尔曼滤波与状态估计](#7-卡尔曼滤波与状态估计)
-  - [8. 不确定性量化](#8-不确定性量化)
-  - [9. 透视伪影检测](#9-透视伪影检测)
-  - [10. 物理置信度模型](#10-物理置信度模型)
-  - [11. 人群密度估计](#11-人群密度估计)
-  - [12. 交通流分析](#12-交通流分析)
 - [LLM 认知架构](#llm-认知架构)
-  - [感知-认知边界](#感知-认知边界)
-  - [原子化 Prompt 编排](#原子化-prompt-编排)
-  - [认知熔断器](#认知熔断器)
 - [系统工程架构](#系统工程架构)
 - [实验结果](#实验结果)
-  - [合成基准测试](#合成基准测试)
-  - [真实视频验证](#真实视频验证)
-  - [消融实验](#消融实验)
 - [快速开始](#快速开始)
 - [项目结构](#项目结构)
 - [测试与质量保障](#测试与质量保障)
-- [许可证](#许可证)
 
 ---
 
 ## 系统架构
 
-```
-+---------------------------------------------------------------------------+
-|                         TrafficPerceptionEngine                            |
-|                                                                           |
-|  +------------+    +--------------+    +--------------+    +------------+  |
-|  |  目标检测  |--->|  多目标跟踪  |--->|  运动类别    |--->|  速度估计  |  |
-|  | (YOLOv11)  |    |  (匈牙利算法 |    |    路由      |    | (卡尔曼 +  |  |
-|  |            |    |   两阶段)    |    |  (6 类先验)  |    |  鲁棒回归) |  |
-|  +------------+    +--------------+    +--------------+    +------+-----+  |
-|                                                                   |        |
-|  +------------+    +--------------+    +--------------+           |        |
-|  | 相机标定   |--->|   视图变换器  |    |  跟踪完整性  |<----------+        |
-|  | (RANSAC +  |    | (像素->世界  |    |    监控器    |                    |
-|  | PnP + 自动)|    |  坐标变换)   |    |              |                    |
-|  +------------+    +-------+------+    +--------------+                    |
-|                            |                                               |
-|              +-------------+-------------------+                           |
-|              v             v                   v                           |
-|  +--------------+ +--------------+ +-------------------+                   |
-|  |   人群密度   | |  交通流分析  | |  速度后验分析     |                   |
-|  |   (核密度    | |  (Greenshields| |  (蒙特卡洛)      |                   |
-|  |    估计)     | |   模型)      | |  + 置信度校准     |                   |
-|  +-------+------+ +-------+------+ +--------+---------+                   |
-|          |                |                  |                             |
-|          +--------+-------+                  |                             |
-|                   v                          v                             |
-|          +------------------------------------------+                      |
-|          |           帧报告 (JSON)                  |                      |
-|          |  轨迹 / 速度 / 密度 / 交通流 / 风险指标  |                      |
-|          +-------------------+----------------------+                      |
-|                              |                                             |
-|                    +---------+---------+                                   |
-|                    v         v         v                                   |
-|           +----------+ +---------+ +----------+                            |
-|           | REST API | |   WS    | |   LLM    |                            |
-|           | (FastAPI)| |  通信   | | 认知决策 |                            |
-|           +----+-----+ +----+----+ |    层    |                            |
-|                |              |     +-----+----+                            |
-|                +--------------+-----------+                                |
-|                              v                                             |
-|                     +----------------+                                     |
-|                     |  React 前端    |                                     |
-|                     | (Vite + TS)    |                                     |
-|                     +----------------+                                     |
-+---------------------------------------------------------------------------+
+```mermaid
+flowchart LR
+  Video["单目交通视频"] --> Detect["YOLO 检测"]
+  Detect --> Track["多目标跟踪"]
+  Calibration["相机标定<br/>RANSAC / PnP"] --> Projection["像素 -> 地面坐标"]
+  Track --> Projection
+  Projection --> Estimate["速度 / 密度 / 流量"]
+  Estimate --> Confidence["协方差传播<br/>物理置信门控"]
+  Confidence --> Report["结构化 FrameReport"]
+  Report --> API["FastAPI / WebSocket"]
+  Report --> LLM["LLM 认知报告"]
+  API --> UI["React 分析工作台"]
 ```
 
 系统采用**改良型六边形架构**（端口与适配器模式）：
@@ -105,11 +72,11 @@
 |------|------|------|
 | **接口层** | `interfaces/api/`, `interfaces/websocket/` | HTTP/WebSocket 路由、请求/响应 Schema |
 | **应用层** | `application/services/`, `application/usecases/` | 编排、状态管理、上下文组装 |
-| **领域层** | `domain/speed/`, `domain/calibration/` 等 | 纯数学模型，零外部依赖 |
+| **领域层** | `domain/speed/`, `domain/calibration/` 等 | 数学模型，与 Web、数据库和外部服务解耦 |
 | **基础设施层** | `infrastructure/cv/`, `infrastructure/llm/` | OpenCV、YOLO、LLM 适配器、视频 I/O |
 | **共享层** | `shared/configs/`, `shared/exceptions/` | 配置、类型化异常、响应封装 |
 
-**领域层完全无外部依赖**，可在无 GPU 资源和外部服务的条件下进行独立单元测试。
+**领域层不依赖 Web、数据库或外部服务**，核心数学模块可在无 GPU 和无 LLM 服务的条件下独立测试。
 
 ---
 
@@ -526,16 +493,16 @@ Prompt 系统采用**三维原子积木组合**架构：
 
 | 组件 | 技术 | 版本 |
 |------|------|------|
-| 后端框架 | FastAPI + Uvicorn | 0.115+ |
+| 后端框架 | FastAPI + Uvicorn | 0.100+ |
 | 检测模型 | YOLOv11n（Ultralytics） | — |
 | 跟踪 | ByteTrack（通过 `supervision` 库） | — |
 | 光流 | 金字塔 Lucas-Kanade（OpenCV） | — |
 | 姿态估计 | YOLO Pose（脚踝接触点） | — |
 | 相机标定 | OpenCV + SciPy | — |
-| LLM 集成 | 多提供商抽象（OpenAI、Anthropic 等） | — |
+| LLM 集成 | OpenAI Responses API + 本地规则降级 | — |
 | 前端 | React 18 + TypeScript 5.7 + Vite 6 | — |
 | UI 框架 | Tailwind CSS 4.3 | — |
-| 可视化 | 纯 SVG（零图表库依赖） | — |
+| 可视化 | ECharts 6 + SVG / Canvas | — |
 | 动画 | Anime.js 4.4 | — |
 
 ### 核心设计模式
@@ -546,7 +513,9 @@ Prompt 系统采用**三维原子积木组合**架构：
 - **统一响应封装**：所有 API 返回 `ResponseWrapper[T]`，统一 `{success, data, error}` 信封结构。
 - **坐标空间契约**：严格追踪四种坐标空间（原始畸变 / 去畸变 / 归一化 / 世界），自动检测空间不匹配。
 
-### API 端点
+### 主要 API 端点
+
+启动服务后可在 [`http://localhost:8000/docs`](http://localhost:8000/docs) 查看由 FastAPI 生成的完整交互式接口文档；下表只列常用入口。
 
 | 方法 | 端点 | 描述 |
 |------|------|------|
@@ -564,7 +533,7 @@ Prompt 系统采用**三维原子积木组合**架构：
 
 ### 前端亮点
 
-- **SVG 实时可视化**：检测框、轨迹和速度标签作为 SVG 叠加层渲染在 HTML5 视频元素上——零图表库依赖。
+- **SVG 交互式可视化**：检测框、轨迹和速度标签作为 SVG 叠加层渲染在 HTML5 视频元素上。
 - **单应性网格可视化**：Canvas 2D API 绘制标定网格叠加（仅当 `calibration_trusted = true` 时显示）。
 - **AI 报告打字机效果**：Markdown 渲染的 LLM 报告以 18ms 间隔逐字符流式展示。
 - **占用图**：纯 SVG 鸟瞰图，显示 3 条车道 + 人行横道，基于真实地面坐标的椭圆热力带。
@@ -633,27 +602,30 @@ Prompt 系统采用**三维原子积木组合**架构：
 
 ### 环境要求
 
-- Python 3.10+
+- Python 3.11+
 - Node.js 18+
+- [uv](https://docs.astral.sh/uv/)
 - （可选）支持 CUDA 的 GPU，用于加速 YOLO 推理
 
 ### 安装
 
 ```bash
 # 克隆仓库
-git clone <repository-url>
+git clone https://github.com/wssAchilles/supervision.git
 cd supervision
 
-# 安装 Python 依赖
-pip install -r requirements.txt
+# 创建虚拟环境并安装全部 Python 依赖
+uv sync --all-extras --frozen
 
-# 安装前端依赖
-cd frontend && npm install && cd ..
+# 按锁文件安装前端依赖
+npm --prefix frontend ci
 
 # 配置环境变量
 cp .env.example .env
 # 编辑 .env，填入 LLM API 密钥（可选——系统可在无 LLM 条件下运行）
 ```
+
+`.env.example` 默认使用 Apple Silicon 的 `mps` 设备；其他平台请将 `YOLO_DEVICE` 改为 `cpu` 或可用的 CUDA 设备。
 
 ### 启动
 
@@ -662,17 +634,18 @@ cp .env.example .env
 ./start-dev.sh
 
 # 后端: http://localhost:8000
+# API 文档: http://localhost:8000/docs
 # 前端: http://localhost:4173
 ```
 
 ### 运行测试
 
 ```bash
-# 单元测试（73 个测试文件）
-pytest backend/tests/unit/ -v
+# 运行完整测试集
+make test
 
-# 含覆盖率报告
-pytest backend/tests/unit/ --cov=backend --cov-report=term-missing
+# 依次运行 lint、类型检查、测试和 demo
+make verify
 ```
 
 ---
@@ -697,7 +670,7 @@ supervision/
 │   │   ├── cv/                    # 视频处理器、光流、姿态、渲染器
 │   │   ├── llm/                   # LLM 提供商、服务、解析器、提示词
 │   │   │   ├── prompts/           # 系统/分析/原子块提示词
-│   │   │   ├── providers/         # OpenAI、Anthropic 等
+│   │   │   ├── providers/         # OpenAI 提供商实现
 │   │   │   └── services/          # LLM 编排服务
 │   │   ├── cognition/             # 认知 Prompt 组装、原子块
 │   │   │   └── prompts/atomic_blocks/  # 空间、时间、误差模型上下文
@@ -712,7 +685,7 @@ supervision/
 │   │   └── websocket/             # WebSocket 端点
 │   ├── shared/                    # 配置、异常、响应封装
 │   ├── scripts/                   # 基准测试、标定工具、分析脚本
-│   └── tests/                     # 73 个单元测试 + 集成 + 端到端
+│   └── tests/                     # 单元测试 + 集成测试 + 端到端测试
 ├── frontend/
 │   └── src/
 │       ├── components/
@@ -728,6 +701,7 @@ supervision/
 │       ├── types/                 # TypeScript 类型定义
 │       └── utils/                 # 格式化器、常量
 ├── docs/
+│   ├── assets/                    # README 品牌图与文档资源
 │   ├── contracts/                 # API 接口契约
 │   ├── defense/                   # 数学模型文档
 │   └── 报告/                      # 学术论文（LaTeX）
@@ -746,7 +720,7 @@ supervision/
 
 ### 测试覆盖
 
-项目包含 **73 个单元测试文件**，覆盖完整算法链路：
+测试覆盖从纯数学领域模型到 API、视频管线和证据门禁的关键路径：
 
 | 模块 | 测试文件 | 验证内容 |
 |------|---------|---------|
@@ -784,7 +758,7 @@ supervision/
 
 ## 许可证
 
-本项目作为交通场景感知与分析的学术研究系统开发。
+仓库当前未声明开源许可证。除非另有书面授权，请勿假定可以复制、修改或分发本项目代码与资产。
 
 ---
 
